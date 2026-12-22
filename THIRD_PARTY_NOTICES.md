@@ -53,4 +53,4 @@ BananaTube does not require a Google account. Optional sign-in uses YouTube's TV
 
 ## Screenshots
 
-"Big Buck Bunny" footage shown in documentation screenshots: (c) copyright 2008, Blender Foundation | <https://peach.blender.org> — licensed under CC BY 3.0 (<https://creativecommons.org/licenses/by/3.0/>).
+Documentation screenshots show public YouTube content for demonstration: the Search, Details and Now playing screenshots use the video "BananaOS makes the RG DS Plus AMAZING" by ChipsActually. Video titles, thumbnails, channel names and trademarks belong to their respective creators. BananaTube is not affiliated with or endorsed by them.

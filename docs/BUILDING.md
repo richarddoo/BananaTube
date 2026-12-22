@@ -127,8 +127,9 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
   - `update=install` — download, stage, and exit with code 42 so `launch.sh` applies it and restarts.
 - `BT_DEBUG=1` adds verbose logs (including `http_stream` range diagnostics; account tokens are never
   logged). `BT_MPV_LOG=info` raises mpv's log level.
-- Screenshots in `docs/img/` were captured from the device framebuffer with a signed-out state and
-  `startpage=...` autotest pages; Big Buck Bunny footage is CC BY 3.0 (Blender Foundation).
+- Screenshots in `docs/img/` were captured from the device framebuffer with `startpage=...` autotest pages
+  (signed-out pages, plus a normal signed-in Home capture); the Search/Details/Now playing screenshots use the
+  public video "BananaOS makes the RG DS Plus AMAZING" by ChipsActually for demonstration.
 
 ## Release checklist
 

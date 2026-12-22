@@ -20,9 +20,7 @@
 - ▶️ **Full player** — pause/resume, ±10 s / ±30 s seeking, scrubbing, playback speed, **Quality 360p/480p** (reloads at the current position), **Audio-only** mode (video decoder off), Info and Related tabs, and separate **Video volume** / **Device volume** overlays.
 - ⏭️ **SponsorBlock** — automatic skipping of community-marked sponsor, self-promotion, interaction, intro, outro, preview and filler segments, with **X / Undo** to replay a skipped range and per-category toggles in Settings.
 - ✨ **Community extras** — **Return YouTube Dislike** counts/ratings, **DeArrow** community titles, and a **Hide Shorts** toggle (read-only lookups, off-switches in Settings).
-- ⌨️ **BananaOS-style keyboard** — three-layer 4×10 keyboard with Shift, `#+=`/`abc`, Space, Del and Done/Play, in the same rounded yellow design as the rest of the UI.
 - 🔄 **In-app updates** — Settings › **Updates** checks GitHub Releases, downloads the new version, verifies its SHA-256, installs it and reopens BananaTube automatically. Your account, settings, history and cache are preserved. *(0.8.0 is the first release with this updater — install 0.8.0 manually once, then update in-app from now on.)*
-- 🎨 **Made for the RG DS Plus** — smooth anti-aliased vector icons and edges, Inter typography, the yellow banana play-badge logo, and a custom BananaOS Ports shelf icon.
 
 ## Requirements
 
@@ -36,12 +34,12 @@
 
 | | |
 |---|---|
-| [![Home: All tab, video list and dock](docs/img/home.png)](docs/img/home.png) **Home** — signed out: trending topics, cards and bottom dock | [![Now playing: Big Buck Bunny video on top, controls on bottom](docs/img/player.png)](docs/img/player.png) **Now playing** — video on top, controls on the bottom |
-| [![Search results with video thumbnails and top-screen artwork](docs/img/search.png)](docs/img/search.png) **Search** — results on the bottom, selected video on top | [![Details page for Big Buck Bunny with Play, Channel, Like, Save and Refresh buttons](docs/img/details.png)](docs/img/details.png) **Details** — Play, Channel, Like/Save and related info |
-| [![Settings Features tab with yellow toggle switches](docs/img/settings-features.png)](docs/img/settings-features.png) **Settings › Features** — SponsorBlock, RYD, DeArrow, Hide Shorts, watch history | [![Settings Updates tab](docs/img/settings-updates.png)](docs/img/settings-updates.png) **Settings › Updates** — check, download and install new releases in-app |
-| [![Search keyboard: 4 rows of keys plus Shift, #+=, Space, Del and Done](docs/img/keyboard.png)](docs/img/keyboard.png) **On-screen keyboard** — BananaOS layout, three layers | [![You page signed out with Library and Settings rows](docs/img/you.png)](docs/img/you.png) **You** — Library, Settings and optional sign-in |
+| [![Home signed out with Gaming topic selected and the bottom dock](docs/img/home.png)](docs/img/home.png) **Home (signed out)** — topic tabs, gaming feed and bottom dock | [![Home signed in showing All plus Recommended and Recently uploaded shelves](docs/img/home-signedin.png)](docs/img/home-signedin.png) **Home (signed in)** — your All feed plus account shelves |
+| [![Search for BananaOS RG DS Plus with relevant results and selected video artwork](docs/img/search.png)](docs/img/search.png) **Search** — searching “BananaOS RG DS Plus”; results below, selected artwork above | [![Details page for BananaOS makes the RG DS Plus AMAZING](docs/img/details.png)](docs/img/details.png) **Details** — title, channel, views, RYD rating, Like/Save and description |
+| [![Now playing BananaOS makes the RG DS Plus AMAZING on the top screen with controls below](docs/img/player.png)](docs/img/player.png) **Now playing** — video on top, controls and progress below | [![Settings Features tab with yellow toggle switches](docs/img/settings-features.png)](docs/img/settings-features.png) **Settings › Features** — SponsorBlock, RYD, DeArrow, Hide Shorts, watch history |
+| [![Settings Updates tab showing the app is up to date](docs/img/settings-updates.png)](docs/img/settings-updates.png) **Settings › Updates** — check, download and install new releases in-app | [![You page signed out with Library and Settings rows](docs/img/you.png)](docs/img/you.png) **You** — Library, Settings and optional sign-in |
 
-Big Buck Bunny footage in these screenshots: © Blender Foundation · [bigbuckbunny.org](https://peach.blender.org) · CC BY 3.0. All screenshots show the signed-out experience. More screens are in the [User guide](docs/USER_GUIDE.md).
+Screenshots show public YouTube content for demonstration: Search, Details and Now playing use the video **“BananaOS makes the RG DS Plus AMAZING”** by ChipsActually. All video titles, thumbnails and trademarks belong to their creators. The signed-in Home screenshot shows no profile or account details.
 
 ## Install
 
@@ -139,7 +137,7 @@ More help: [**User guide**](docs/USER_GUIDE.md#troubleshooting) · [**Install gu
 
 - Built by [richarddoo](https://github.com/richarddoo), with thanks to [tonywei92](https://github.com/tonywei92) for [Banana Player](https://github.com/tonywei92/banana-player) (whose dual-screen mpv/SDL patterns and launcher conventions inspired parts of BananaTube), and to the [BananaOS / BananaLinux](https://github.com/JorreFog/BananaLinux) community.
 - Powered by [SDL2](https://libsdl.org), [SDL_ttf](https://github.com/libsdl-org/SDL_ttf), [SDL_image](https://github.com/libsdl-org/SDL_image), [libmpv](https://mpv.io) / [FFmpeg](https://ffmpeg.org) / [libass](https://github.com/libass/libass) / [libplacebo](https://code.videolan.org/videolan/libplacebo), [libcurl](https://curl.se), [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [QuickJS-ng](https://github.com/quickjs-ng/quickjs). Font: [Inter](https://rsms.me/inter/).
-- BananaTube's own code is [MIT licensed](LICENSE) © BananaTube contributors. Bundled third-party components keep their own licences; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- BananaTube's own code is [MIT licensed](LICENSE) © 2026 richarddoo. Bundled third-party components keep their own licences; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Developer docs
 
