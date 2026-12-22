@@ -49,12 +49,12 @@ Learn more about the update components in [BUILDING.md](BUILDING.md) and the sec
 
 ## Manual update (fallback)
 
-Use this if you prefer not to update in-app, or if an update fails repeatedly:
+Use this if you prefer not to update in-app, or if an update fails repeatedly. On BananaOS 0.8.0, transfer the files over the network (SMB share or SFTP) rather than removing the microSD card — the OS currently has a known SD-card bug.
 
 1. Download the latest `BananaTube-<version>-aarch64.zip` from
    [Releases](https://github.com/richarddoo/BananaTube/releases/latest).
-2. Close BananaTube and power off the handheld.
-3. On a computer, replace `roms/ports/BananaTube/` and `roms/ports/BananaTube.sh` with the files from the
+2. Close BananaTube. Copy the new files into `roms/ports/` over the network (or, if you must use a card reader, power the handheld off completely before removing the card).
+3. Replace `roms/ports/BananaTube/` and `roms/ports/BananaTube.sh` with the files from the
    new ZIP (and merge `roms/ports/media/box/BananaTube.png`).
 4. Leave `/data/home/.config/bananatube/` alone so your settings and account survive.
 
