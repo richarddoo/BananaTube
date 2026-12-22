@@ -301,6 +301,7 @@ void UpdateService::init(const std::string& stateDir, const std::string& current
 		st_.store(State::Ready);
 		progress_.store(100);
 	}
+	bump();
 }
 
 void UpdateService::shutdown()
@@ -322,6 +323,7 @@ void UpdateService::setFailed(const std::string& msg)
 	}
 	st_.store(State::Failed);
 	progress_.store(-1);
+	bump();
 	btLog("update: %s", msg.c_str());
 }
 
@@ -433,12 +435,13 @@ void UpdateService::check()
 	}
 	progress_.store(-1);
 	st_.store(State::Checking);
+	bump();
 	btLog("update: checking GitHub releases");
 	worker_ = std::thread([this] {
 		std::string body;
 		long code = 0;
 		bool ok = fetchSmall(kLatestUrl, kMaxReleaseJson, body, code);
-		if (cancel_.load()) { st_.store(State::Idle); return; }
+		if (cancel_.load()) { st_.store(State::Idle); bump(); return; }
 		if (!ok)
 		{
 			setFailed("Could not reach GitHub - check Wi-Fi and try again");
@@ -474,11 +477,13 @@ void UpdateService::check()
 		if (cmp > 0)
 		{
 			st_.store(State::Available);
+			bump();
 			btLog("update: v%s available (installed v%s, %lld bytes)", ver.c_str(), currentVersion_.c_str(), zipSize);
 		}
 		else
 		{
 			st_.store(State::UpToDate);
+			bump();
 			btLog("update: up to date (installed v%s, latest v%s)", currentVersion_.c_str(), ver.c_str());
 		}
 	});
@@ -507,6 +512,7 @@ void UpdateService::download()
 	cancel_.store(false);
 	progress_.store(0);
 	st_.store(State::Downloading);
+	bump();
 	btLog("update: downloading v%s", ver.c_str());
 	worker_ = std::thread([this, ver, zipUrl, shaUrl, zipSize] {
 		const std::string udir = stateDir_ + "/update";
@@ -517,7 +523,7 @@ void UpdateService::download()
 		long code = 0;
 		if (!fetchSmall(shaUrl, kMaxShaFile, shaBody, code))
 		{
-			if (cancel_.load()) { st_.store(State::Idle); return; }
+			if (cancel_.load()) { st_.store(State::Idle); bump(); return; }
 			setFailed("Could not download the update checksum - check Wi-Fi");
 			return;
 		}
@@ -540,7 +546,7 @@ void UpdateService::download()
 		if (!downloadZip(zipUrl, tmp, zipSize, zcode))
 		{
 			cleanupStaging();
-			if (cancel_.load()) { st_.store(State::Idle); return; }
+			if (cancel_.load()) { st_.store(State::Idle); bump(); return; }
 			setFailed("Download failed - check Wi-Fi and try again");
 			return;
 		}
@@ -582,6 +588,7 @@ void UpdateService::download()
 		}
 		progress_.store(100);
 		st_.store(State::Ready);
+		bump();
 		{
 			std::lock_guard<std::mutex> g(m_);
 			notes_ = "Update v" + ver + " downloaded and verified. Restart BananaTube to finish installing it.";

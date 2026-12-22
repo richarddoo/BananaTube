@@ -48,6 +48,7 @@ static YouTubeService gYt;
 static UpdateService gUpdater;
 static int gUpdateSel = 0;
 static int gExitCode = 0;
+static uint64_t gUpdateSeenVersion = 0;
 static Thumbs gThumbs;
 static std::string gAppRoot;
 
@@ -2526,6 +2527,12 @@ static void refreshBrowsePoll()
 			gAuthWasSignedIn = s;
 			onAuthChanged();
 		}
+		gBottomDirty = true;
+	}
+	uint64_t upv = gUpdater.version();
+	if (upv != gUpdateSeenVersion)
+	{
+		gUpdateSeenVersion = upv;
 		gBottomDirty = true;
 	}
 }
@@ -5282,6 +5289,15 @@ int main(int argc, char** argv)
 
 		long long now = btNowMs();
 		pollBananaOsd(now);
+		if (gState == ST_SB_SETTINGS && gSettingsTab == 3 && gUpdater.state() == UpdateService::State::Downloading)
+		{
+			static long long lastUpdDraw = 0;
+			if (now - lastUpdDraw >= 250)
+			{
+				lastUpdDraw = now;
+				gBottomDirty = true;
+			}
+		}
 		if (gSysVolUntil && now >= gSysVolUntil)
 		{
 			gSysVolUntil = 0;
