@@ -49,15 +49,15 @@ Screenshots show public YouTube content for demonstration: Search, Details and N
 
 1. Download the latest **`BananaTube-<version>-aarch64.zip`** from [**Releases**](https://github.com/richarddoo/BananaTube/releases/latest) (and the matching `.sha256` file).
    - Verify the download (optional but recommended): compare the SHA-256 of the ZIP with the value in the `.sha256` file or on the release page.
-2. Power off the handheld and put the first microSD card in your computer.
-3. Extract the ZIP into **`roms/ports`** on the card's data partition. You should end up with:
+2. **Prefer transferring over the network if you can.** BananaOS 0.8.0 currently has a known SD-card issue, so copying the ZIP over Wi-Fi (BananaOS's SMB share or SFTP) instead of removing the card is safer. If you do use a card reader, power the handheld off completely first.
+3. Put the ZIP's contents into **`roms/ports`** on the first card's data partition. You should end up with:
    ```
    roms/ports/BananaTube.sh
    roms/ports/BananaTube/
    roms/ports/media/box/BananaTube.png
    ```
    If `media/` already exists (from other ports), merge it.
-4. Reinsert the card, power on, open the **Ports** shelf and select **BananaTube**.
+4. On the handheld, reopen the **Ports** shelf and select **BananaTube**.
 
 Full step-by-step instructions, updating from older versions, verification commands and uninstall notes: [**docs/INSTALL.md**](docs/INSTALL.md).
 

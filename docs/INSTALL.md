@@ -43,13 +43,41 @@ sha256sum -c BananaTube-0.8.0-aarch64.zip.sha256
 The hash in the file must match. Do not install a ZIP that does not match or came from somewhere other than
 this repository's Releases page.
 
-## 2. Copy to the SD card
+## 2. Copy to the card (network transfer preferred)
 
-1. Power off the handheld.
-2. Remove the **first** microSD card (the one with BananaOS and your Ports) and put it in your computer.
-3. Open the card's data partition (`/data` on the handheld). You should see folders such as `roms`,
+> **Safer on BananaOS 0.8.0 — transfer over the network.** BananaOS 0.8.0 currently has a known SD-card bug, so
+> removing and reinserting the microSD card carries extra risk. When possible, leave the card in the handheld
+> and copy the extracted files over Wi-Fi instead.
+
+### Option A — Network transfer (recommended)
+
+1. On the handheld, turn on its network file sharing in BananaOS Settings:
+   - **SMB share:** enable **Share** under network settings; the data partition is exposed as the share
+     `\\<handheld-ip>\banana` (login uses the share credentials shown in Settings, or guest if configured).
+   - **SFTP/SSH:** if you have SSH enabled, connect with an SFTP client (or `scp`) to the handheld's IP.
+2. On your computer, open the share or SFTP session and go to **`/data/roms/ports`** (in the SMB share this is
+   `banana/roms/ports` / `roms\ports`).
+3. Extract the release ZIP directly into that folder over the network so you end up with:
+   ```
+   roms/ports/BananaTube.sh
+   roms/ports/BananaTube/
+   roms/ports/media/box/BananaTube.png
+   ```
+   With `scp`/`sftp`, upload `BananaTube.sh`, the `BananaTube/` folder and `media/box/BananaTube.png` (create
+   `media/box` if needed). If `media/` already exists from other ports, merge it — do not replace the whole
+   `media` folder.
+4. Make sure `BananaTube.sh` is in `roms/ports/` itself (not inside another folder). Then open **Ports** on the
+   handheld and launch **BananaTube** — no reboot or card reinsertion needed.
+
+### Option B — SD card reader (traditional)
+
+Only do this if network transfer is not practical for you. **Power the handheld off completely first** (use
+the power menu; don't pull the card while it's running or asleep), then:
+
+1. Remove the **first** microSD card (the one with BananaOS and your Ports) and put it in your computer.
+2. Open the card's data partition (`/data` on the handheld). You should see folders such as `roms`,
    `banana` and `home`.
-4. Extract the ZIP into **`roms/ports`** so the final layout is:
+3. Extract the ZIP into **`roms/ports`** so the final layout is:
 
 ```
 roms/ports/BananaTube.sh
@@ -73,7 +101,8 @@ its contents up one level into `roms/ports`.
 
 ## 3. First launch
 
-1. Eject the card safely, put it back in the handheld and power on.
+1. If you used the SD card reader, eject the card safely, put it back in the handheld and power it on. If you
+   transferred the files over the network, the handheld is already on.
 2. On the bottom screen, go to the **Ports** shelf. **BananaTube** appears there with the yellow banana
    play-badge icon (it may also appear in *Recently played* after the first launch).
 3. Launch it. The top screen shows artwork/video and the bottom screen shows the controls.
