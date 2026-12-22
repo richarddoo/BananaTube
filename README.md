@@ -36,12 +36,12 @@ In every screenshot, the **top screen is on the left** and the **bottom touchscr
 
 | | |
 |---|---|
-| [![Home signed out with Gaming topic selected and the bottom dock](docs/img/home.png)](docs/img/home.png) **Home (signed out)** — topic tabs, gaming feed and bottom dock | [![Home signed in showing All plus Recommended and Recently uploaded shelves](docs/img/home-signedin.png)](docs/img/home-signedin.png) **Home (signed in)** — your All feed plus account shelves |
+| [![Home signed out with Gaming topic selected and the bottom dock](docs/img/home.png)](docs/img/home.png) **Home (signed out)** — topic tabs, gaming feed and bottom dock | [![Home signed in showing All plus Recommended and Movies & TV shelves](docs/img/home-signedin.png)](docs/img/home-signedin.png) **Home (signed in)** — your All feed plus account shelves |
 | [![Search for BananaOS RG DS Plus with relevant results and selected video artwork](docs/img/search.png)](docs/img/search.png) **Search** — searching “BananaOS RG DS Plus”; results below, selected artwork above | [![Details page for BananaOS makes the RG DS Plus AMAZING](docs/img/details.png)](docs/img/details.png) **Details** — title, channel, views, RYD rating, Like/Save and description |
-| [![Now playing BananaOS makes the RG DS Plus AMAZING on the top screen with controls below](docs/img/player.png)](docs/img/player.png) **Now playing** — video on top, controls and progress below | [![Settings Features tab with yellow toggle switches](docs/img/settings-features.png)](docs/img/settings-features.png) **Settings › Features** — SponsorBlock, RYD, DeArrow, Hide Shorts, watch history |
+| [![Now playing BananaOS makes the RG DS Plus AMAZING on the top screen with controls below](docs/img/player.png)](docs/img/player.png) **Now playing** — video on top, controls and progress below | [![Settings Features tab with yellow toggle switches](docs/img/settings-features.png)](docs/img/settings-features.png) **Settings › Features** — RYD, DeArrow, Hide Shorts, watch history |
 | [![Settings Updates tab showing the app is up to date](docs/img/settings-updates.png)](docs/img/settings-updates.png) **Settings › Updates** — check, download and install new releases in-app | [![You page signed out with Library and Settings rows](docs/img/you.png)](docs/img/you.png) **You** — Library, Settings and optional sign-in |
 
-Screenshots show public YouTube content for demonstration: Search, Details and Now playing use the video **“BananaOS makes the RG DS Plus AMAZING”** by ChipsActually. All video titles, thumbnails and trademarks belong to their creators. The signed-in Home screenshot shows no profile or account details.
+Screenshots show public YouTube content for demonstration: Search shows results for “BananaOS RG DS Plus”; Details and Now playing use the video **“BananaOS makes the RG DS Plus AMAZING”** by ChipsActually. All video titles, thumbnails and trademarks belong to their creators. The signed-in Home screenshot shows no profile or account details.
 
 ## Install
 
