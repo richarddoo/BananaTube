@@ -1,0 +1,450 @@
+// BananaTube Phase 5 - thumbnail downloader/decoder/cache.
+#include "thumbs.h"
+#include "common.h"
+#include <SDL_image.h>
+#include <curl/curl.h>
+#include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <dirent.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+namespace {
+
+constexpr int SMALL_W = 192, SMALL_H = 108;
+constexpr int BIG_W = 960, BIG_H = 540;
+constexpr const char* UA = "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+constexpr size_t MAX_IMG = 3 * 1024 * 1024;
+
+void mkdirP(const std::string& path)
+{
+	std::string cur;
+	for (size_t i = 0; i < path.size(); i++)
+	{
+		cur += path[i];
+		if (path[i] == '/' && cur.size() > 1) mkdir(cur.c_str(), 0777);
+	}
+	if (!cur.empty()) mkdir(cur.c_str(), 0777);
+}
+
+void trimDir(const std::string& dir, long long now)
+{
+	DIR* d = opendir(dir.c_str());
+	if (!d) return;
+	struct E { std::string p; long long mt; long long sz; };
+	std::vector<E> es;
+	long long total = 0;
+	dirent* e;
+	while ((e = readdir(d)))
+	{
+		if (e->d_name[0] == '.') continue;
+		std::string p = dir + "/" + e->d_name;
+		struct stat st{};
+		if (stat(p.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
+		if (st.st_mtime < now - 30 * 86400) { unlink(p.c_str()); continue; }
+		es.push_back({p, (long long)st.st_mtime, (long long)st.st_size});
+		total += st.st_size;
+	}
+	closedir(d);
+	std::sort(es.begin(), es.end(), [](const E& a, const E& b) { return a.mt < b.mt; });
+	const size_t MAX_FILES = 400;
+	const long long MAX_BYTES = 16ll * 1024 * 1024;
+	while (es.size() > MAX_FILES || total > MAX_BYTES)
+	{
+		total -= es.front().sz;
+		unlink(es.front().p.c_str());
+		es.erase(es.begin());
+	}
+}
+
+struct WriteCtx
+{
+	std::string data;
+	bool overflow = false;
+	Thumbs* owner = nullptr;
+};
+
+size_t writeCb(char* p, size_t s, size_t n, void* ud)
+{
+	auto* w = (WriteCtx*)ud;
+	size_t len = s * n;
+	if (w->data.size() + len > MAX_IMG) { w->overflow = true; return 0; }
+	w->data.append(p, len);
+	return len;
+}
+
+int xferCb(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
+{
+	(void)ud;
+	return 0;
+}
+
+bool readFile(const std::string& path, std::string& out)
+{
+	FILE* f = fopen(path.c_str(), "rb");
+	if (!f) return false;
+	fseek(f, 0, SEEK_END);
+	long sz = ftell(f);
+	if (sz <= 0 || sz > (long)MAX_IMG) { fclose(f); return false; }
+	fseek(f, 0, SEEK_SET);
+	out.resize((size_t)sz);
+	size_t got = fread(&out[0], 1, (size_t)sz, f);
+	fclose(f);
+	if (got != (size_t)sz) { out.clear(); return false; }
+	return true;
+}
+
+void writeFileAtomic(const std::string& path, const std::string& data)
+{
+	std::string tmp = path + ".tmp";
+	FILE* f = fopen(tmp.c_str(), "wb");
+	if (!f) return;
+	fwrite(data.data(), 1, data.size(), f);
+	fclose(f);
+	rename(tmp.c_str(), path.c_str());
+}
+
+} // namespace
+
+bool Thumbs::init(const std::string& stateDir)
+{
+	dir_ = stateDir + "/cache/thumbs";
+	mkdirP(dir_);
+	if (!(IMG_Init(IMG_INIT_JPG) & IMG_INIT_JPG))
+	{
+		btLog("thumbs: IMG_Init(JPG) failed: %s", IMG_GetError());
+		return false;
+	}
+	imgInited_ = true;
+	worker_ = std::thread(&Thumbs::workerLoop, this);
+	btLog("thumbs: worker started, cache %s", dir_.c_str());
+	return true;
+}
+
+void Thumbs::shutdown()
+{
+	{
+		std::lock_guard<std::mutex> g(m_);
+		if (stop_) return;
+		stop_ = true;
+		cancel_.store(true);
+	}
+	cv_.notify_all();
+	if (worker_.joinable()) worker_.join();
+	if (imgInited_)
+	{
+		IMG_Quit();
+		imgInited_ = false;
+	}
+}
+
+void Thumbs::enqueue(const std::string& id, bool wantSmall, bool wantBig)
+{
+	if (!btValidVideoId(id)) return;
+	{
+		std::lock_guard<std::mutex> g(m_);
+		if (stop_) return;
+		jobs_.push_back(Job{id, wantSmall, wantBig});
+	}
+	cv_.notify_one();
+}
+
+std::string Thumbs::smallPath(const std::string& id) const { return dir_ + "/" + id + "_mq.jpg"; }
+std::string Thumbs::bigPath(const std::string& id) const { return dir_ + "/" + id + "_big.jpg"; }
+
+bool Thumbs::fetchUrl(const std::string& url, std::string& bytes, const char*& err)
+{
+	CURL* c = curl_easy_init();
+	if (!c) { err = "curl init"; return false; }
+	WriteCtx ctx;
+	ctx.owner = this;
+	struct curl_slist* hs = nullptr;
+	hs = curl_slist_append(hs, "Accept: image/jpeg,image/*;q=0.8,*/*;q=0.5");
+	curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+	curl_easy_setopt(c, CURLOPT_USERAGENT, UA);
+	curl_easy_setopt(c, CURLOPT_HTTPHEADER, hs);
+	curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https");
+	curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+	curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);
+	curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L);
+	curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+	curl_easy_setopt(c, CURLOPT_MAXREDIRS, 3L);
+	curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 4L);
+	curl_easy_setopt(c, CURLOPT_TIMEOUT, 7L);
+	curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+	curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, writeCb);
+	curl_easy_setopt(c, CURLOPT_WRITEDATA, &ctx);
+	curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
+	curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, xferCb);
+	curl_easy_setopt(c, CURLOPT_XFERINFODATA, &ctx);
+	CURLcode rc = curl_easy_perform(c);
+	long code = 0;
+	curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+	curl_easy_cleanup(c);
+	curl_slist_free_all(hs);
+	if (rc != CURLE_OK) { err = curl_easy_strerror(rc); return false; }
+	if (ctx.overflow) { err = "too large"; return false; }
+	if (code != 200) { err = "HTTP error"; return false; }
+	if (ctx.data.empty()) { err = "empty"; return false; }
+	bytes = std::move(ctx.data);
+	return true;
+}
+
+bool Thumbs::decodeScaled(const std::string& bytes, int tw, int th, ThumbImage& out)
+{
+	if (bytes.empty()) return false;
+	SDL_RWops* rw = SDL_RWFromConstMem(bytes.data(), (int)bytes.size());
+	if (!rw) return false;
+	SDL_Surface* src = IMG_Load_RW(rw, 1);
+	if (!src) return false;
+	SDL_Surface* rgba = SDL_ConvertSurfaceFormat(src, SDL_PIXELFORMAT_RGBA32, 0);
+	SDL_FreeSurface(src);
+	if (!rgba) return false;
+	SDL_Surface* dst = SDL_CreateRGBSurfaceWithFormat(0, tw, th, 32, SDL_PIXELFORMAT_RGBA32);
+	if (!dst) { SDL_FreeSurface(rgba); return false; }
+	SDL_SetSurfaceBlendMode(rgba, SDL_BLENDMODE_NONE);
+	if (SDL_SoftStretchLinear(rgba, nullptr, dst, nullptr) < 0) SDL_BlitScaled(rgba, nullptr, dst, nullptr);
+	out.w = tw;
+	out.h = th;
+	out.rgba.resize((size_t)tw * th * 4);
+	for (int y = 0; y < th; y++)
+		memcpy(out.rgba.data() + (size_t)y * tw * 4, (const uint8_t*)dst->pixels + (size_t)y * dst->pitch, (size_t)tw * 4);
+	SDL_FreeSurface(dst);
+	SDL_FreeSurface(rgba);
+	return true;
+}
+
+bool Thumbs::loadOrFetch(const std::string& id, bool big, ThumbImage& out, std::string& how)
+{
+	if (!btValidVideoId(id)) return false;
+	long long t0 = btNowMs();
+	const int tw = big ? BIG_W : SMALL_W, th = big ? BIG_H : SMALL_H;
+	const std::string path = big ? bigPath(id) : smallPath(id);
+	std::string bytes;
+	if (readFile(path, bytes) && decodeScaled(bytes, tw, th, out))
+	{
+		how = "disk";
+		return true;
+	}
+	const std::string base = "https://i.ytimg.com/vi/" + id + "/";
+	std::string url = base + (big ? "hq720.jpg" : "mqdefault.jpg");
+	const char* ferr = "";
+	bool fetched = fetchUrl(url, bytes, ferr);
+	if (!fetched && big)
+	{
+		// hq720 is not available for every video: fall back to the 16:9 mqdefault frame
+		fetched = fetchUrl(base + "mqdefault.jpg", bytes, ferr);
+		how = "net-fallback";
+	}
+	else if (fetched) how = "net";
+	if (!fetched)
+	{
+		btLog("thumbs: %s %s failed: %s", id.c_str(), big ? "big" : "small", ferr);
+		return false;
+	}
+	if (!decodeScaled(bytes, tw, th, out))
+	{
+		btLog("thumbs: %s %s decode failed (%zu bytes)", id.c_str(), big ? "big" : "small", bytes.size());
+		return false;
+	}
+	writeFileAtomic(path, bytes);
+	btLog("thumbs: %s %s fetched (%zu bytes, %lld ms)", id.c_str(), big ? "big" : "small", bytes.size(), btNowMs() - t0);
+	return true;
+}
+
+void Thumbs::workerLoop()
+{
+#ifdef __linux__
+	pid_t tid = (pid_t)syscall(SYS_gettid);
+	setpriority(PRIO_PROCESS, tid, 12);
+#endif
+	trimDir(dir_, (long long)time(nullptr));
+	long long now = (long long)time(nullptr);
+	int done = 0;
+	for (;;)
+	{
+		Job job;
+		{
+			std::unique_lock<std::mutex> lk(m_);
+			cv_.wait(lk, [&] { return stop_ || !jobs_.empty(); });
+			if (stop_) break;
+			job = jobs_.front();
+			jobs_.erase(jobs_.begin());
+		}
+		if (cancel_.load()) break;
+		Result r;
+		r.id = job.id;
+		if (job.wantSmall)
+		{
+			std::string how;
+			r.smallTried = true;
+			r.smallOk = loadOrFetch(job.id, false, r.small, how);
+		}
+		if (job.wantBig)
+		{
+			std::string how;
+			r.bigTried = true;
+			r.bigOk = loadOrFetch(job.id, true, r.big, how);
+		}
+		{
+			std::lock_guard<std::mutex> g(m_);
+			if (!stop_) results_.push_back(std::move(r));
+		}
+		if (++done % 50 == 0)
+		{
+			now = (long long)time(nullptr);
+			trimDir(dir_, now);
+		}
+	}
+}
+
+void Thumbs::ensureSmall(const std::string& videoId)
+{
+	if (!btValidVideoId(videoId) || !worker_.joinable()) return;
+	auto it = entries_.find(videoId);
+	if (it != entries_.end() && it->second.small.ok()) return;
+	if (smallFailed_.count(videoId) || smallPending_.count(videoId)) return;
+	smallPending_.insert(videoId);
+	enqueue(videoId, true, false);
+}
+
+void Thumbs::ensureBig(const std::string& videoId)
+{
+	if (!btValidVideoId(videoId) || !worker_.joinable()) return;
+	auto it = entries_.find(videoId);
+	if (it != entries_.end() && it->second.big.ok()) return;
+	if (bigFailed_.count(videoId) || bigPending_.count(videoId)) return;
+	// one job can fetch both sizes for a brand-new item
+	bool needSmall = !(it != entries_.end() && it->second.small.ok()) && !smallFailed_.count(videoId) && !smallPending_.count(videoId);
+	if (needSmall) smallPending_.insert(videoId);
+	bigPending_.insert(videoId);
+	enqueue(videoId, needSmall, true);
+}
+
+void Thumbs::poll(SDL_Renderer* ren)
+{
+	std::vector<Result> rs;
+	{
+		std::lock_guard<std::mutex> g(m_);
+		rs.swap(results_);
+	}
+	bool changed = false;
+	for (auto& r : rs)
+	{
+		if (r.smallTried)
+		{
+			smallPending_.erase(r.id);
+			if (r.smallOk)
+			{
+				Entry& e = entries_[r.id];
+				// an evicted big entry needs bigPending cleared correctly; smallTried stays implicit by .small.ok()
+				e.small = std::move(r.small);
+				changed = true;
+			}
+			else smallFailed_.insert(r.id);
+		}
+		if (r.bigTried)
+		{
+			bigPending_.erase(r.id);
+			if (r.bigOk)
+			{
+				Entry& e = entries_[r.id];
+				e.big = std::move(r.big);
+				e.bigStamp = ++bigCounter_;
+				changed = true;
+			}
+			else bigFailed_.insert(r.id);
+		}
+	}
+	if (changed)
+	{
+		// keep at most 4 large decoded images/textures in RAM at once
+		for (;;)
+		{
+			int count = 0;
+			std::string oldest;
+			uint64_t oldestStamp = UINT64_MAX;
+			for (auto& kv : entries_)
+			{
+				if (!kv.second.big.ok()) continue;
+				count++;
+				if (kv.second.bigStamp < oldestStamp) { oldestStamp = kv.second.bigStamp; oldest = kv.first; }
+			}
+			if (count <= 4 || oldest.empty()) break;
+			Entry& e = entries_[oldest];
+			if (e.bigTex && ren) { SDL_DestroyTexture(e.bigTex); e.bigTex = nullptr; }
+			e.big = ThumbImage{};
+		}
+		version_++;
+	}
+}
+
+bool Thumbs::ready(const std::string& videoId) const
+{
+	auto it = entries_.find(videoId);
+	return it != entries_.end() && (it->second.small.ok() || it->second.big.ok());
+}
+
+const ThumbImage* Thumbs::smallImage(const std::string& videoId) const
+{
+	auto it = entries_.find(videoId);
+	return it != entries_.end() && it->second.small.ok() ? &it->second.small : nullptr;
+}
+
+const ThumbImage* Thumbs::bigImage(const std::string& videoId) const
+{
+	auto it = entries_.find(videoId);
+	return it != entries_.end() && it->second.big.ok() ? &it->second.big : nullptr;
+}
+
+SDL_Texture* Thumbs::smallTexture(const std::string& videoId, SDL_Renderer* ren)
+{
+	if (!ren) return nullptr;
+	auto it = entries_.find(videoId);
+	if (it == entries_.end() || !it->second.small.ok()) return nullptr;
+	Entry& e = it->second;
+	if (!e.smallTex)
+	{
+		e.smallTex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, e.small.w, e.small.h);
+		if (e.smallTex)
+		{
+			SDL_SetTextureBlendMode(e.smallTex, SDL_BLENDMODE_NONE);
+			SDL_SetTextureScaleMode(e.smallTex, SDL_ScaleModeLinear);
+			SDL_UpdateTexture(e.smallTex, nullptr, e.small.rgba.data(), e.small.w * 4);
+		}
+	}
+	return e.smallTex;
+}
+
+SDL_Texture* Thumbs::bigTexture(const std::string& videoId, SDL_Renderer* ren)
+{
+	if (!ren) return nullptr;
+	auto it = entries_.find(videoId);
+	if (it == entries_.end() || !it->second.big.ok()) return nullptr;
+	Entry& e = it->second;
+	if (!e.bigTex)
+	{
+		e.bigTex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, e.big.w, e.big.h);
+		if (e.bigTex)
+		{
+			SDL_SetTextureBlendMode(e.bigTex, SDL_BLENDMODE_NONE);
+			SDL_SetTextureScaleMode(e.bigTex, SDL_ScaleModeLinear);
+			SDL_UpdateTexture(e.bigTex, nullptr, e.big.rgba.data(), e.big.w * 4);
+		}
+	}
+	return e.bigTex;
+}
+
+void Thumbs::destroyTextures(SDL_Renderer* ren)
+{
+	for (auto& kv : entries_)
+	{
+		if (kv.second.smallTex) { if (ren) SDL_DestroyTexture(kv.second.smallTex); kv.second.smallTex = nullptr; }
+		if (kv.second.bigTex) { if (ren) SDL_DestroyTexture(kv.second.bigTex); kv.second.bigTex = nullptr; }
+	}
+}

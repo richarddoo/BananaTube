@@ -1,0 +1,151 @@
+# BananaTube
+
+[![Latest release](https://img.shields.io/github/v/release/richarddoo/BananaTube?style=flat-square&color=FFD23F&label=release)](https://github.com/richarddoo/BananaTube/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-FFD23F?style=flat-square)](LICENSE)
+[![Platform: BananaOS](https://img.shields.io/badge/platform-BananaOS%200.8.1-FFD23F?style=flat-square)](#requirements)
+
+[![BananaTube — YouTube on the top screen. Controls on the bottom.](docs/img/banner.png)](docs/img/banner.png)
+
+**Turn your Anbernic RG DS Plus into a dual-screen YouTube player.** Watch videos on the top screen while the bottom touch screen holds the controls, search, tabs and settings — with optional Google account sign-in for your real recommendations, subscriptions, history and playlists.
+
+[Install](#install) · [Updating](#updating) · [Screenshots](#screenshots) · [Controls](#controls-at-a-glance) · [Help](#help--troubleshooting) · [User guide](docs/USER_GUIDE.md)
+
+---
+
+## What you can do
+
+- 📺 **Dual-screen YouTube** — video on the top panel; a clean dark control panel on the bottom. During playback the top screen is video only and the player hints sit at the bottom of the lower panel.
+- 🔎 **Search and browse** — search from the top-right box or open a YouTube URL / video ID directly. Signed out, Home offers trending topic chips; signed in, Home becomes your YouTube **All** feed plus its account shelves (Recommended, Recently uploaded, and more).
+- 🔐 **Optional Google account** — opt-in sign-in with Google's TV device-code flow (enter a one-time code at `google.com/device`; BananaTube never asks for your password). Adds your personalised Home feed, **Subscriptions**, **History**, YouTube **Library** playlists and watch-history reporting. Browsing and playback work without an account; signed-out users get a local **Liked / Saved** library.
+- ▶️ **Full player** — pause/resume, ±10 s / ±30 s seeking, scrubbing, playback speed, **Quality 360p/480p** (reloads at the current position), **Audio-only** mode (video decoder off), Info and Related tabs, and separate **Video volume** / **Device volume** overlays.
+- ⏭️ **SponsorBlock** — automatic skipping of community-marked sponsor, self-promotion, interaction, intro, outro, preview and filler segments, with **X / Undo** to replay a skipped range and per-category toggles in Settings.
+- ✨ **Community extras** — **Return YouTube Dislike** counts/ratings, **DeArrow** community titles, and a **Hide Shorts** toggle (read-only lookups, off-switches in Settings).
+- ⌨️ **BananaOS-style keyboard** — three-layer 4×10 keyboard with Shift, `#+=`/`abc`, Space, Del and Done/Play, in the same rounded yellow design as the rest of the UI.
+- 🔄 **In-app updates** — Settings › **Updates** checks GitHub Releases, downloads the new version, verifies its SHA-256, installs it and reopens BananaTube automatically. Your account, settings, history and cache are preserved. *(0.8.0 is the first release with this updater — install 0.8.0 manually once, then update in-app from now on.)*
+- 🎨 **Made for the RG DS Plus** — smooth anti-aliased vector icons and edges, Inter typography, the yellow banana play-badge logo, and a custom BananaOS Ports shelf icon.
+
+## Requirements
+
+- **Anbernic RG DS Plus** running **BananaOS 0.8.1** (dual 640×480 panels; tested on this device).
+- A microSD card with the Ports folder (`roms/ports` on the first card's data partition).
+- Wi-Fi for browsing, streaming and updates. The bundled `yt-dlp` + QuickJS handle stream extraction on-device; no separate install is required.
+
+> The original RG DS is not tested. BananaTube expects two displays and the RG DS Plus touchscreen layout.
+
+## Screenshots
+
+| | |
+|---|---|
+| [![Home: All tab, video list and dock](docs/img/home.png)](docs/img/home.png) **Home** — signed out: trending topics, cards and bottom dock | [![Now playing: Big Buck Bunny video on top, controls on bottom](docs/img/player.png)](docs/img/player.png) **Now playing** — video on top, controls on the bottom |
+| [![Search results with video thumbnails and top-screen artwork](docs/img/search.png)](docs/img/search.png) **Search** — results on the bottom, selected video on top | [![Details page for Big Buck Bunny with Play, Channel, Like, Save and Refresh buttons](docs/img/details.png)](docs/img/details.png) **Details** — Play, Channel, Like/Save and related info |
+| [![Settings Features tab with yellow toggle switches](docs/img/settings-features.png)](docs/img/settings-features.png) **Settings › Features** — SponsorBlock, RYD, DeArrow, Hide Shorts, watch history | [![Settings Updates tab](docs/img/settings-updates.png)](docs/img/settings-updates.png) **Settings › Updates** — check, download and install new releases in-app |
+| [![Search keyboard: 4 rows of keys plus Shift, #+=, Space, Del and Done](docs/img/keyboard.png)](docs/img/keyboard.png) **On-screen keyboard** — BananaOS layout, three layers | [![You page signed out with Library and Settings rows](docs/img/you.png)](docs/img/you.png) **You** — Library, Settings and optional sign-in |
+
+Big Buck Bunny footage in these screenshots: © Blender Foundation · [bigbuckbunny.org](https://peach.blender.org) · CC BY 3.0. All screenshots show the signed-out experience. More screens are in the [User guide](docs/USER_GUIDE.md).
+
+## Install
+
+**First time?** Install **0.8.0 or later** by hand once; from then on BananaTube offers updates itself (see [Updating](#updating)).
+
+1. Download the latest **`BananaTube-<version>-aarch64.zip`** from [**Releases**](https://github.com/richarddoo/BananaTube/releases/latest) (and the matching `.sha256` file).
+   - Verify the download (optional but recommended): compare the SHA-256 of the ZIP with the value in the `.sha256` file or on the release page.
+2. Power off the handheld and put the first microSD card in your computer.
+3. Extract the ZIP into **`roms/ports`** on the card's data partition. You should end up with:
+   ```
+   roms/ports/BananaTube.sh
+   roms/ports/BananaTube/
+   roms/ports/media/box/BananaTube.png
+   ```
+   If `media/` already exists (from other ports), merge it.
+4. Reinsert the card, power on, open the **Ports** shelf and select **BananaTube**.
+
+Full step-by-step instructions, updating from older versions, verification commands and uninstall notes: [**docs/INSTALL.md**](docs/INSTALL.md).
+
+## Updating
+
+Starting with **0.8.0**, you do not need to visit GitHub again to update:
+
+1. Connect the handheld to Wi-Fi.
+2. Open **Settings › Updates** — press **L3** (or **You › Settings**), then **L/R** until the **Updates** tab is selected. BananaTube also checks quietly on launch.
+3. If a newer release exists, choose **Download & install**. The download is verified against the release's published SHA-256.
+4. Choose **Restart & update**. BananaTube exits, installs the update, and reopens on the new version automatically. If you just quit instead, the staged update is applied the next time you open BananaTube.
+
+Updates only replace the app files in `roms/ports/BananaTube/` (plus `BananaTube.sh` and the shelf picture). Your account, settings, history and cache in `/data/home/.config/bananatube/` are never touched. If an update fails or fails verification, nothing is changed and the current version starts normally.
+
+Manual fallback: download the latest ZIP and replace the files as in [Install](#install). More details and release-channel notes: [**docs/UPDATES.md**](docs/UPDATES.md).
+
+## Controls at a glance
+
+Every screen works with **buttons and touch**; the bar at the bottom of the top screen (or bottom of the lower screen while playing) always lists the active controls.
+
+| Button | Action |
+|---|---|
+| **A** | Select / open / play / pause / type |
+| **B** | Back / delete / stop playback / cancel |
+| **X** | Search (browse) · Shift (keyboard) · Undo SponsorBlock skip (player) |
+| **Y** | Refresh (browse) · Quality menu (player) · submit (keyboard/search) |
+| **START** | Play selected video |
+| **D-pad / stick** | Move selection; **Left/Right** on Home switches tabs; **Up/Down** in lists |
+| **L / R** | Switch tabs, settings pages or quality; **L** opens Library from Home |
+| **L3** | Quick settings (from anywhere) · **L** toggles Audio-only in the player |
+| **L2 / R2** | Player: −30 s / +30 s |
+| **R3** | Player: switch Controls / Info / Related tabs |
+| **SELECT** | Quit BananaTube |
+
+**While playing:** **A** pause/resume · **B** stop · **Left/Right** ±10 s · **L2/R2** ±30 s · **Y** quality menu · **X** undo last skip · **L** audio-only · **L3** settings · **R3 / touch** player tabs. Touch the progress bar or the on-screen buttons, and drag the Info/Related lists with a finger.
+
+The full control reference, keyboard layers, settings and account notes are in the [**User guide**](docs/USER_GUIDE.md).
+
+## Account sign-in (optional)
+
+BananaTube works signed out. Signing in adds your personalised YouTube home feed and account features; it is **opt-in** and uses YouTube's TV device-code OAuth flow:
+
+1. **Settings › Account › Sign in with Google** shows a one-time code.
+2. On your phone or computer, open `google.com/device` and enter the code.
+3. Approve access for YouTube. BananaTube never sees or asks for your Google password.
+
+Please read before signing in:
+
+- **Unofficial client risk.** BananaTube is not affiliated with or endorsed by Google or YouTube. Signing in with an unofficial TV client is not sanctioned by YouTube and could put your account at risk. Only sign in if you accept that risk. You can sign out at any time or revoke access at `myaccount.google.com/security`.
+- **Token storage.** The refresh token is stored locally in `/data/home/.config/bananatube/account.conf`. It is never written to logs or sent anywhere except Google/YouTube endpoints. On BananaOS, `/data` is an exFAT partition with open file permissions (`fmask=0000`), so the file is not protected from other apps on the device — **sign out before handing the handheld to someone else**. Signing out removes the file and requests revocation.
+- **Playback stays anonymous.** Stream extraction runs through bundled `yt-dlp` + QuickJS without your cookies. While signed in, watch-history reporting sends progress for the video you are playing (toggle off under **Settings › Features › Save watch history**).
+
+## Privacy and third-party services
+
+- **No analytics, ads or tracking in BananaTube itself.** BananaTube talks to YouTube/Google (for feeds, metadata, stream URLs and optional account features), GitHub (for in-app updates) and — unless you turn them off in Settings — these read-only community services:
+  - **SponsorBlock** (`sponsor.ajay.app`) — a SHA-256 prefix of the video ID is sent to look up skip segments.
+  - **Return YouTube Dislike** (`returnyoutubedislikeapi.com`) — the video ID is sent to fetch like/dislike counts.
+  - **DeArrow** (`sponsor.ajay.app`) — a SHA-256 prefix of the video ID is sent to fetch community titles.
+- **Local logs** in `/data/home/.config/bananatube/log.txt` record video IDs and troubleshooting events used for diagnostics (search text and titles are not logged). Review or delete logs before sharing them in a public issue.
+- Bundled tools and libraries keep their own licences; see [**THIRD_PARTY_NOTICES.md**](THIRD_PARTY_NOTICES.md) and the full [security audit](docs/SECURITY_AUDIT.md).
+
+## Help & troubleshooting
+
+- **No video / extraction fails:** check Wi-Fi, try the other quality in **Y**, and check **Settings › Updates** for a newer release (YouTube changes often and updates ship a refreshed `yt-dlp` when needed). Open **Info** or **Details** to see errors.
+- **Update fails:** make sure Wi-Fi is on and the battery is not flat; try **Check again**. A failed or mismatched download is discarded and never replaces a working version. As a last resort, install the latest ZIP manually.
+- **App starts on the wrong screen / display issues:** make sure BananaTube is launched from the Ports shelf (not directly over SSH) on a dual-screen RG DS Plus.
+- **Want to report a bug?** Open an [issue](https://github.com/richarddoo/BananaTube/issues) with the version (Settings › Updates), what you did, and the relevant lines of `/data/home/.config/bananatube/log.txt`. Remove anything personal first.
+- **Uninstall:** delete `roms/ports/BananaTube.sh`, the `roms/ports/BananaTube/` folder and `roms/ports/media/box/BananaTube.png`. Optionally delete `/data/home/.config/bananatube/` (this removes your saved account token, settings and history — sign out first if you want the token revoked).
+
+More help: [**User guide**](docs/USER_GUIDE.md#troubleshooting) · [**Install guide**](docs/INSTALL.md) · [**Update guide**](docs/UPDATES.md).
+
+## Disclaimers
+
+- BananaTube is an independent, unofficial open-source project. It is **not affiliated with, endorsed by, or sponsored by** Google, YouTube, Anbernic or the BananaOS team. "YouTube" is a trademark of Google LLC.
+- You are responsible for complying with YouTube's Terms of Service and the copyright laws in your country. BananaTube does not host, download or redistribute videos; it streams them using the same public endpoints a browser does. SponsorBlock, Return YouTube Dislike and DeArrow data are community contributions under their own licences (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+- **No warranty.** BananaTube is provided "as is", without warranty of any kind. Use it at your own risk; the authors are not responsible for account restrictions, data loss, device issues or anything else arising from its use. This is a hobby project and features may break when YouTube changes.
+
+## Credits and licence
+
+- Built by [richarddoo](https://github.com/richarddoo), with thanks to [tonywei92](https://github.com/tonywei92) for [Banana Player](https://github.com/tonywei92/banana-player) (whose dual-screen mpv/SDL patterns and launcher conventions inspired parts of BananaTube), and to the [BananaOS / BananaLinux](https://github.com/JorreFog/BananaLinux) community.
+- Powered by [SDL2](https://libsdl.org), [SDL_ttf](https://github.com/libsdl-org/SDL_ttf), [SDL_image](https://github.com/libsdl-org/SDL_image), [libmpv](https://mpv.io) / [FFmpeg](https://ffmpeg.org) / [libass](https://github.com/libass/libass) / [libplacebo](https://code.videolan.org/videolan/libplacebo), [libcurl](https://curl.se), [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [QuickJS-ng](https://github.com/quickjs-ng/quickjs). Font: [Inter](https://rsms.me/inter/).
+- BananaTube's own code is [MIT licensed](LICENSE) © BananaTube contributors. Bundled third-party components keep their own licences; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Developer docs
+
+- [docs/INSTALL.md](docs/INSTALL.md) — manual install, upgrading, uninstall
+- [docs/UPDATES.md](docs/UPDATES.md) — in-app updater, manual updates, release requirements
+- [docs/USER_GUIDE.md](docs/USER_GUIDE.md) — every screen, control, setting and troubleshooting tip
+- [docs/BUILDING.md](docs/BUILDING.md) — architecture, build pipeline and how to publish a release
+- [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md) — security review, residual risks and privacy notes
+- [SECURITY.md](SECURITY.md) — how to report a security problem

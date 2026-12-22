@@ -1,0 +1,51 @@
+// BananaTube Phase 3 PoC — yt-dlp subprocess resolver.
+#pragma once
+#include <sys/types.h>
+#include <string>
+
+struct ResolvedMedia
+{
+	std::string videoId;
+	std::string canonicalUrl;
+	std::string title;
+	std::string uploader;
+	std::string videoUrl;
+	std::string audioUrl;
+	double duration = 0;
+	bool live = false;
+};
+
+class Extractor
+{
+public:
+	enum class Status { Idle, Running, Done, Failed };
+
+	bool start(const std::string& canonicalUrl, const std::string& appRoot, int quality, std::string& err, int clientMode = 0);
+	void cancel();
+	void poll();
+	Status status() const { return st; }
+	const ResolvedMedia& media() const { return result; }
+	const std::string& error() const { return errMsg; }
+	long long elapsedMs() const;
+	long long lastRunMs() const { return lastElapsed; }
+	pid_t childPid() const { return pid; }
+
+private:
+	void readPipes();
+	void reap();
+	void closeFds();
+	void markFailed(const std::string& msg);
+	void parseOutput();
+
+	Status st = Status::Idle;
+	pid_t pid = -1;
+	int outFd = -1, errFd = -1;
+	std::string outBuf, errBuf;
+	std::string errMsg;
+	ResolvedMedia result;
+	std::string currentUrl;
+	long long startedAt = 0, lastElapsed = 0;
+	bool cancelled = false;
+	long long cancelAt = 0;
+	bool killSent = false;
+};

@@ -1,0 +1,64 @@
+// BananaTube Phase 3 PoC — libmpv controller (adapted from Banana Player patterns, MIT).
+#pragma once
+#include <mpv/client.h>
+#include <mpv/render.h>
+#include <mpv/render_gl.h>
+#include <cstdint>
+#include <deque>
+#include <string>
+
+class HttpStreams;
+
+class Player
+{
+public:
+	struct Event
+	{
+		enum Kind { None, FileLoaded, EndEof, EndError, EndStop } kind = None;
+		std::string error;
+	};
+
+	bool init(HttpStreams* http, void (*wakeup)(void*), void* wakeCtx, const char* logLevel = "warn");
+	bool initRender(void* (*getProc)(void*, const char*), void* procCtx, void (*update)(void*), void* updCtx);
+	void shutdown();
+
+	bool load(const std::string& videoUrl, const std::string& audioUrl);
+	void setPaused(bool p);
+	void togglePause();
+	bool seekRelative(double sec);
+	bool seekAbsolute(double sec);
+	void stop();
+	bool setSpeed(double s);
+	double speed() const { return speedVal; }
+	bool adjustVolume(double delta);
+	double volume() const { return volumeVal; }
+	bool setAudioOnly(bool on);
+	bool audioOnly() const { return audioOnlyVal; }
+
+	void pump();
+	Event takeEvent();
+	bool frameDue();
+	int renderFrame(int w, int h, bool block = true);
+	void reportSwap();
+
+	double position() const { return pos; }
+	double duration() const { return dur; }
+	bool paused() const { return pausedFlag; }
+	bool buffering() const { return pausedForCache; }
+	bool seeking() const { return seekingFlag; }
+	bool eofReached() const { return eofFlag; }
+	int64_t voDrops() const { return voDropCount; }
+	int64_t decDrops() const { return decDropCount; }
+	std::string mpvVersion() const;
+
+private:
+	mpv_handle* mpv = nullptr;
+	mpv_render_context* rc = nullptr;
+	std::string pendingAudioUrl;
+	std::deque<Event> events;
+	double pos = 0, dur = 0;
+	bool pausedFlag = false, eofFlag = false, pausedForCache = false, seekingFlag = false;
+	int64_t voDropCount = 0, decDropCount = 0;
+	double speedVal = 1.0, volumeVal = 100.0;
+	bool audioOnlyVal = false;
+};

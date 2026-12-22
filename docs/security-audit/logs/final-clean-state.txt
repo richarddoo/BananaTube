@@ -1,0 +1,67 @@
+--- final log ---
+[bt] bananatube 0.7.4 starting (appRoot=/data/roms/ports/BananaTube)
+[bt] sb: prefs skip=1 categories=0x7f
+[bt] auth: saved account loaded from /data/home/.config/bananatube/account.conf
+[bt] auth: saved account loaded (opt-in Google TV code flow)
+[bt] ui: home All loading (signed in)
+[bt] auth: access token refreshed
+[bt] yt: home done in 3137 ms (17 items)
+[bt] ui: home loaded 17 items (4 shelves)
+[bt] ui: home shelf 1 'Recommended' (5 items)
+[bt] ui: home shelf 2 'Recently uploaded' (5 items)
+[bt] ui: home shelf 3 'Culinary arts and more' (5 items)
+[bt] ui: home shelf 4 'Tourism and more' (5 items)
+[bt] thumbs: HEHUhhNafVE small fetched (8188 bytes, 314 ms)
+[bt] extras: ryd HEHUhhNafVE likes=14124 dislikes=121 rating=4.97 (403 ms)
+[bt] thumbs: WnISKBOnTk8 small fetched (15575 bytes, 199 ms)
+[bt] thumbs: Jsysqd5z9_s small fetched (15676 bytes, 394 ms)
+[bt] thumbs: XXZx-Qpyja4 small fetched (13016 bytes, 184 ms)
+[bt] extras: dearrow HEHUhhNafVE no custom title (1150 ms)
+[bt] thumbs: lQMBYxD-wts small fetched (15324 bytes, 199 ms)
+[bt] thumbs: HEHUhhNafVE big fetched (182512 bytes, 615 ms)
+--- hashes ---
+b706957d47ad9bd449e8aaf8341e8e8d6c1afb5c7704fd545664c9c327cfdd99  /data/roms/ports/BananaTube/bin/bananatube
+786aebf3f673c87c5f643e65953ffd9b336284b41b28d54c7aeee806fcdd8ea4  /data/roms/ports/BananaTube/VERSION
+abc73f65f2b64e95f6162bad67cb00dedec91e6c8e219b9020aa21b6b30081ec  /data/roms/ports/BananaTube/launch.sh
+bd27e66504e74ab8cd53c92647e4073fe9d6547caaef1fb7c1a7d53c242c39c4  /data/roms/ports/BananaTube/share/bananatube/licenses/NOTICE.md
+d72bce84cbf43a9f87c29c1058c1f20a94e917d5b17cfff908fcb5dde38a1d40  /data/roms/ports/media/box/BananaTube.png
+0c9465b4567c4d2761511ef1ad22f44bcb819fc499e610b90defa287fef11ec6  /data/home/bananatube-poc.zip
+--- state ---
+total 640
+drwxrwxrwx    3 root     root        131072 Dec 23 09:37 .
+drwxrwxrwx    4 root     root        131072 Dec 22 10:16 ..
+-rwxrwxrwx    1 root     root           244 Dec 23 08:19 account.conf
+drwxrwxrwx    4 root     root        131072 Dec 23 09:37 cache
+-rwxrwxrwx    1 root     root          1830 Dec 23 09:37 log.txt
+--- ports dir ---
+total 640
+drwxrwxrwx    4 root     root        131072 Dec 23 09:34 .
+drwxrwxrwx   52 root     root        131072 Dec 20 10:27 ..
+drwxrwxrwx    6 root     root        131072 Dec 23 09:34 BananaTube
+-rwxrwxrwx    1 root     root           256 Dec 22 09:55 BananaTube.sh
+drwxrwxrwx    3 root     root        131072 Dec 22 09:55 media
+total 1024
+drwxrwxrwx    6 root     root        131072 Dec 23 09:34 .
+drwxrwxrwx    4 root     root        131072 Dec 23 09:34 ..
+-rwxrwxrwx    1 root     root             6 Dec 23 09:37 VERSION
+drwxrwxrwx    2 root     root        131072 Dec 23 09:37 bin
+-rwxrwxrwx    1 root     root          1344 Dec 23 09:37 launch.sh
+drwxrwxrwx    2 root     root        131072 Dec 22 09:55 lib
+drwxrwxrwx    3 root     root        131072 Dec 22 09:55 share
+drwxrwxrwx    2 root     root        131072 Dec 22 09:55 tools
+--- home files ---
+-rwxrwxrwx    1 root     root      16833766 Dec 23 09:37 bananatube-poc.zip
+--- debugfs ---
+no debugfs mounted
+--- ps/backlight/volume/bananaplayer ---
+23416 root     /usr/bin/banana-ui
+25642 root     {run-port} /bin/sh /usr/libexec/banana/run-port /data/roms/ports/BananaTube.sh
+25667 root     /data/roms/ports/BananaTube/bin/bananatube
+/sys/class/backlight/backlight0 bl_power=0
+/sys/class/backlight/backlight1 bl_power=0
+volume 60
+volume_get=60
+0.9.12
+--- mem ---
+              total        used        free      shared  buff/cache   available
+Mem:            981         149         423          36         409         718

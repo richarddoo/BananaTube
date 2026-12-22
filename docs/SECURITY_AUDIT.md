@@ -1,0 +1,170 @@
+# BananaTube Security Audit — v0.7.4 (pre-public-release)
+
+**Date:** 2026-12-23
+**Audited:** BananaTube 0.7.3 (all first-party source under `src/`, launchers under `packaging/`, build scripts under `tools/build/`, and the installable zip)
+**Remediated in:** BananaTube 0.7.4 — `dist/BananaTube-0.7.4-aarch64.zip` (16,833,766 bytes, SHA-256 `0c9465b4567c4d2761511ef1ad22f44bcb819fc499e610b90defa287fef11ec6`), binary 969,192 bytes, SHA-256 `b706957d47ad9bd449e8aaf8341e8e8d6c1afb5c7704fd545664c9c327cfdd99`.
+**Device tested:** Anbernic RG DS Plus, BananaOS 0.8.1 (2× 640×480, 1 GB RAM, no swap), signed in with the test account.
+**Method:** manual review of every first-party source/header/script file (~6,000 lines), complete matrix of every libcurl handle and HTTP header sink, input-to-sink tracing for URLs/IDs/titles/tokens, secret/credential pattern scan of the repository and zip, zip entry/mode inventory, and on-device smoke tests (signed-in Home, playback extraction + stream fetch + watch-history reporting).
+
+---
+
+## 1. Executive summary
+
+No remote code execution, command injection, token-in-URL, or cross-service credential leak was found in BananaTube's own code. The design is unusually conservative for an unofficial YouTube client: OAuth is the opt-in TV device-code flow (no password ever handled), the only bearer-token destinations are Google/YouTube HTTPS endpoints, cache/log/tool paths are local to the state directory, the extractor is spawned with `posix_spawn` (no shell), and libmpv runs with scripts/yt-dlp/input bindings disabled.
+
+The audit did find **one high-value hygiene issue and several medium/low hardening gaps**, all fixed in 0.7.4:
+
+| ID | Severity | Finding | Status |
+|---|---|---|---|
+| F-01 | **High (local code execution)** | `launch.sh` sourced `test.env` from the writable state directory on every launch | **Fixed** (removed) |
+| F-02 | Medium | Release binary acted on `autotest.conf` (test hook) without any opt-in | **Fixed** (requires `BT_AUTOTEST` env) |
+| F-03 | Medium | Authenticated API calls allowed redirects and no handle restricted protocols or TLS verification explicitly | **Fixed** (HTTPS-only, TLS verify explicit, auth calls no redirects) |
+| F-04 | Medium | Video IDs from remote metadata were only length-checked before use in cache paths and `Referer` headers | **Fixed** (strict `[A-Za-z0-9_-]{11}` validation at every boundary; HTTPS-only stream URLs) |
+| F-05 | Low | SponsorBlock UUIDs (remote data) were written verbatim into a pipe/newline-delimited cache file | **Fixed** (sanitized) |
+| F-06 | Low | Log injection/forging via newlines in remote titles/errors | **Fixed** (`btLog` flattens CR/LF) |
+| F-07 | Low | No restrictive umask for logs/state/cache on filesystems that honour modes | **Fixed** (`umask 077`, state dir `chmod 700`) |
+| F-08 | Info | mpv stream wrapper accepted `http://` URLs | **Fixed** (HTTPS only) |
+| F-09 | Low (privacy) | Logs stored raw search queries, titles and DeArrow titles | **Fixed** (queries/titles replaced by lengths in logs; video IDs still logged for diagnostics) |
+
+Residual risks that cannot be fixed in application code, or that are release-process decisions, are listed in section 4. The most important one for users is **R-01**: on BananaOS, `/data` is exFAT mounted with `fmask=0000,dmask=0000`, so `account.conf` is world-readable (0777) regardless of the app's `chmod 0600`. The plaintext refresh token should be treated as protected by physical device access only; sign out (which clears the file and requests revocation) on shared or lost devices.
+
+---
+
+## 2. Fixed findings
+
+### F-01 — Launcher sourced a shell file from the state directory (High, local)
+**Location:** `packaging/launch.sh` (`[ -f "$LOG_DIR/test.env" ] && . "$LOG_DIR/test.env"`).
+**Issue:** A leftover development hook executed arbitrary shell commands as root from `/data/home/.config/bananatube/test.env` at every launch. On BananaOS everything runs as root and `/data/home` is world-writable; any local process or file-sync/save-file tampering could plant `test.env` for persistent code execution in the launcher context.
+**Fix:** Removed the sourcing entirely. Also added `umask 077` and `chmod 700` on the state directory before anything is written.
+**Verification:** Bundle `launch.sh` SHA-256 `abc73f65…`; `grep` confirms no `test.env` reference; on-device launch succeeded under the new launcher.
+
+### F-02 — Autotest hooks were active without opt-in (Medium)
+**Location:** `src/main.cpp` (`autotest.conf` read at startup; `url=`, `autoplay=`, `startpage=`, `signin=`, `actions=`…).
+**Issue:** The scripted-test harness could redirect the first screen, autoplay an arbitrary URL, or trigger sign-in from a file in the state folder. It was not remotely reachable, but it is unnecessary attack surface in a public build.
+**Fix:** The block is now only read when the `BT_AUTOTEST` environment variable is set (development/test use). Normal and public launches ignore `autotest.conf`.
+**Verification:** Normal 0.7.4 launch log shows no `autotest:` line; the playback test used a temporary `BT_AUTOTEST=1` wrapper that was removed afterwards.
+
+### F-03 — Redirect/protocol/TLS policy hardening on every curl handle (Medium, defense-in-depth)
+**Locations:** `auth.cpp`, `youtube.cpp`, `thumbs.cpp`, `extras.cpp`, `sponsorblock.cpp`, `watchtrack.cpp`, `http_stream.cpp`.
+**Issue:** libcurl defaults verify TLS (and the launcher points at the system CA bundle), but the code did not explicitly pin `CURLOPT_SSL_VERIFYPEER`/`VERIFYHOST`, did not restrict protocols (default allows more than HTTPS), and several calls followed redirects — including the authenticated YouTube TVHTML5 feed request carrying `Authorization: Bearer`. Modern libcurl (device: 8.20.0) strips custom Authorization on cross-host redirects (verified equivalent behaviour on curl 8.23), so this was not directly exploitable; however an HTTPS→HTTP redirect on the same host or a future library change would have been possible.
+**Fix:** Every handle now explicitly sets `CURLOPT_SSL_VERIFYPEER=1`, `CURLOPT_SSL_VERIFYHOST=2`, `CURLOPT_PROTOCOLS_STR="https"` and `CURLOPT_REDIR_PROTOCOLS_STR="https"`. Authenticated TVHTML5 requests in `youtube.cpp` additionally set `CURLOPT_FOLLOWLOCATION=0`; OAuth/watch-tracking/stream calls already disabled redirects. Every constant URL in the codebase is HTTPS.
+
+| File | Request | Auth | Redirects after fix | Protocols |
+|---|---|---|---|---|
+| `auth.cpp` | device code, token, refresh, revoke, accounts_list | only accounts_list (Bearer) | none | HTTPS |
+| `youtube.cpp` | search/next/channel (WEB) | no | ≤3, HTTPS only | HTTPS |
+| `youtube.cpp` | home/account browse (TVHTML5) | Bearer | **none** | HTTPS |
+| `watchtrack.cpp` | homepage STS | no | ≤3, HTTPS only | HTTPS |
+| `watchtrack.cpp` | TV player + stats pings | Bearer | none; stats URL host must be `*.youtube.com` / `youtube.com` | HTTPS |
+| `extras.cpp` | RYD / DeArrow | no | ≤3, HTTPS only | HTTPS |
+| `sponsorblock.cpp` | skipSegments | no | ≤3, HTTPS only | HTTPS |
+| `thumbs.cpp` | i.ytimg.com | no | ≤3, HTTPS only | HTTPS |
+| `http_stream.cpp` | googlevideo range requests | no | ≤5, HTTPS only | HTTPS |
+
+### F-04 — Video ID validation at every boundary (Medium)
+**Locations:** `common.h` (`btValidVideoId`), `youtube.cpp`, `thumbs.cpp`, `extras.cpp`, `sponsorblock.cpp`, `watchtrack.cpp`, `extractor.cpp`, `main.cpp`.
+**Issue:** Remote metadata fields (`videoId` from YouTube JSON or yt-dlp output) were previously only checked for `size() == 11` before being interpolated into cache filenames (`cache/thumbs/<id>_mq.jpg`, `cache/extras/<id>.txt`, `cache/sponsorblock/<id>.sbtxt`), RYD URLs, and the watch-tracking `Referer` header. A malicious/compromised metadata value containing `/`, `..`, `?`, CR/LF, etc. could cause path traversal or header/URL parameter injection. (Normal IDs are produced/validated by YouTube parsers, so exploitability required a compromised upstream or a parsing gap.)
+**Fix:** Added `btValidVideoId` (`[A-Za-z0-9_-]{11}`) and applied it in every service entry point, cache path builder, extractor output parser and main UI check. The extractor now rejects invalid IDs and non-HTTPS stream URLs; `http_stream` rejects anything but `https://`. SponsorBlock/RYD/DeArrow URLs are built only from validated IDs or SHA-256 hex prefixes.
+**Verification:** All size-11 checks now route through `btValidVideoId`; signed-in Home and playback extraction tests passed.
+
+### F-05 — SponsorBlock UUID cache-line sanitization (Low)
+**Location:** `sponsorblock.cpp` (`parseResponse`).
+**Issue:** `UUID` from the SponsorBlock API was stored with `fprintf("%s")` into a pipe/newline-delimited cache file after only a length cut; embedded `|`, CR/LF or control bytes could inject extra cache records or header-like text.
+**Fix:** UUID is filtered to `[A-Za-z0-9_-]` (max 64 chars) before storage. (Cache parsing itself already validated fields and used bounded `fgets`/`sscanf`.)
+
+### F-06 — Log line flattening (Low)
+**Location:** `common.h` (`btLog`).
+**Issue:** Titles/queries/errors containing bytes `\n`/`\r` could forge additional lines in `log.txt`, confusing logs or tests.
+**Fix:** `btLog` replaces CR/LF with spaces after `vsnprintf`.
+
+### F-07 — Private file modes where supported (Low)
+**Locations:** `packaging/launch.sh`, `src/main.cpp`.
+**Fix:** `umask 077` is set by both the launcher and the app (`main()`), and the launcher runs `chmod 700` on the state directory. Logs, settings, library/history files and cache entries are created owner-only on filesystems that honour POSIX modes. See R-01 for BananaOS's exFAT limitation.
+
+### F-08 — Stream protocol restricted to HTTPS (Info)
+**Location:** `http_stream.cpp` (`openCb`, `probeUrl`, `fetchChunk`).
+**Fix:** `bthttps://` now only decodes to `https://` URLs and curl is HTTPS-only, so mpv cannot be steered to an HTTP/other-scheme URL through the stream wrapper.
+
+### F-09 — Search queries and titles kept out of logs (Low, privacy)
+**Locations:** `main.cpp`, `youtube.cpp`, `extras.cpp`.
+**Issue:** `log.txt` previously recorded raw search queries and video/DeArrow titles. On BananaOS the log is world-readable on `/data`.
+**Fix:** Search, detail, channel, library-add and DeArrow logs now record lengths/counts instead of raw text or titles (e.g. `ui: search (query_len=42)`, `yt: search (query_len=42) done …`, `ui: details loaded <id> (title_len=36, related=20)`). Video IDs, sign-in state and technical timings remain for diagnosis. `BT_DEBUG`/`BT_AUTOTEST` development output is inert unless the matching environment variable is set.
+
+---
+
+## 3. Controls reviewed and found sound
+
+- **No password handling / device-code OAuth:** sign-in uses Google's TV device-code flow; the one-time code and verification URL are shown on screen, never logged. Refresh token is stored only in `account.conf`; access tokens stay in memory; sign-out clears both and asynchronously calls Google's revocation endpoint. Logs contain only status messages (no tokens, headers, codes or account names).
+- **Token routing:** Bearer tokens are only attached to `youtubei.googleapis.com` (Home/account feeds) and `youtube.com` watch-tracking URLs (host allowlist `youtube.com` / `*.youtube.com`, HTTPS forced, no redirects). None of the third-party clients (RYD, DeArrow, SponsorBlock, thumbnails) send account data or cookies.
+- **Process execution:** `yt-dlp` is launched via `posix_spawn` with an argv vector and a fixed canonical YouTube watch URL; no shell is involved. `--ignore-config`, `--no-playlist`, `--no-cache-dir`, `-B` are passed; only the user's YouTube watch URL/ID (validated) reaches the command. QuickJS is passed by explicit path. All child stdout/stderr is size-capped and JSON field parsing is validated.
+- **mpv hardening:** `config=no`, `ytdl=no`, `load-scripts=no`, all `load-*` script/command loaders off, `input-default-bindings=no`, `sub-auto=no`. Stream reading is an in-process mpv stream callback (no local HTTP listener or open port). `bthttps://` URL decoding is strict.
+- **Network parsing and limits:** response caps on every callback (auth 1 MiB, YouTube 4 MiB, thumbs 3 MiB, extras 2 MiB, SponsorBlock 256 KiB, watch-tracking 16 KiB–4 MiB, stream chunk 3×512 KiB), JSON parser depth cap 64, recursion depth caps in metadata walkers, finite-number checks on durations/segments/ratings, bounded cache trims. No unsafe `strcpy`/`sprintf`/`gets`/format-string-from-data usage; all `btLog` format strings are literals.
+- **State and cache writes:** all atomic temp-file + `rename` writes stay under `$XDG_CONFIG_HOME|$HOME/.config/bananatube`; no world-writable temp directory use.
+- **Secret scan:** no live credentials, refresh tokens or API keys in source, packaging, docs text or the installable zip. `docs/phase6-account/logs/sign-in-completed.txt` contains only the redacted placeholder `refresh_token=<hidden>` plus the account handle. `auth.cpp` contains the well-known public YouTube TV OAuth client ID/secret pair used by open-source TV clients (not a user credential; expect secret scanners to flag the literal `CLIENT_SECRET` name).
+- **Bundle inventory:** `dist/BananaTube-0.7.4-aarch64.zip` has 47 entries: launcher scripts, app binary, bundled libraries/fonts/tools, licenses/NOTICE, and `media/box/BananaTube.png`; no state, logs, caches, keys, tests or source files.
+
+---
+
+## 4. Residual risks and release checklist
+
+### R-01 — Plaintext refresh token and ineffective file mode on BananaOS (Medium/High residual, platform limitation)
+`/data` is exFAT mounted `fmask=0000,dmask=0000`, so every file is mode `0777`; `chmod 0600` in `auth.cpp` is a no-op on the device, and all BananaOS ports/processes run as root. `account.conf` therefore provides no filesystem-level confidentiality. This is documented and accepted for the opt-in unofficial-client flow; users must sign out (removes `account.conf` and requests revocation) before handing over or selling the device. No platform keystore exists to improve this without a user passphrase.
+
+### R-02 — Logs remain local diagnostics, not private
+Even after F-09, `log.txt` includes video IDs, browsed channel/playlist IDs, sign-in events and playback refresh events. Delete `/data/home/.config/bananatube/log.txt` and `log.prev.txt` before sharing logs after reproducing an issue.
+
+### R-03 — Repository `docs/` contains personal test artifacts (publication blocker)
+The `docs/` tree is a development diary containing screenshots of the signed-in account (`risen1`), personalised feeds, watch-history/liked lists, and logs. **Do not publish `docs/phase6-*` or `account`-related screenshots/logs in the public repository/release.** Publish source, `packaging/`, `tools/`, sanitized `README.md`/`TECHNICAL_INVESTIGATION.md`/`SECURITY_AUDIT.md` (this file) and only the latest `dist/BananaTube-0.7.4-aarch64.zip` + `.sha256`. When initialising git, add ignores for `dist/`, `*.zip`, `docs/phase*` (or move logs/screenshots to a private notes repository) and never commit `account.conf`, `autotest.conf`, `settings.conf`, `history.tsv`, `library.tsv` or cache directories.
+
+### R-04 — Unsigned builds, unpinned build-time downloads
+- Release zips/binaries are not code-signed. Publish the `.sha256` file and verify hashes on the release page; optionally sign tags/artifacts with a maintainer key.
+- `tools/build/fetch_tools.py` pins SHA-256 for Zig and yt-dlp but downloads QuickJS-ng without a hash check; `tools/build/get_headers.py` downloads Debian `Packages.xz`/`.deb` files without hash pinning; `tools/build/assemble.py` fetches licence texts over HTTPS without pinning. These run on the build machine only (not on users' devices), but should be pinned before reproducible/public builds.
+
+### R-05 — Third-party runtime and code-execution trust
+`yt-dlp` (pinned 2026.12.12) and QuickJS execute parsing/JS challenge logic from YouTube content, running as root on the device; libmpv/FFmpeg process remote media. This is inherent to the app's function and limited to the bundled/known tools. Keep `yt-dlp` updated from its official release and keep the bundled hash pin current.
+
+### R-06 — Third-party metadata disclosure
+With the defaults ON, viewed/selected video IDs (or a SHA-256 prefix for DeArrow) are sent to `returnyoutubedislikeapi.com`, `sponsor.ajay.app` and `i.ytimg.com`; these requests are read-only, carry no account data and are documented in `NOTICE.md` and Settings. Users can disable SponsorBlock, RYD and DeArrow per feature in Settings.
+
+### R-07 — Unofficial account use
+Signing in to Google with the TVHTML5 client identifiers is unsanctioned and may carry account risk; the Settings account screen warns about this. Scope `youtube` is broad because YouTube's own client API requires it. The public README should keep this warning prominent.
+
+### R-08 — Minor robustness notes
+- `Extractor::readPipes()` on stdout overflow sends `SIGKILL` and fails without `waitpid`, leaving a short-lived zombie until app exit (no security impact).
+- `json_min` has no total-node cap, only depth 64 and per-response byte caps (max 4 MiB); a hostile trusted server could still force noticeable memory/CPU. Upstream is HTTPS-verified YouTube/Google.
+- Thumbnail decode accepts images up to 3 MiB from `i.ytimg.com` without a pixel-dimension cap (decompression-bomb DoS from a compromised CDN endpoint only).
+- Build scripts and `src/thumbs.cpp` write caches using `mkdir(..., 0777)`; the new `umask 077` limits this on POSIX-mode filesystems (exFAT device ignores modes as noted).
+
+---
+
+## 5. Verification performed
+
+- Clean compile of the hardened tree with `zig c++ -O2 -s -std=c++17 -Wall -Wextra` (0 warnings/errors reported; binary 969,192 bytes).
+- Device smoke tests on the hardened build before/after version bump:
+  - Signed-in Home loaded through the authenticated TVHTML5 endpoint (15–17 items, 4 shelves; token refresh + Home request succeeded with redirects disabled and HTTPS-only policy); thumbnails/RYD/DeArrow fetched with the new policies.
+  - Playback path test (temporary `BT_AUTOTEST=1` wrapper, removed afterwards): `yt-dlp` extraction (`extractor: done … id=p96GxqwT8Vw … audio=1`), stream playback through `bthttps` (range fetches with HTTPS-only policy, audio+video add ok), SponsorBlock fetch, RYD/DeArrow request, and watch-history reporting (signatureTimestamp + stats ping with Bearer) all succeeded; no failures in the log.
+- Final clean state on device: BananaTube 0.7.4 running signed in on Home; `/data/roms/ports/BananaTube/bin/bananatube` SHA-256 `b706957d…`; `launch.sh` `abc73f65…`; `VERSION 0.7.4`; zip on device matches release SHA-256 `0c9465b4…`; temporary test files/state removed; `account.conf` preserved; no debugfs mount; volume 60%; Banana Player 0.9.12 untouched. Log: [`docs/security-audit/logs/final-clean-state.txt`](security-audit/logs/final-clean-state.txt).
+
+### Release artifact
+- `dist/BananaTube-0.7.4-aarch64.zip` — 16,833,766 bytes, SHA-256 `0c9465b4567c4d2761511ef1ad22f44bcb819fc499e610b90defa287fef11ec6`
+- `dist/BananaTube-0.7.4-aarch64.zip.sha256`
+
+---
+
+## 6. Addendum — v0.8.0 in-app updater and public repository
+
+**Release:** `dist/BananaTube-0.8.0-aarch64.zip` — 16,854,308 bytes, SHA-256 `d0a13eeb1db559a97ec5527767c0bf6577cecdbda911ecb4a3feefec84ff7533`; binary 1,001,424 bytes, SHA-256 `c5efa8a90a6f8c660a7d83cc355336afdad798526742ad815bf8bed6ba323af5`.
+
+### In-app updater threat review
+
+- **Source and transport:** the updater requests only `https://api.github.com/repos/richarddoo/BananaTube/releases/latest` and follows only HTTPS redirects to asset downloads from `https://github.com/richarddoo/BananaTube/releases/download/...` (explicit TLS peer/host verification, protocol restricted to HTTPS, no account data or Bearer tokens attached). Asset names must be `BananaTube-<version>-aarch64.zip` and `...zip.sha256`; tag must be `vX.Y.Z`; drafts/prereleases are ignored.
+- **Integrity:** the ZIP is downloaded to the state folder, hashed locally with SHA-256 and compared to the published `.sha256` asset before staging. A mismatch, HTTP error, truncated download or cancelled request discards the partial file; the running app and current installation are untouched.
+- **Installation:** `launch.sh` copies `packaging/apply-update.py` to `/tmp` before executing it (so replacing `BananaTube/` cannot change the running script). `apply-update.py` re-verifies the checksum, accepts only expected ZIP entries (`BananaTube/...`, `BananaTube.sh`, `media/box/BananaTube.png`), rejects absolute paths, `..`, backslashes and symlinks, caps entries/size, checks `VERSION`, extracts to a temporary sibling directory, swaps the app folder by rename with rollback if the rename fails, and replaces only the launcher and shelf picture beside it. `account.conf`, settings, history, library and caches in `/data/home/.config/bananatube/` are never touched. On failure the old app is started.
+- **Residual risk (updates are unsigned):** integrity relies on GitHub TLS plus the `.sha256` asset published in the same GitHub release (the release account is the trust root). There is no offline signing key or signature verification, unlike Peel 3DS. Users must install releases only from `richarddoo/BananaTube`; adding release signing would be a future hardening step. The updater's state files (ZIP/checksum/version) contain no secrets.
+- **Launcher hardening:** `umask 077`/`chmod 700` and no `test.env` sourcing remain in place; `BT_AUTOTEST` gating remains development-only. `tools/build/fetch_tools.py` now pins the QuickJS-ng download SHA-256; Debian header packages and licence-text downloads remain unpinned on the build machine (R-04).
+
+### Public repository hygiene
+
+- Curated public files: source (`src/`), packaging, build scripts, `README.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SECURITY.md`, and only sanitized docs (`docs/INSTALL.md`, `UPDATES.md`, `USER_GUIDE.md`, `BUILDING.md`, `SECURITY_AUDIT.md`) plus fresh signed-out screenshots in `docs/img/`.
+- Personal development artifacts (old `docs/PHASE*.md`, `docs/TECHNICAL_INVESTIGATION.md`, `docs/phase*` screenshots/logs, `PROJECT_SPEC.md`, on-device state, `dist/` archives) are excluded through `.gitignore`; no `account.conf` or token material is tracked. Old release ZIPS 0.1.0–0.7.3 (before the security fixes) are not part of the public repository; only the latest ZIP + `.sha256` should be attached to GitHub Releases.
+- Published repository: `https://github.com/richarddoo/BananaTube`.

@@ -1,0 +1,161 @@
+# Building and releasing BananaTube
+
+This document is for contributors and maintainers. Users only need [INSTALL.md](INSTALL.md) and
+[UPDATES.md](UPDATES.md).
+
+## How BananaTube works
+
+```
+        top panel (640×480 logical, 1024×768 output)                bottom panel (640×480)
+   ┌───────────────────────────────────────────────┐        ┌────────────────────────────────────┐
+   │ SDL2 OpenGL ES 2.0 window (gTop)               │        │ SDL2 window + SDL_Renderer          │
+   │  • video: libmpv render API (OpenGL)          │        │  • UI: lists, cards, keyboard, HUD  │
+   │  • browse: artwork texture + hint overlay     │        │  • touch (evdev) + SDL GameController│
+   └───────────────────────────────────────────────┘        └────────────────────────────────────┘
+                ▲                                                           ▲
+                │ libmpv ── http_stream.cpp (curl Range callback, bthttps://)│
+                │            ▲
+                │            │ stream URLs (HTTPS)
+                │      extractor.cpp ── posix_spawn: /usr/bin/python3 tools/yt-dlp (--ignore-config)
+                │                                           └─ QuickJS tools/qjs for YouTube JS challenges
+                └── topgl.cpp (GLES2 texture/overlay shader)
+```
+
+- **Language / UI:** C++17, SDL2, SDL2_ttf (Inter Regular/Bold), SDL_image (thumbnails), system libcurl,
+  OpenSSL via system libs for HTTPS, libmpv (FFmpeg/LGPL build) bundled in `BananaTube/lib`.
+- **Panels:** SDL2 KMSDRM gives one window per display; `launch.sh` sets `SDL_KMSDRM_FIRST` to the top
+  connector (`BANANA_TOP`, default `DSI-2`) and keeps `/run/banana/panel-off` as required by `run-port`.
+- **State:** `${XDG_CONFIG_HOME:-/data/home/.config}/bananatube/`. The app never stores user state inside the
+  app folder, so updates can replace `BananaTube/` safely.
+
+### Source map
+
+| Path | Purpose |
+|---|---|
+| `src/main.cpp` | App states, dual-screen UI (Home, Search, Details, Channel, Subscriptions, You, History, Library, Playlist, player, Settings, Updates), input, drawing, local history/library, autotest hooks |
+| `src/youtube.{h,cpp}` | InnerTube metadata client (WEB for search/details/channels; TVHTML5 Bearer for Home/account feeds), parsing, limits |
+| `src/auth.{h,cpp}` | Opt-in Google TV device-code OAuth, token storage/refresh/revoke (`account.conf`) |
+| `src/watchtrack.{h,cpp}` | Signed-in watch-history reporting via TVHTML5 playbackTracking URLs |
+| `src/extractor.{h,cpp}` | yt-dlp subprocess (`posix_spawn`, no shell), output parsing, timeouts |
+| `src/http_stream.{h,cpp}` | mpv custom stream callback `bthttps://` (curl Range requests, HTTPS only) |
+| `src/player.{h,cpp}` | libmpv wrapper, hardened options, render API |
+| `src/thumbs.{h,cpp}` | Background thumbnail download/decode/cache |
+| `src/sponsorblock.{h,cpp}`, `src/extras.{h,cpp}` | SponsorBlock skip engine + RYD/DeArrow read-only clients |
+| `src/updater.{h,cpp}` | In-app update check/download/SHA-256 verification/staging; sets exit code 42 for restart |
+| `src/sha256.h` | SHA-256 helpers used by the updater |
+| `src/icons.{h,cpp}` | Supersampled vector icons/logo badge + anti-aliased rounded rect/circle/texture primitives |
+| `src/topgl.{h,cpp}` | GLES2 renderer for top-screen artwork + hint overlay |
+| `src/touch.{h,cpp}`, `src/common.h`, `src/json_min.h` | Evdev touch reader, helpers, DFSR JSON parser |
+| `packaging/launch.sh` | Ports launcher; applies staged updates via `/tmp` helper copy; panel/backlight setup |
+| `packaging/apply-update.py` | Validates/extracts/swaps a staged update ZIP, logs to `update.log`, restarts `launch.sh` |
+| `packaging/BananaTube.sh`, `packaging/BananaTube-icon.png` | Ports entry script and 256×256 BananaOS shelf icon |
+| `tools/build/*.py` | Cross-compile (`build_app.py`), package (`assemble.py`), fetch tools/headers/dev libs |
+
+## Cross-compiling the bundle
+
+The release ZIP is cross-compiled on Windows with **Zig 0.17.1** (`zig c++ -target aarch64-linux-gnu.2.38`).
+The runtime libraries shipped in `BananaTube/lib` are the minimal closure used by libmpv, taken from the
+[Banana Player 0.9.12](https://github.com/tonywei92/banana-player/releases/tag/v0.9.12) release bundle.
+
+1. **Prepare a build directory** outside the repo and point `BT_BUILD_DIR` at it. The scripts expect:
+
+   ```
+   $BT_BUILD_DIR/
+     zig/zig.exe                      Zig 0.17.1 (fetch_tools.py downloads a pinned copy)
+     sysroot/usr/include/...          aarch64 Debian headers (SDL2, SDL2_ttf, SDL2_image, mpv, curl, ...)
+     sysroot_device/libcurl.so.4      link-time libraries / soname stubs
+     sysroot_device/libSDL2_image-2.0.so.0
+     bp-release/BananaPlayer/         extracted BananaPlayer-0.9.12-aarch64.zip
+     yt-dlp                           pinned 2026.12.12 zipimport (fetch_tools.py)
+     qjs-linux-aarch64                pinned QuickJS-ng 0.18.0 (fetch_tools.py)
+     out/                             build output (created)
+   ```
+
+   `tools/build/fetch_tools.py` downloads Zig, yt-dlp and QuickJS (all SHA-256 pinned).
+   `tools/build/get_headers.py` / `resolve_debs.py` / `fix_libs.py` are the helper scripts used to collect
+   Debian bookworm headers and link stubs; they expect `$BT_BUILD_DIR/Packages.xz` and internet access.
+
+2. **Build and package** from the repository root:
+
+   ```sh
+   export BT_BUILD_DIR=/path/to/bt-build
+   python tools/build/build_app.py
+   python tools/build/assemble.py
+   ```
+
+   On Windows PowerShell:
+
+   ```powershell
+   $env:BT_BUILD_DIR = "C:\path\to\bt-build"
+   python tools\build\build_app.py
+   python tools\build\assemble.py
+   ```
+
+   Outputs:
+   - `$BT_BUILD_DIR/out/bananatube` — the stripped aarch64 binary
+   - `$BT_BUILD_DIR/out/BananaTube-<version>-aarch64.zip` — installable Ports bundle with:
+     - `BananaTube.sh`, `media/box/BananaTube.png`
+     - `BananaTube/{VERSION,launch.sh,bin/bananatube,lib/*.so*,share/bananatube/{fonts,licenses},tools/{yt-dlp,qjs,apply-update.py}}`
+
+3. `build_app.py` reads the project root from its own location (`tools/build/` → repository root); set
+   `BT_PROJECT_DIR` only if you run a copy of the script from somewhere else. `assemble.py` writes `VERSION`
+   and names the ZIP using the version strings hard-coded in `tools/build/assemble.py`; keep them in sync with
+   `BT_VERSION` in `src/main.cpp`. `packaging/BananaTube-icon.png` is copied automatically to
+   `media/box/BananaTube.png`.
+
+4. **Checksum** for release (GitHub release asset):
+
+   ```sh
+   sha256sum BananaTube-<version>-aarch64.zip > BananaTube-<version>-aarch64.zip.sha256
+   ```
+
+   The updater expects the file content to start with the 64-hex SHA-256 (the standard `sha256sum` format).
+
+### Build dependencies on the handheld
+
+- `/usr/bin/python3` (BananaOS provides it; used by `yt-dlp` and `apply-update.py`)
+- System SDL2 / SDL2_ttf / SDL2_image (with BananaOS's `SDL_KMSDRM_FIRST` patch), ALSA, OpenSSL, libcurl,
+  FreeType, Mesa/EGL/GLES
+
+### Development and test hooks
+
+- The optional `autotest.conf` in the state folder is **inert unless** `BT_AUTOTEST=1` is set in the
+  environment. `launch.sh` does not set it in normal builds. With both present it can script a start page
+  (`startpage=home|search|input|details|channel|url|you|settings|...`), query, video, settings `tab=features|account|updates`,
+  playback actions (`actions=<ms>:refresh|pause|tab1|...`), and updater tests:
+  - `update=download` — when a newer release is available, download and stage it (then inspect `update/`).
+  - `update=install` — download, stage, and exit with code 42 so `launch.sh` applies it and restarts.
+- `BT_DEBUG=1` adds verbose logs (including `http_stream` range diagnostics; account tokens are never
+  logged). `BT_MPV_LOG=info` raises mpv's log level.
+- Screenshots in `docs/img/` were captured from the device framebuffer with a signed-out state and
+  `startpage=...` autotest pages; Big Buck Bunny footage is CC BY 3.0 (Blender Foundation).
+
+## Release checklist
+
+1. Bump **both**:
+   - `#define BT_VERSION "X.Y.Z"` in `src/main.cpp`
+   - `open(...'VERSION'...).write('X.Y.Z\n')` and `BananaTube-X.Y.Z-aarch64.zip` in `tools/build/assemble.py`
+2. Update README/docs if behavior or version references changed.
+3. Rebuild `build_app.py` + `assemble.py`, compute the ZIP SHA-256, verify:
+   `unzip -l` shows `BananaTube/tools/apply-update.py`, `BananaTube/launch.sh`, `media/box/BananaTube.png`;
+   no state, logs, account or screenshots inside.
+4. Smoke test on an RG DS Plus (or at least confirm launch/home/updates check). Test an actual in-app update
+   from the previous release when the updater or launcher changed.
+5. Commit and push to `main`, then publish a GitHub Release:
+   - tag `vX.Y.Z`, title `X.Y.Z` (or `vX.Y.Z`)
+   - **not** a draft, **not** a pre-release (otherwise `/releases/latest` skips it)
+   - release notes: what changed and install/update notes
+   - upload `BananaTube-X.Y.Z-aarch64.zip` and `BananaTube-X.Y.Z-aarch64.zip.sha256`
+6. Verify from a device on the previous version: **Settings › Updates** should report the new release,
+   download it, verify, restart and show the new installed version.
+
+## Security expectations for changes
+
+- Every libcurl handle must keep HTTPS-only protocols (`CURLOPT_PROTOCOLS_STR` /
+  `CURLOPT_REDIR_PROTOCOLS_STR "https"`), explicit `CURLOPT_SSL_VERIFYPEER`/`VERIFYHOST`, and no redirects on
+  requests that carry a Bearer token.
+- Validate video IDs with `btValidVideoId` before using them in cache paths, URLs or headers.
+- Never log tokens, auth headers or account secrets. Search queries and titles stay out of logs.
+- Keep test hooks gated behind environment variables (`BT_AUTOTEST`, `BT_DEBUG`); never source scripts from
+  the writable state directory.
+- When adding files to the bundle, update `tools/build/assemble.py` and `THIRD_PARTY_NOTICES.md` as needed.

@@ -1,0 +1,263 @@
+# BananaTube user guide
+
+BananaTube is a dual-screen YouTube client for the **Anbernic RG DS Plus** on **BananaOS**. The top panel is
+for artwork and video; the bottom touchscreen holds the controls. Every screen works with both the buttons
+and touch, and the hint bar always shows the active controls:
+
+- While **browsing**, instructions sit in the footer of the **top screen**.
+- While **a video is playing**, the top screen is clean video only and the player hints move to the bottom of
+  the **bottom screen**.
+
+New here? Start with [INSTALL.md](INSTALL.md). Updating is covered in [UPDATES.md](UPDATES.md).
+
+## The layout
+
+```
+┌───────────────────────────────────────────────┐
+│  Top screen (1024×768):                        │
+│  browsing → selected video artwork + hints     │
+│  playing  → full video (16:9, black bars)      │
+└───────────────────────────────────────────────┘
+┌───────────────────────────────────────────────┐
+│  Bottom touchscreen:                           │
+│  header + Search, tabs, lists, player controls │
+│  bottom dock: Home · Subscriptions · You       │
+└───────────────────────────────────────────────┘
+```
+
+The dock has **Home**, **Subscriptions** and **You**. Subscriptions only appears while signed in; signed out
+the dock has **Home** and **You**. Press **Down** when you reach the end of a list (or scroll to the bottom)
+to move focus into the dock; **Up** or **B** returns to the list.
+
+## Browsing
+
+| Where | Controls |
+|---|---|
+| Home / Search / lists | **D-pad / left stick** move selection; **A** open Details; **START** play the selected video immediately; **Y** refresh (new search on Search); **X** open Search on Home/Search; **L** open Library from Home; **R3** refresh Home; **L3** Settings; **B** back / go Home; **SELECT** quit |
+| Home tabs | **Left / Right** switch between **All** and the other tabs (signed in: your account shelves such as *Recommended*, *Recently uploaded*; signed out: topic chips such as *All*, *Music*, *Gaming*, *Tech*…). Touch a tab directly. |
+| Channels and playlists | In lists, **A** opens Details for a video, or opens a channel/playlist card. In a channel or playlist, **B** returns to the previous page. |
+| Touch | Tap cards to open, tap the dock, tabs and Search box. Drag lists and the Details description to scroll; swipe through pages. |
+| Lists | Rows show thumbnails, title, channel/views/age and duration; the selected row has a yellow outline and plays/opens on **A**. |
+| Details | **A** play · **X** open the video's channel · **L2 / R2** Like / Save (signed out; stored only on this device) · **Y** reload details · **B** back. Drag or **Up/Down** the description box to scroll. |
+| Search | Open with **X** on Home (or tap the Search pill). Type a query, a YouTube URL, or an 11-character video ID. **Y/START** or **Done** submits; a URL/ID opens its Details directly. On results, **X** or the Search bar opens the keyboard again to edit, **Y** refreshes, **B** goes back. |
+
+### Home, Subscriptions, You and History
+
+- **Home (signed out)** starts on *All* with a trending feed, plus topic tabs (All, Music, Gaming, Tech,
+  Science, Comedy, Movies, News, Sports, Learning, Recent). *Recent* shows videos played on this device.
+- **Home (signed in)** shows **All** — your personalised YouTube TV home feed — and one tab per shelf the
+  feed returned (for example *Recommended*, *Recently uploaded*, *Continue watching*, *Movies & TV for you*),
+  up to 20 items per shelf.
+- **Subscriptions** (signed in only) lists your subscriptions channels; open one to browse its videos.
+- **You** shows your account card when signed in (with History, Library and Settings), or the sign-in prompt,
+  Library and Settings when signed out. History and Subscriptions stay hidden until you sign in.
+- **History** (signed in) is your YouTube watch history (latest 30 videos). Signed out, *Recent* on Home
+  keeps up to 50 videos played on this handheld.
+- **Library**:
+  - signed in → your YouTube playlists; **A** opens one, **Y** refreshes.
+  - signed out → local **Liked** and **Saved** videos. **L/R** or the tabs switch between them; items are
+    stored only on the device and capped at 200 each.
+
+## On-screen keyboard
+
+Search uses BananaTube's yellow rounded keyboard with the same layout as BananaOS's keyboard:
+
+| Layer | Keys |
+|---|---|
+| Lowercase / digits | `1234567890` / `qwertyuiop` / `asdfghjkl;` / `zxcvbnm,./` |
+| Shift layer (X or Shift) | `!@#$%^&*()` / `QWERTYUIOP` / `ASDFGHJKL:` / `ZXCVBNM<>?` |
+| Symbols layer (`#+=` / `abc`) | ``~`'"-_=+\|`` / `[]{}<>()!?` / `@#$%^&*;:/` / `,.?!@#&*-_` |
+
+- **D-pad** moves between keys (jumping across the wide keys); **A** types the selected key; **B** deletes
+  the previous character (or goes back when empty); **X** toggles Shift; **Y/START** submits; the on-screen
+  **Done** key also submits.
+- Function row: **Shift**, **#+=** (toggles the symbols layer; shows **abc** while active), **Space**,
+  **Del**, **Done**.
+- Touch any key directly, including **Shift**, **#+=**, **Space**, **Del** and **Done**.
+- Input limits: search box 120 characters; URL/ID box 320 characters. Text is UTF-8 safe when deleting.
+
+## Player
+
+The player has three bottom-screen tabs: **Controls**, **Info** and **Related**. Switch with **R3**, the
+tabs on screen, or **Left/Right** on the Info/Related edges (touch tabs directly).
+
+### Controls tab
+
+| Control | Button / touch |
+|---|---|
+| Pause / resume | **A** or **START**, or the Pause/Play button |
+| Stop and return | **B** or the Stop button |
+| Seek −10 s / +10 s | **Left / Right** (touch buttons also available) |
+| Seek −30 s / +30 s | **L2 / R2** |
+| Scrub | Touch or drag the progress bar |
+| **Video volume** − / + | **Video −** / **Video +** buttons or the touch bar; shows a compact overlay |
+| Speed | **Speed** button cycles 0.75× → 1× → 1.25× → 1.5× → 2× |
+| Quality | **Y** or the Quality button opens the menu: **360p** (faster, saves data/CPU) or **480p** (sharper). Choosing reloads the stream at the current position. |
+| Audio-only | **L** during playback, or the Audio-only/Video button: disables the video decoder and shows a clean dark top screen while audio keeps playing |
+| Undo a SponsorBlock skip | **X** jumps back to the start of the most recently skipped segment |
+| Settings | **L3** or the Settings button |
+| Quick settings from anywhere | **L3** while browsing |
+
+While playing, the hint bar at the bottom of the lower screen lists the main player controls. The top
+screen stays free of UI while video is playing. When the video ends you get a **Finished** screen; **A/Y/START**
+replays, **B/X** returns.
+
+### Info tab
+
+Shows the video title (with DeArrow title if available), channel, views/age, Return YouTube Dislike counts
+and rating, and the description. **Up/Down** scrolls the description; **A/START** toggles pause; **L**
+toggles audio-only; **Y** opens Quality; **X** undoes the last SponsorBlock skip; **Left** returns to
+Controls; **Right** opens Related; **B** returns to Controls.
+
+### Related tab
+
+A list of related videos from the same video's page. **Up/Down** selects, **A** opens the related video's
+**Details** page (leaving playback), **B** returns to Controls, **Left/Right** switch to Controls/Info, **Y**
+opens Quality, **L** toggles audio-only, **X** undoes a skip.
+
+### Volume indicators
+
+- **Video volume** — mpv playback volume (0–150%), controlled with the Video ± buttons; shown as a compact
+  card near the bottom of the player.
+- **Device volume** — the handheld's physical volume keys; shown as a larger device-volume overlay fed by
+  BananaOS (`/run/banana/osd`). It is separate from video volume.
+
+### Quality and performance
+
+BananaTube decodes with software libmpv tuned for the RG DS Plus (no hardware video decoding is exposed by
+BananaOS): `profile=fast`, `vd-lavc-fast`, `vd-lavc-skiploopfilter=nonref`, `framedrop=decoder+vo`, and small
+demuxer caches. 360p uses the least CPU and data; 480p is sharper. Audio-only uses even less CPU. Very high
+bitrate video, stutters or long buffering on weak Wi-Fi can be improved by switching to 360p, using
+Audio-only, or moving closer to the router.
+
+If a stream URL expires or errors (HTTP 403/stall), BananaTube automatically re-extracts the stream and
+resumes at the current position (once). If it still cannot continue, press **Y** to retry.
+
+## Settings
+
+Open Settings with **L3** from browsing, the player, or **You › Settings** (also the Settings button in the
+player). **L / R** switches between the four tabs; **B** closes Settings. Preferences save automatically in
+`/data/home/.config/bananatube/settings.conf`.
+
+### SponsorBlock tab
+
+SponsorBlock reads community-marked segments from `sponsor.ajay.app` and skips them during playback.
+
+- **Skip segments** master switch.
+- Category toggles: **Sponsor**, **Self-promotion**, **Interaction**, **Intro**, **Outro**, **Preview**,
+  **Filler** (all on by default; each can be turned off).
+- Segments are cached per video for speed; **X** in the player undoes the last skip.
+
+### Features tab
+
+| Toggle | Effect |
+|---|---|
+| **Return YouTube Dislike** | Shows community likes, dislikes and rating in Details and the Info tab |
+| **DeArrow titles** | Replaces titles with community-voted DeArrow titles where available |
+| **Hide Shorts** | Filters Shorts out of feeds and search results; turn off to see Shorts as *Short* cards |
+| **Save watch history** | While signed in, reports playback progress so Home's recommendations learn from what you watch |
+
+Each feature can be disabled independently; when off, the corresponding third-party service is not queried.
+
+### Account tab
+
+Shows either the sign-in prompt (with an important risk notice), the device-code waiting screen (verification
+URL, one-time code, Cancel, Back), or the signed-in account card with **Sign out** and Back. See
+[Account sign-in](#account-sign-in) below.
+
+### Updates tab
+
+See [UPDATES.md](UPDATES.md). The tab shows:
+
+- **Installed: v0.8.0** and **Latest: vX.Y.Z** (once a check finishes).
+- Status line: checking / update available / downloading progress / update downloaded and verified / up to
+  date / error.
+- **Check for updates** and a primary button that changes with state: **Download & install** → **Restart &
+  update**.
+- With buttons: **D-pad** moves between the two buttons, **A** activates, **B** leaves Settings. Touch works
+  on both buttons. A check also runs quietly on launch.
+
+Updates are applied on restart by the launcher. User data in `/data/home/.config/bananatube/` is never
+touched by an update.
+
+## Account sign-in
+
+Signing in is optional. It is intended for people who want their real YouTube recommendations in BananaTube
+and understand the risk of using an unofficial TV client.
+
+1. Open **Settings › Account** and choose **Sign in with Google**.
+2. BananaTube requests a one-time device code from Google and shows a URL (`google.com/device`) and a short
+   code on screen. The code expires after about 30 minutes.
+3. On your phone or computer, open `google.com/device`, enter the code and approve access for YouTube.
+4. BananaTube receives an access token and a refresh token, loads your account name for display, saves the
+   account locally and switches Home to your personalised feed.
+
+**How tokens are stored:** the refresh token and display name are saved in
+`/data/home/.config/bananatube/account.conf`; access tokens stay in memory. Tokens are never written to
+`log.txt` or included in crash reports. BananaTube talks directly to Google/YouTube over HTTPS and never
+sends your account token to SponsorBlock, Return YouTube Dislike, DeArrow or thumbnail servers.
+
+**Signing out:** Settings › Account › Sign out deletes `account.conf`, clears tokens from memory and sends a
+best-effort revocation request to Google. You can also revoke access at `myaccount.google.com/security`
+(Third-party connections). Local settings, Liked/Saved items and history remain.
+
+**Privacy warning on BananaOS:** `/data` is exFAT with open permissions (`fmask=0000`), so `account.conf` is
+readable by any process on the handheld and file permissions cannot lock it down. If you lend, sell or
+return the device, sign out first. This is documented in [SECURITY_AUDIT.md](SECURITY_AUDIT.md) (R-01).
+
+**Watch history reporting:** when signed in and **Save watch history** is on, BananaTube fetches YouTube's
+TV playback-tracking URLs while starting a video and sends progress pings (start, pause/resume, periodic
+updates, final position) using your account token. Turn it off under **Settings › Features** to stop
+reporting (playback itself continues to work anonymously). Cancelled/stopped playbacks may still have sent
+the pings from earlier in the session.
+
+**What works signed out:** browsing topics, search, details, channels, playback, quality, SponsorBlock,
+RYD/DeArrow, audio-only, local **Liked/Saved** library, on-screen keyboard, and in-app updates. Subscriptions
+and YouTube History are hidden; You shows Library and Settings.
+
+## On-screen messages and overlays
+
+- A small **"Skipped …"** toast appears when SponsorBlock skips a segment; **X** undoes it and jumps back.
+- Quality changes, audio-only toggles, pause after wake and extraction errors show a short message on the
+  player or a dialog (e.g. **Resolving…**, **Stream URL expired or denied** with **Y** retry).
+- Pressing the handheld's volume keys shows the **Device volume** card; changing video volume shows the
+  compact **Video volume** card. They are independent.
+- When the lid closes or the device sleeps, BananaTube pauses on wake instead of continuing unexpectedly.
+
+## Files and data locations
+
+| Path | What |
+|---|---|
+| `/data/roms/ports/BananaTube.sh` | Ports shelf launcher |
+| `/data/roms/ports/BananaTube/` | App, libraries, tools, fonts and licences |
+| `/data/roms/ports/media/box/BananaTube.png` | Shelf picture (256×256) |
+| `/data/home/.config/bananatube/settings.conf` | SponsorBlock/feature/quality preferences |
+| `/data/home/.config/bananatube/history.tsv` | Local Recently played list (video ID/title/channel/duration) |
+| `/data/home/.config/bananatube/library.tsv` | Local Liked/Saved library (signed out) |
+| `/data/home/.config/bananatube/account.conf` | Optional Google refresh token + display name |
+| `/data/home/.config/bananatube/cache/` | Thumbnails, SponsorBlock segments, RYD/DeArrow metadata |
+| `/data/home/.config/bananatube/update/` | Staged in-app update (`pending.zip`, checksum, version) |
+| `/data/home/.config/bananatube/update.log` | Installer log for in-app updates |
+| `/data/home/.config/bananatube/log.txt` | Current run log (`log.prev.txt` = previous run) |
+
+## Troubleshooting
+
+| Symptom | What to try |
+|---|---|
+| Home or Search is empty / "network" error | Check Wi-Fi; press **Y** to refresh. Very slow networks may time out — try again. |
+| "Extracting video" or "Resolving" takes long or fails | First extraction can take 10–20 s (yt-dlp + QuickJS on the A55). Make sure the video is not live (live streams are not supported). Press **Y** to retry after an error. Check **Settings › Updates** — a newer release may carry a fixed yt-dlp. |
+| Video plays but no sound | Check the handheld's **Device volume** with the physical volume keys, and the player's **Video volume** (+ button). Audio-only is **L**. |
+| Playback stops with "Stream URL expired or denied" | Press **Y** to retry; BananaTube re-extracts the stream automatically once. |
+| Subtitles? | BananaTube does not render YouTube subtitles; it is designed for video + audio with plain on-screen controls. |
+| Channel/playlist History shows "Session expired" | Your Google session was revoked/expired. Sign in again in **Settings › Account**. |
+| Update check says "Could not reach GitHub" | Connect Wi-Fi and press **Check again**; GitHub may be rate-limiting an IP, wait a minute and retry. |
+| Update check says "No published releases found yet" | No public release exists for this repository yet (or releases are still drafts). Install a release ZIP manually or try again later. |
+| Update download stops | Keep the handheld awake on the Updates tab, check Wi-Fi and retry. The partial download is discarded; nothing changes until a verified update is downloaded. |
+| App seems stuck | **SELECT** quits BananaTube back to the Ports shelf; relaunch. If needed hold Power to restart the handheld. |
+| Report a bug | Open an issue at <https://github.com/richarddoo/BananaTube/issues> with version, steps, and relevant `log.txt` lines (remove personal data). |
+
+### Logs and privacy
+
+`log.txt` is for troubleshooting and stays on the handheld. It contains video IDs, request timings, update
+status and error messages; raw search queries and video titles are not written to the log. Screenshots or
+logs you post publicly are your responsibility — check them for personal information first.

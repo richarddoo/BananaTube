@@ -1,0 +1,25 @@
+# --- BananaTube local/state files: never commit --------------------------------
+# Device state (refresh token, settings, history, caches, test hooks)
+account.conf
+account.conf.tmp
+autotest.conf
+test.env
+settings.conf
+history.tsv
+library.tsv
+*.sbtxt
+*.ppm
+*.log
+
+# Build outputs / old release archives (attach the latest zip + .sha256 to releases)
+dist/*.zip
+dist/*.zip.sha256
+
+# --- Internal development notes / personal on-device test artifacts -----------
+# Keep the working tree's historical phase notes and screenshots out of the
+# public repo: they contain the signed-in handle, personalised feeds and watch
+# history. Only the curated docs under docs/*.md and docs/img/ are published.
+PROJECT_SPEC.md
+docs/TECHNICAL_INVESTIGATION.md
+docs/PHASE*.md
+docs/phase*/
