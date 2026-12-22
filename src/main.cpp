@@ -1157,15 +1157,14 @@ static void drawUpdateTab()
 	}
 	else
 	{
-		std::string sub = notes;
-		if (sub.empty())
-		{
-			if (st == UpdateService::State::UpToDate) sub = "BananaTube checks GitHub Releases and installs updates for you.";
-			else if (st == UpdateService::State::Available) sub = "Press Download & install, then Restart & update when it finishes.";
-			else if (st == UpdateService::State::Ready) sub = "Press Restart & update and BananaTube will reopen itself.";
-			else if (st == UpdateService::State::Checking) sub = "Contacting api.github.com over HTTPS...";
-			else if (st == UpdateService::State::Idle) sub = std::string("The latest public release will be compared with v") + BT_VERSION + ".";
-		}
+		std::string sub;
+		if (st == UpdateService::State::Available)
+			sub = notes.empty() ? "Press Download & install, then Restart & update when it finishes." : notes;
+		else if (st == UpdateService::State::UpToDate) sub = "BananaTube checks GitHub Releases and installs updates for you.";
+		else if (st == UpdateService::State::Ready) sub = "Press Restart & update and BananaTube will reopen itself.";
+		else if (st == UpdateService::State::Checking) sub = "Contacting api.github.com over HTTPS...";
+		else if (st == UpdateService::State::Idle) sub = std::string("The latest public release will be compared with v") + BT_VERSION + ".";
+		else if (st == UpdateService::State::Failed) sub = "Check Wi-Fi and press Check for updates to try again.";
 		auto lines = wrapText(gFSmall, sub, 584);
 		for (size_t i = 0; i < lines.size() && i < 2; i++)
 			drawText(gFSmall, lines[i], 24, 172 + (int)i * 18, C_DIM);
