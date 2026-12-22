@@ -20,7 +20,8 @@ class Extractor
 public:
 	enum class Status { Idle, Running, Done, Failed };
 
-	bool start(const std::string& canonicalUrl, const std::string& appRoot, int quality, std::string& err, int clientMode = 0);
+	bool start(const std::string& canonicalUrl, const std::string& appRoot, int quality, std::string& err, int clientMode = 0,
+	           const std::string& stateDir = std::string());
 	void cancel();
 	void poll();
 	Status status() const { return st; }
@@ -36,6 +37,8 @@ private:
 	void closeFds();
 	void markFailed(const std::string& msg);
 	void parseOutput();
+	bool spawnFast(std::string& err);
+	bool spawnYtDlp(std::string& err);
 
 	Status st = Status::Idle;
 	pid_t pid = -1;
@@ -44,6 +47,11 @@ private:
 	std::string errMsg;
 	ResolvedMedia result;
 	std::string currentUrl;
+	std::string currentRoot;
+	std::string currentStateDir;
+	int currentQuality = 0;
+	int currentClientMode = 0;
+	bool usingFast = false;
 	long long startedAt = 0, lastElapsed = 0;
 	bool cancelled = false;
 	long long cancelAt = 0;

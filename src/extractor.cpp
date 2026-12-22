@@ -32,96 +32,33 @@ std::string formatSelector(int quality)
 	       "18/b[ext=mp4][height<=360][vcodec^=avc1][acodec!=none][protocol^=https]/"
 	       "b[ext=mp4][height<=360][protocol^=https]";
 }
+
+struct Spawned
+{
+	pid_t pid = -1;
+	int outFd = -1;
+	int errFd = -1;
+};
+
+std::string videoIdFromCanonical(const std::string& url)
+{
+	size_t p = url.find("v=");
+	if (p == std::string::npos) return "";
+	p += 2;
+	size_t e = url.find('&', p);
+	std::string id = url.substr(p, e == std::string::npos ? std::string::npos : e - p);
+	return btValidVideoId(id) ? id : std::string();
 }
 
-long long Extractor::elapsedMs() const
+bool spawnProcess(const std::vector<std::string>& args, Spawned& sp, std::string& err)
 {
-	return st == Status::Running ? btNowMs() - startedAt : lastElapsed;
-}
-
-void Extractor::closeFds()
-{
-	if (outFd >= 0) { close(outFd); outFd = -1; }
-	if (errFd >= 0) { close(errFd); errFd = -1; }
-}
-
-void Extractor::markFailed(const std::string& msg)
-{
-	errMsg = msg;
-	st = Status::Failed;
-	lastElapsed = btNowMs() - startedAt;
-	closeFds();
-	pid = -1;
-}
-
-bool Extractor::start(const std::string& canonicalUrl, const std::string& appRoot, int quality, std::string& err, int clientMode)
-{
-	if (st == Status::Running && pid > 0)
-	{
-		kill(pid, SIGKILL);
-		int wst = 0;
-		while (waitpid(pid, &wst, 0) < 0 && errno == EINTR) {}
-	}
-	closeFds();
-	pid = -1;
-	outBuf.clear();
-	errBuf.clear();
-	errMsg.clear();
-	result = ResolvedMedia{};
-	currentUrl = canonicalUrl;
-	cancelled = false;
-	killSent = false;
-	cancelAt = 0;
-	startedAt = btNowMs();
-	lastElapsed = 0;
-
-	std::string ytdlp = appRoot + "/tools/yt-dlp";
-	std::string qjs = appRoot + "/tools/qjs";
-	if (access(ytdlp.c_str(), R_OK) != 0)
-	{
-		err = "Missing extractor: " + ytdlp;
-		st = Status::Failed;
-		errMsg = err;
-		return false;
-	}
-	if (access(qjs.c_str(), X_OK) != 0 && access(qjs.c_str(), R_OK) != 0)
-	{
-		err = "Missing JS runtime: " + qjs;
-		st = Status::Failed;
-		errMsg = err;
-		return false;
-	}
-
+	if (args.empty()) { err = "empty command"; return false; }
 	int outp[2], errp[2];
-	if (pipe(outp) != 0) { err = "pipe failed"; st = Status::Failed; return false; }
-	if (pipe(errp) != 0) { close(outp[0]); close(outp[1]); err = "pipe failed"; st = Status::Failed; return false; }
+	if (pipe(outp) != 0) { err = "pipe failed"; return false; }
+	if (pipe(errp) != 0) { close(outp[0]); close(outp[1]); err = "pipe failed"; return false; }
 
-	std::string jsArg = "quickjs:" + qjs;
-	// clientMode 0: visionos (fast adaptive URLs, no JS challenge normally). clientMode 1: tv (progressive format 18
-	// fallback; slower because it solves the JS challenge with QuickJS, but useful when visionos URLs are restricted).
-	std::string clientArg = std::string("youtube:player_client=") + (clientMode == 1 ? "tv" : "visionos");
-	std::vector<std::string> args = {
-		"/usr/bin/python3", "-B", ytdlp,
-		"--ignore-config", "--no-playlist", "--no-warnings", "--no-progress", "--no-cache-dir",
-		"--socket-timeout", "15", "--retries", "2", "--extractor-retries", "1",
-		"--js-runtimes", jsArg,
-		"--extractor-args", clientArg,
-		"-f", formatSelector(quality),
-		// Print only the fields we use as JSON values. A full "-J" dump includes automatic_captions, which can be
-		// >10 MB for some videos; this fixed 9-line output is ~5 KB and keeps the parser/memory tiny.
-		"--print", "%(id)j",
-		"--print", "%(title)j",
-		"--print", "%(uploader)j",
-		"--print", "%(channel)j",
-		"--print", "%(duration)j",
-		"--print", "%(is_live)j",
-		"--print", "%(live_status)j",
-		"--print", "%(requested_formats)j",
-		"--print", "%(url)j",
-		canonicalUrl
-	};
 	std::vector<char*> argv;
-	for (auto& a : args) argv.push_back((char*)a.c_str());
+	for (const auto& a : args) argv.push_back((char*)a.c_str());
 	argv.push_back(nullptr);
 
 	// environment: inherit, force SSL_CERT_FILE to the system CA bundle (Python finds 0 certs otherwise)
@@ -153,7 +90,7 @@ bool Extractor::start(const std::string& canonicalUrl, const std::string& appRoo
 	posix_spawn_file_actions_addclose(&fa, outp[1]);
 	posix_spawn_file_actions_addclose(&fa, errp[1]);
 
-	int rc = posix_spawn(&pid, "/usr/bin/python3", &fa, nullptr, argv.data(), envp.data());
+	int rc = posix_spawn(&sp.pid, args[0].c_str(), &fa, nullptr, argv.data(), envp.data());
 	posix_spawn_file_actions_destroy(&fa);
 	close(outp[1]);
 	close(errp[1]);
@@ -161,17 +98,154 @@ bool Extractor::start(const std::string& canonicalUrl, const std::string& appRoo
 	{
 		close(outp[0]);
 		close(errp[0]);
-		pid = -1;
+		sp.pid = -1;
 		err = std::string("spawn failed: ") + strerror(rc);
+		return false;
+	}
+	sp.outFd = outp[0];
+	sp.errFd = errp[0];
+	fcntl(sp.outFd, F_SETFL, fcntl(sp.outFd, F_GETFL) | O_NONBLOCK);
+	fcntl(sp.errFd, F_SETFL, fcntl(sp.errFd, F_GETFL) | O_NONBLOCK);
+	return true;
+}
+}
+
+long long Extractor::elapsedMs() const
+{
+	return st == Status::Running ? btNowMs() - startedAt : lastElapsed;
+}
+
+void Extractor::closeFds()
+{
+	if (outFd >= 0) { close(outFd); outFd = -1; }
+	if (errFd >= 0) { close(errFd); errFd = -1; }
+}
+
+void Extractor::markFailed(const std::string& msg)
+{
+	errMsg = msg;
+	st = Status::Failed;
+	lastElapsed = btNowMs() - startedAt;
+	closeFds();
+	pid = -1;
+}
+
+bool Extractor::spawnFast(std::string& err)
+{
+	std::string vid = videoIdFromCanonical(currentUrl);
+	if (vid.empty()) return false;
+	std::string script = currentRoot + "/tools/extract_fast.py";
+	if (access(script.c_str(), R_OK) != 0) return false;
+	std::vector<std::string> args = {
+		"/usr/bin/python3", "-B", script, vid, std::to_string(currentQuality), currentStateDir
+	};
+	Spawned sp;
+	if (!spawnProcess(args, sp, err)) return false;
+	pid = sp.pid;
+	outFd = sp.outFd;
+	errFd = sp.errFd;
+	usingFast = true;
+	if (getenv("BT_DEBUG")) btLog("extractor: spawned fast resolver pid=%d quality=%d", (int)pid, currentQuality);
+	return true;
+}
+
+bool Extractor::spawnYtDlp(std::string& err)
+{
+	usingFast = false;
+	std::string ytdlp = currentRoot + "/tools/yt-dlp";
+	std::string qjs = currentRoot + "/tools/qjs";
+	std::string jsArg = "quickjs:" + qjs;
+	// clientMode 0: visionos (fast adaptive URLs, no JS challenge normally). clientMode 1: tv (progressive format 18
+	// fallback; slower because it solves the JS challenge with QuickJS, but useful when visionos URLs are restricted).
+	std::string clientArg = std::string("youtube:player_client=") + (currentClientMode == 1 ? "tv" : "visionos");
+	std::vector<std::string> args = {
+		"/usr/bin/python3", "-B", ytdlp,
+		"--ignore-config", "--no-playlist", "--no-warnings", "--no-progress", "--no-cache-dir",
+		"--socket-timeout", "15", "--retries", "2", "--extractor-retries", "1",
+		"--js-runtimes", jsArg,
+		"--extractor-args", clientArg,
+		"-f", formatSelector(currentQuality),
+		// Print only the fields we use as JSON values. A full "-J" dump includes automatic_captions, which can be
+		// >10 MB for some videos; this fixed 9-line output is ~5 KB and keeps the parser/memory tiny.
+		"--print", "%(id)j",
+		"--print", "%(title)j",
+		"--print", "%(uploader)j",
+		"--print", "%(channel)j",
+		"--print", "%(duration)j",
+		"--print", "%(is_live)j",
+		"--print", "%(live_status)j",
+		"--print", "%(requested_formats)j",
+		"--print", "%(url)j",
+		currentUrl
+	};
+	Spawned sp;
+	if (!spawnProcess(args, sp, err)) return false;
+	pid = sp.pid;
+	outFd = sp.outFd;
+	errFd = sp.errFd;
+	if (getenv("BT_DEBUG")) btLog("extractor: spawned pid=%d quality=%d url=%s", (int)pid, currentQuality, currentUrl.c_str());
+	return true;
+}
+
+bool Extractor::start(const std::string& canonicalUrl, const std::string& appRoot, int quality, std::string& err, int clientMode,
+                      const std::string& stateDir)
+{
+	if (st == Status::Running && pid > 0)
+	{
+		kill(pid, SIGKILL);
+		int wst = 0;
+		while (waitpid(pid, &wst, 0) < 0 && errno == EINTR) {}
+	}
+	closeFds();
+	pid = -1;
+	outBuf.clear();
+	errBuf.clear();
+	errMsg.clear();
+	result = ResolvedMedia{};
+	currentUrl = canonicalUrl;
+	currentRoot = appRoot;
+	currentStateDir = stateDir;
+	currentQuality = quality;
+	currentClientMode = clientMode;
+	usingFast = false;
+	cancelled = false;
+	killSent = false;
+	cancelAt = 0;
+	startedAt = btNowMs();
+	lastElapsed = 0;
+
+	std::string ytdlp = appRoot + "/tools/yt-dlp";
+	std::string qjs = appRoot + "/tools/qjs";
+	if (access(ytdlp.c_str(), R_OK) != 0)
+	{
+		err = "Missing extractor: " + ytdlp;
+		st = Status::Failed;
+		errMsg = err;
+		return false;
+	}
+	if (access(qjs.c_str(), X_OK) != 0 && access(qjs.c_str(), R_OK) != 0)
+	{
+		err = "Missing JS runtime: " + qjs;
+		st = Status::Failed;
+		errMsg = err;
+		return false;
+	}
+	if (clientMode == 0)
+	{
+		std::string ferr;
+		if (spawnFast(ferr))
+		{
+			st = Status::Running;
+			return true;
+		}
+	}
+	if (!spawnYtDlp(err))
+	{
+		pid = -1;
 		markFailed(err);
 		return false;
 	}
-	outFd = outp[0];
-	errFd = errp[0];
-	fcntl(outFd, F_SETFL, fcntl(outFd, F_GETFL) | O_NONBLOCK);
-	fcntl(errFd, F_SETFL, fcntl(errFd, F_GETFL) | O_NONBLOCK);
 	st = Status::Running;
-	if (getenv("BT_DEBUG")) btLog("extractor: spawned pid=%d quality=%d url=%s", (int)pid, quality, canonicalUrl.c_str());
 	return true;
 }
 
@@ -331,6 +405,22 @@ void Extractor::reap()
 		errMsg = "Cancelled";
 		st = Status::Failed;
 		lastElapsed = btNowMs() - startedAt;
+		return;
+	}
+	if (usingFast)
+	{
+		if (WIFEXITED(wst) && WEXITSTATUS(wst) == 0)
+		{
+			parseOutput();
+			return;
+		}
+		int code = WIFEXITED(wst) ? WEXITSTATUS(wst) : -1;
+		btLog("extractor: fast resolver failed (code %d); falling back to yt-dlp", code);
+		usingFast = false;
+		outBuf.clear();
+		errBuf.clear();
+		std::string e;
+		if (!spawnYtDlp(e)) markFailed(e);
 		return;
 	}
 	if (WIFEXITED(wst) && WEXITSTATUS(wst) == 0)

@@ -9,7 +9,8 @@ BananaOS Store, install it by extracting the release ZIP onto the handheld's SD 
 - **BananaOS 0.8.1** (other 0.8.x versions likely work; please report issues).
 - Access to the first SD card's **data partition** (`roms/ports` and `roms/ports/media`).
 - Wi-Fi for browsing, streaming and in-app updates. No extra packages are needed on the handheld;
-  BananaTube bundles its libraries, `yt-dlp` and QuickJS, and uses BananaOS's Python 3 for updates.
+  BananaTube bundles its libraries, a fast resolver, `yt-dlp` + QuickJS fallback and uses BananaOS's Python 3
+  for playback resolution and updates.
 
 ## 1. Download
 
@@ -26,18 +27,18 @@ Open the [**Releases**](https://github.com/richarddoo/BananaTube/releases) page 
 
 Compare the ZIP's SHA-256 with the `.sha256` file (and the release page).
 
-**Windows (PowerShell):** (replace `0.8.1` with the version you downloaded)
+**Windows (PowerShell):** (replace `0.8.2` with the version you downloaded)
 
 ```powershell
-Get-FileHash .\BananaTube-0.8.1-aarch64.zip -Algorithm SHA256
-Get-Content .\BananaTube-0.8.1-aarch64.zip.sha256
+Get-FileHash .\BananaTube-0.8.2-aarch64.zip -Algorithm SHA256
+Get-Content .\BananaTube-0.8.2-aarch64.zip.sha256
 ```
 
 **macOS / Linux:**
 
 ```sh
-sha256sum -c BananaTube-0.8.1-aarch64.zip.sha256
-# or: shasum -a 256 BananaTube-0.8.1-aarch64.zip
+sha256sum -c BananaTube-0.8.2-aarch64.zip.sha256
+# or: shasum -a 256 BananaTube-0.8.2-aarch64.zip
 ```
 
 The hash in the file must match. Do not install a ZIP that does not match or came from somewhere other than
@@ -87,6 +88,7 @@ roms/ports/BananaTube/
     bin/bananatube
     lib/...
     share/bananatube/...
+    tools/extract_fast.py
     tools/yt-dlp
     tools/qjs
     tools/apply-update.py
@@ -114,7 +116,7 @@ play anonymously. Signing in is optional — see [USER_GUIDE.md](USER_GUIDE.md#a
 ### Quick smoke test
 
 - On **Home**, press **A** on a video card to open Details, then **A** (Play) or **START**.
-- The first playback may take 10–20 seconds while `yt-dlp` solves YouTube's player challenge on the A55 CPU.
+- Playback usually starts in about 2 seconds via the fast resolver; unusual videos may fall back to `yt-dlp` + QuickJS and take longer.
 - Press **B** to stop, **X** to open Search, and **L3** to open Settings.
 
 ## Upgrading from 0.7.x or older (manual)

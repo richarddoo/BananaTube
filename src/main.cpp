@@ -33,7 +33,7 @@
 #include "watchtrack.h"
 #include "youtube.h"
 
-#define BT_VERSION "0.8.1"
+#define BT_VERSION "0.8.2"
 
 // ---------- globals / constants ----------
 static HttpStreams gHttp;
@@ -1336,8 +1336,8 @@ static void drawResolving()
 	char el[64];
 	snprintf(el, sizeof el, "Elapsed: %.1f s", elapsed / 1000.0);
 	drawTextCentered(gFMed, el, 320, 170, C_ACCENT);
-	drawTextCentered(gFSmall, gNotice.empty() ? "Resolving format with yt-dlp + QuickJS" : fitHead(gFSmall, gNotice, 600), 320, 206, C_DIM);
-	drawTextCentered(gFSmall, "Timeout 120 s. First extraction can take several seconds on the A55.", 320, 230, C_DIM);
+	drawTextCentered(gFSmall, gNotice.empty() ? "Resolving stream with fast extractor" : fitHead(gFSmall, gNotice, 600), 320, 206, C_DIM);
+	drawTextCentered(gFSmall, "Usually takes about a second; fallback extractor may take longer.", 320, 230, C_DIM);
 	drawButton(220, 300, 200, 54, "Cancel (B)", C_PANEL2, C_TEXT, C_RED, gFMed, HA_CANCEL);
 	drawHints({"B: cancel extraction"});
 }
@@ -3737,7 +3737,7 @@ static void triggerPlay()
 	gPlayRelSel = 0;
 	gPlayRelTop = 0;
 	ensurePlayDetails(id);
-	if (!gExtractor.start(canon, gAppRoot, gQuality, e, gAutoClient))
+	if (!gExtractor.start(canon, gAppRoot, gQuality, e, gAutoClient, gStateDir))
 	{
 		gState = ST_ERROR;
 		gErrorMsg = e;
@@ -3795,7 +3795,7 @@ static void refreshStream(const std::string& why, bool markRetry)
 	gTopOverlayDirty = true;
 	btLog("app: refreshing stream at %.1f s (%s)", pos, why.c_str());
 	std::string e;
-	if (!gExtractor.start(gCanonical, gAppRoot, gQuality, e))
+	if (!gExtractor.start(gCanonical, gAppRoot, gQuality, e, 0, gStateDir))
 	{
 		gState = ST_ERROR;
 		gErrorMsg = e;
@@ -3874,7 +3874,7 @@ static void processExtractor()
 				gNotice = nextClient ? "Restricted URL - retrying with fallback extractor..." : "YouTube returned a restricted stream URL - retrying extraction...";
 				std::string e;
 				gResolveStartMs = btNowMs();
-				if (!gExtractor.start(gCanonical, gAppRoot, gQuality, e, nextClient))
+				if (!gExtractor.start(gCanonical, gAppRoot, gQuality, e, nextClient, gStateDir))
 				{
 					gState = ST_ERROR;
 					gErrorMsg = e;

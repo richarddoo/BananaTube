@@ -169,7 +169,7 @@ URL, one-time code, Cancel, Back), or the signed-in account card with **Sign out
 
 See [UPDATES.md](UPDATES.md). The tab shows:
 
-- **Installed: v0.8.1** and **Latest: vX.Y.Z** (once a check finishes).
+- **Installed: v0.8.2** and **Latest: vX.Y.Z** (once a check finishes).
 - Status line: checking / update available / downloading progress / update downloaded and verified / up to
   date / error.
 - **Check for updates** and a primary button that changes with state: **Download & install** → **Restart &
@@ -235,7 +235,7 @@ and YouTube History are hidden; You shows Library and Settings.
 | `/data/home/.config/bananatube/history.tsv` | Local Recently played list (video ID/title/channel/duration) |
 | `/data/home/.config/bananatube/library.tsv` | Local Liked/Saved library (signed out) |
 | `/data/home/.config/bananatube/account.conf` | Optional Google refresh token + display name |
-| `/data/home/.config/bananatube/cache/` | Thumbnails, SponsorBlock segments, RYD/DeArrow metadata |
+| `/data/home/.config/bananatube/cache/` | Thumbnails, SponsorBlock segments, RYD/DeArrow metadata, anonymous resolver visitor ID |
 | `/data/home/.config/bananatube/update/` | Staged in-app update (`pending.zip`, checksum, version) |
 | `/data/home/.config/bananatube/update.log` | Installer log for in-app updates |
 | `/data/home/.config/bananatube/log.txt` | Current run log (`log.prev.txt` = previous run) |
@@ -245,7 +245,7 @@ and YouTube History are hidden; You shows Library and Settings.
 | Symptom | What to try |
 |---|---|
 | Home or Search is empty / "network" error | Check Wi-Fi; press **Y** to refresh. Very slow networks may time out — try again. |
-| "Extracting video" or "Resolving" takes long or fails | First extraction can take 10–20 s (yt-dlp + QuickJS on the A55). Make sure the video is not live (live streams are not supported). Press **Y** to retry after an error. Check **Settings › Updates** — a newer release may carry a fixed yt-dlp. |
+| "Extracting video" or "Resolving" takes long or fails | A normal video usually resolves in about 1–2 s via the fast resolver; if it falls back to yt-dlp + QuickJS on the A55 it can take 10–20 s. Make sure the video is not live (live streams are not supported). Press **Y** to retry after an error. Check **Settings › Updates** — a newer release may carry a refreshed resolver and yt-dlp. |
 | Video plays but no sound | Check the handheld's **Device volume** with the physical volume keys, and the player's **Video volume** (+ button). Audio-only is **L**. |
 | Playback stops with "Stream URL expired or denied" | Press **Y** to retry; BananaTube re-extracts the stream automatically once. |
 | Subtitles? | BananaTube does not render YouTube subtitles; it is designed for video + audio with plain on-screen controls. |

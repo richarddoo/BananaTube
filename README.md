@@ -16,6 +16,7 @@
 
 - 📺 **Dual-screen YouTube** — video on the top panel; a clean dark control panel on the bottom. During playback the top screen is video only and the player hints sit at the bottom of the lower panel.
 - 🔎 **Search and browse** — search from the top-right box or open a YouTube URL / video ID directly. Signed out, Home offers trending topic chips; signed in, Home becomes your YouTube **All** feed plus its account shelves (Recommended, Recently uploaded, and more).
+- ⚡ **Fast playback start** — a built-in resolver talks to YouTube's visionOS InnerTube player API directly (with a cached anonymous visitor ID), resolving a stream in about a second. Bundled `yt-dlp` + QuickJS remain as a fallback for unusual videos.
 - 🔐 **Optional Google account** — opt-in sign-in with Google's TV device-code flow (enter a one-time code at `google.com/device`; BananaTube never asks for your password). Adds your personalised Home feed, **Subscriptions**, **History**, YouTube **Library** playlists and watch-history reporting. Browsing and playback work without an account; signed-out users get a local **Liked / Saved** library.
 - ▶️ **Full player** — pause/resume, ±10 s / ±30 s seeking, scrubbing, playback speed, **Quality 360p/480p** (reloads at the current position), **Audio-only** mode (video decoder off), Info and Related tabs, and separate **Video volume** / **Device volume** overlays.
 - ⏭️ **SponsorBlock** — automatic skipping of community-marked sponsor, self-promotion, interaction, intro, outro, preview and filler segments, with **X / Undo** to replay a skipped range and per-category toggles in Settings.
@@ -26,7 +27,7 @@
 
 - **Anbernic RG DS Plus** running **BananaOS 0.8.1** (dual 640×480 panels; tested on this device).
 - A microSD card with the Ports folder (`roms/ports` on the first card's data partition).
-- Wi-Fi for browsing, streaming and updates. The bundled `yt-dlp` + QuickJS handle stream extraction on-device; no separate install is required.
+- Wi-Fi for browsing, streaming and updates. Streams resolve through the built-in fast resolver, with bundled `yt-dlp` + QuickJS as a fallback; no separate install is required.
 
 > The original RG DS is not tested. BananaTube expects two displays and the RG DS Plus touchscreen layout.
 
@@ -107,7 +108,7 @@ Please read before signing in:
 
 - **Unofficial client risk.** BananaTube is not affiliated with or endorsed by Google or YouTube. Signing in with an unofficial TV client is not sanctioned by YouTube and could put your account at risk. Only sign in if you accept that risk. You can sign out at any time or revoke access at `myaccount.google.com/security`.
 - **Token storage.** The refresh token is stored locally in `/data/home/.config/bananatube/account.conf`. It is never written to logs or sent anywhere except Google/YouTube endpoints. On BananaOS, `/data` is an exFAT partition with open file permissions (`fmask=0000`), so the file is not protected from other apps on the device — **sign out before handing the handheld to someone else**. Signing out removes the file and requests revocation.
-- **Playback stays anonymous.** Stream extraction runs through bundled `yt-dlp` + QuickJS without your cookies. While signed in, watch-history reporting sends progress for the video you are playing (toggle off under **Settings › Features › Save watch history**).
+- **Playback stays anonymous.** Stream extraction runs through the built-in resolver (or bundled `yt-dlp` + QuickJS fallback) without your cookies. While signed in, watch-history reporting sends progress for the video you are playing (toggle off under **Settings › Features › Save watch history**).
 
 ## Privacy and third-party services
 
@@ -116,11 +117,12 @@ Please read before signing in:
   - **Return YouTube Dislike** (`returnyoutubedislikeapi.com`) — the video ID is sent to fetch like/dislike counts.
   - **DeArrow** (`sponsor.ajay.app`) — a SHA-256 prefix of the video ID is sent to fetch community titles.
 - **Local logs** in `/data/home/.config/bananatube/log.txt` record video IDs and troubleshooting events used for diagnostics (search text and titles are not logged). Review or delete logs before sharing them in a public issue.
+- **Anonymous resolver cache.** The fast resolver stores an anonymous YouTube visitor ID (and no account data) in `/data/home/.config/bananatube/cache/yt_visitor.json` so repeat plays start quickly.
 - Bundled tools and libraries keep their own licences; see [**THIRD_PARTY_NOTICES.md**](THIRD_PARTY_NOTICES.md) and the full [security audit](docs/SECURITY_AUDIT.md).
 
 ## Help & troubleshooting
 
-- **No video / extraction fails:** check Wi-Fi, try the other quality in **Y**, and check **Settings › Updates** for a newer release (YouTube changes often and updates ship a refreshed `yt-dlp` when needed). Open **Info** or **Details** to see errors.
+- **No video / extraction fails:** check Wi-Fi, try the other quality in **Y**, and check **Settings › Updates** for a newer release (YouTube changes often and updates ship a refreshed resolver and `yt-dlp` when needed). Open **Info** or **Details** to see errors.
 - **Update fails:** make sure Wi-Fi is on and the battery is not flat; try **Check again**. A failed or mismatched download is discarded and never replaces a working version. As a last resort, install the latest ZIP manually.
 - **App starts on the wrong screen / display issues:** make sure BananaTube is launched from the Ports shelf (not directly over SSH) on a dual-screen RG DS Plus.
 - **Want to report a bug?** Open an [issue](https://github.com/richarddoo/BananaTube/issues) with the version (Settings › Updates), what you did, and the relevant lines of `/data/home/.config/bananatube/log.txt`. Remove anything personal first.

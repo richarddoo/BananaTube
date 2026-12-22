@@ -16,8 +16,10 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
                 │ libmpv ── http_stream.cpp (curl Range callback, bthttps://)│
                 │            ▲
                 │            │ stream URLs (HTTPS)
-                │      extractor.cpp ── posix_spawn: /usr/bin/python3 tools/yt-dlp (--ignore-config)
-                │                                           └─ QuickJS tools/qjs for YouTube JS challenges
+- **Pairing with the video service**
+                │      extractor.cpp ── posix_spawn: /usr/bin/python3 tools/extract_fast.py
+                │                                           ├─ visionOS InnerTube player API (~1 s, cached visitor)
+                │                                           └─ fallback: yt-dlp + QuickJS tools/qjs
                 └── topgl.cpp (GLES2 texture/overlay shader)
 ```
 
@@ -36,7 +38,7 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 | `src/youtube.{h,cpp}` | InnerTube metadata client (WEB for search/details/channels; TVHTML5 Bearer for Home/account feeds), parsing, limits |
 | `src/auth.{h,cpp}` | Opt-in Google TV device-code OAuth, token storage/refresh/revoke (`account.conf`) |
 | `src/watchtrack.{h,cpp}` | Signed-in watch-history reporting via TVHTML5 playbackTracking URLs |
-| `src/extractor.{h,cpp}` | yt-dlp subprocess (`posix_spawn`, no shell), output parsing, timeouts |
+| `src/extractor.{h,cpp}` | Fast resolver subprocess + yt-dlp fallback (`posix_spawn`, no shell), output parsing, timeouts |
 | `src/http_stream.{h,cpp}` | mpv custom stream callback `bthttps://` (curl Range requests, HTTPS only) |
 | `src/player.{h,cpp}` | libmpv wrapper, hardened options, render API |
 | `src/thumbs.{h,cpp}` | Background thumbnail download/decode/cache |
@@ -48,6 +50,7 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 | `src/touch.{h,cpp}`, `src/common.h`, `src/json_min.h` | Evdev touch reader, helpers, DFSR JSON parser |
 | `packaging/launch.sh` | Ports launcher; applies staged updates via `/tmp` helper copy; panel/backlight setup |
 | `packaging/apply-update.py` | Validates/extracts/swaps a staged update ZIP, logs to `update.log`, restarts `launch.sh` |
+| `packaging/extract_fast.py` | Fast anonymous visionOS InnerTube resolver (Python stdlib, cached visitor ID, validates stream URLs) |
 | `packaging/BananaTube.sh`, `packaging/BananaTube-icon.png` | Ports entry script and 256×256 BananaOS shelf icon |
 | `tools/build/*.py` | Cross-compile (`build_app.py`), package (`assemble.py`), fetch tools/headers/dev libs |
 
@@ -95,7 +98,7 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
    - `$BT_BUILD_DIR/out/bananatube` — the stripped aarch64 binary
    - `$BT_BUILD_DIR/out/BananaTube-<version>-aarch64.zip` — installable Ports bundle with:
      - `BananaTube.sh`, `media/box/BananaTube.png`
-     - `BananaTube/{VERSION,launch.sh,bin/bananatube,lib/*.so*,share/bananatube/{fonts,licenses},tools/{yt-dlp,qjs,apply-update.py}}`
+     - `BananaTube/{VERSION,launch.sh,bin/bananatube,lib/*.so*,share/bananatube/{fonts,licenses},tools/{extract_fast.py,yt-dlp,qjs,apply-update.py}}`
 
 3. `build_app.py` reads the project root from its own location (`tools/build/` → repository root); set
    `BT_PROJECT_DIR` only if you run a copy of the script from somewhere else. `assemble.py` writes `VERSION`
@@ -113,7 +116,7 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
 
 ### Build dependencies on the handheld
 
-- `/usr/bin/python3` (BananaOS provides it; used by `yt-dlp` and `apply-update.py`)
+- `/usr/bin/python3` (BananaOS provides it; used by `extract_fast.py`, `yt-dlp` fallback and `apply-update.py`)
 - System SDL2 / SDL2_ttf / SDL2_image (with BananaOS's `SDL_KMSDRM_FIRST` patch), ALSA, OpenSSL, libcurl,
   FreeType, Mesa/EGL/GLES
 

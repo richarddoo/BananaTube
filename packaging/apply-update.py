@@ -67,7 +67,8 @@ def is_executable(rel):
     return (
         rel.endswith(".sh")
         or rel == "BananaTube/bin/bananatube"
-        or rel in ("BananaTube/tools/yt-dlp", "BananaTube/tools/qjs", "BananaTube/tools/apply-update.py")
+        or rel in ("BananaTube/tools/yt-dlp", "BananaTube/tools/qjs", "BananaTube/tools/apply-update.py",
+                   "BananaTube/tools/extract_fast.py")
     )
 
 

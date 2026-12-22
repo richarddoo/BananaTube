@@ -23,6 +23,7 @@ cp(os.path.join(proj,'packaging','launch.sh'), os.path.join(app,'launch.sh'), 0o
 cp(os.path.join(base,'yt-dlp'), os.path.join(app,'tools','yt-dlp'), 0o755)
 cp(os.path.join(base,'qjs-linux-aarch64'), os.path.join(app,'tools','qjs'), 0o755)
 cp(os.path.join(proj,'packaging','apply-update.py'), os.path.join(app,'tools','apply-update.py'), 0o755)
+cp(os.path.join(proj,'packaging','extract_fast.py'), os.path.join(app,'tools','extract_fast.py'), 0o755)
 # licences download
 lics={
  'yt-dlp-LICENSE.txt':'https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.12/LICENSE',
@@ -67,6 +68,7 @@ Bundled runtime libraries (aarch64) in ../lib are the minimal closure used by li
 - System-provided on BananaOS (not bundled): SDL2, SDL2_ttf, SDL2_image, ALSA, FreeType, zlib, OpenSSL, libcurl, libdrm, Mesa/EGL/GLES.
 
 Bundled tools:
+- extract_fast.py (BananaTube fast InnerTube resolver; MIT License, same as BananaTube)
 - yt-dlp 2026.12.12 (Unlicense; zipimport executable also includes ISC meriyah and MIT astring code; see yt-dlp-LICENSE.txt and yt-dlp-THIRD_PARTY_LICENSES.txt)
 - QuickJS-ng 0.18.0 qjs (MIT; see quickjs-ng-LICENSE.txt)
 
@@ -81,12 +83,12 @@ DeArrow (Phase 6): community title branding fetched read-only from https://spons
 
 Account note: BananaTube does not require a Google account. Optional sign-in uses YouTube's TV (TVHTML5) OAuth device-code flow, with public TV client identifiers as used by open-source TV clients (e.g. SmartTube/ReVanced); BananaTube is not affiliated with or endorsed by Google/YouTube. No Google password is handled by BananaTube; the refresh token is stored locally in account.conf under /data/home/.config/bananatube/ and can be revoked at myaccount.google.com/security. While signed in, the Home All feed and its account shelves, Subscriptions, You > History/Library, and watch-history reporting (disable under Settings > Features > Save watch history) use the account; the local Liked/Saved library stays on this device and is shown in You > Library when signed out.
 ''')
-open(os.path.join(app,'VERSION'),'w').write('0.8.1\n')
+open(os.path.join(app,'VERSION'),'w').write('0.8.2\n')
 # PNG icon 256x256: the yellow banana play-badge logo (shown by BananaOS on the Ports shelf)
 cp(os.path.join(proj,'packaging','BananaTube-icon.png'), os.path.join(ports,'media','box','BananaTube.png'), 0o644)
 cp(os.path.join(proj,'packaging','BananaTube.sh'), os.path.join(ports,'BananaTube.sh'), 0o755)
 # zip with exec permissions
-zipfn=os.path.join(out,'BananaTube-0.8.1-aarch64.zip')
+zipfn=os.path.join(out,'BananaTube-0.8.2-aarch64.zip')
 if os.path.exists(zipfn): os.remove(zipfn)
 with zipfile.ZipFile(zipfn,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as z:
     for root,dirs,files in os.walk(ports):
