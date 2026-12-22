@@ -33,7 +33,7 @@ to move focus into the dock; **Up** or **B** returns to the list.
 
 | Where | Controls |
 |---|---|
-| Home / Search / lists | **D-pad / left stick** move selection; **A** open Details; **START** play the selected video immediately; **Y** refresh (new search on Search); **X** open Search on Home/Search; **L** open Library from Home; **R3** refresh Home; **L3** Settings; **B** back / go Home; **SELECT** quit |
+| Home / Search / lists | **D-pad / left stick** move selection; **A** open Details; **START** play the selected video immediately; **Y** refresh (Home and lists; new search on Search); **X** open Search on Home/Search; **L** open Library from Home; **L3** Settings; **B** back / go Home; **SELECT** quit |
 | Home tabs | **Left / Right** switch between **All** and the other tabs (signed in: your account shelves such as *Recommended*, *Recently uploaded*; signed out: topic chips such as *All*, *Music*, *Gaming*, *Tech*…). Touch a tab directly. |
 | Channels and playlists | In lists, **A** opens Details for a video, or opens a channel/playlist card. In a channel or playlist, **B** returns to the previous page. |
 | Touch | Tap cards to open, tap the dock, tabs and Search box. Drag lists and the Details description to scroll; swipe through pages. |
@@ -55,7 +55,7 @@ to move focus into the dock; **Up** or **B** returns to the list.
   keeps up to 50 videos played on this handheld.
 - **Library**:
   - signed in → your YouTube playlists; **A** opens one, **Y** refreshes.
-  - signed out → local **Liked** and **Saved** videos. **L/R** or the tabs switch between them; items are
+  - signed out → local **Liked** and **Saved** videos. **Left/Right** or the tabs switch between them; items are
     stored only on the device and capped at 200 each.
 
 ## On-screen keyboard
@@ -78,8 +78,8 @@ Search uses BananaTube's yellow rounded keyboard with the same layout as BananaO
 
 ## Player
 
-The player has three bottom-screen tabs: **Controls**, **Info** and **Related**. Switch with **R3**, the
-tabs on screen, or **Left/Right** on the Info/Related edges (touch tabs directly).
+The player has three bottom-screen tabs: **Controls**, **Info** and **Related**. Press **R** to cycle
+Controls → Info → Related, tap the tabs on screen, or use **Left/Right** on the Info/Related pages.
 
 ### Controls tab
 
@@ -95,8 +95,8 @@ tabs on screen, or **Left/Right** on the Info/Related edges (touch tabs directly
 | Quality | **Y** or the Quality button opens the menu: **360p** (faster, saves data/CPU) or **480p** (sharper). Choosing reloads the stream at the current position. |
 | Audio-only | **L** during playback, or the Audio-only/Video button: disables the video decoder and shows a clean dark top screen while audio keeps playing |
 | Undo a SponsorBlock skip | **X** jumps back to the start of the most recently skipped segment |
+| Switch player tab | **R** cycles Controls / Info / Related, or touch the tabs |
 | Settings | **L3** or the Settings button |
-| Quick settings from anywhere | **L3** while browsing |
 
 While playing, the hint bar at the bottom of the lower screen lists the main player controls. The top
 screen stays free of UI while video is playing. When the video ends you get a **Finished** screen; **A/Y/START**
@@ -107,13 +107,13 @@ replays, **B/X** returns.
 Shows the video title (with DeArrow title if available), channel, views/age, Return YouTube Dislike counts
 and rating, and the description. **Up/Down** scrolls the description; **A/START** toggles pause; **L**
 toggles audio-only; **Y** opens Quality; **X** undoes the last SponsorBlock skip; **Left** returns to
-Controls; **Right** opens Related; **B** returns to Controls.
+Controls; **Right** opens Related; **R** cycles to the next tab; **B** returns to Controls.
 
 ### Related tab
 
 A list of related videos from the same video's page. **Up/Down** selects, **A** opens the related video's
-**Details** page (leaving playback), **B** returns to Controls, **Left/Right** switch to Controls/Info, **Y**
-opens Quality, **L** toggles audio-only, **X** undoes a skip.
+**Details** page (leaving playback), **B** returns to Controls, **Left/Right** switch to Controls/Info, **R**
+cycles to the next tab, **Y** opens Quality, **L** toggles audio-only, **X** undoes a skip.
 
 ### Volume indicators
 
@@ -169,7 +169,7 @@ URL, one-time code, Cancel, Back), or the signed-in account card with **Sign out
 
 See [UPDATES.md](UPDATES.md). The tab shows:
 
-- **Installed: v0.8.0** and **Latest: vX.Y.Z** (once a check finishes).
+- **Installed: v0.8.1** and **Latest: vX.Y.Z** (once a check finishes).
 - Status line: checking / update available / downloading progress / update downloaded and verified / up to
   date / error.
 - **Check for updates** and a primary button that changes with state: **Download & install** → **Restart &

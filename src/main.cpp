@@ -33,7 +33,7 @@
 #include "watchtrack.h"
 #include "youtube.h"
 
-#define BT_VERSION "0.8.0"
+#define BT_VERSION "0.8.1"
 
 // ---------- globals / constants ----------
 static HttpStreams gHttp;
@@ -243,7 +243,7 @@ static bool gQuit = false;
 static volatile sig_atomic_t gSigTerm = 0, gSigCont = 0;
 
 // ---------- input / hit testing ----------
-enum LButton { LB_NONE = 0, LB_A, LB_B, LB_X, LB_Y, LB_L, LB_R, LB_UP, LB_DOWN, LB_LEFT, LB_RIGHT, LB_START, LB_SELECT, LB_L3, LB_L2, LB_R2, LB_R3 };
+enum LButton { LB_NONE = 0, LB_A, LB_B, LB_X, LB_Y, LB_L, LB_R, LB_UP, LB_DOWN, LB_LEFT, LB_RIGHT, LB_START, LB_SELECT, LB_L3, LB_L2, LB_R2 };
 enum HitAction {
 	HA_KEY = 1, HA_PLAY, HA_CANCEL, HA_TOGGLE_PAUSE, HA_STOP, HA_SEEK_REL, HA_SEEK_ABS,
 	HA_REPLAY, HA_EDIT, HA_RETRY, HA_SB_SETTINGS, HA_SB_BACK, HA_SB_MASTER, HA_SB_CAT, HA_SB_UNDO, HA_SB_VIDEO,
@@ -619,6 +619,14 @@ static void drawPlainHeader(const std::string& title, const std::string& right =
 {
 	drawText(gFTitle, title, 14, (39 - textHeight(gFTitle)) / 2 - 1, C_TEXT);
 	if (!right.empty()) drawTextRight(gFSmall, right, 626, 13, C_DIM);
+}
+
+static void drawSettingsHints()
+{
+	drawHints({
+		"D-pad: select   A: activate   B: back   L/R: switch tab",
+		"Touch: tabs, toggles, buttons   SELECT: quit"
+	});
 }
 
 // Build the RGBA instruction strip shown on the top panel's bottom bar (16:9 content leaves ~96 px on the 4:3 screen).
@@ -1030,10 +1038,7 @@ static void drawAccountTab()
 		           gFMed, HA_ACCOUNT_PRIMARY);
 		drawButton(210, 358, 220, 40, "Back (B)", s1 ? C_ACCENT : C_PANEL2, s1 ? C_DARK : C_TEXT,
 		           s1 ? C_ACCENT : C_PANEL2, gFMed, HA_SB_BACK);
-		drawHints({
-			"D-pad: select   A: activate   B: back   L/R: switch tab",
-			"Account-free browsing still works after signing out"
-		});
+		drawSettingsHints();
 		return;
 	}
 	if (pending)
@@ -1066,10 +1071,7 @@ static void drawAccountTab()
 		           s0 ? C_ACCENT : C_PANEL2, gFMed, HA_ACCOUNT_PRIMARY);
 		drawButton(190, 388, 260, 38, "Back (B)", s1 ? C_ACCENT : C_PANEL2, s1 ? C_DARK : C_TEXT,
 		           s1 ? C_ACCENT : C_PANEL2, gFMed, HA_SB_BACK);
-		drawHints({
-			"D-pad: select   A: activate   B: cancel / back   L/R: switch tab",
-			"Opt-in risk: unofficial client; code cannot change your Google password"
-		});
+		drawSettingsHints();
 		return;
 	}
 	drawText(gFMed, "Sign in to personalise Home", 18, 86, C_ACCENT);
@@ -1090,10 +1092,7 @@ static void drawAccountTab()
 	           s0 ? C_ACCENT : C_PANEL2, gFMed, HA_ACCOUNT_PRIMARY);
 	drawButton(210, 380, 220, 40, "Back (B)", s1 ? C_ACCENT : C_PANEL2, s1 ? C_DARK : C_TEXT,
 	           s1 ? C_ACCENT : C_PANEL2, gFMed, HA_SB_BACK);
-	drawHints({
-		"D-pad: select   A: activate   B: back   L/R: switch tab",
-		"One-time code sign-in; token stays on this device"
-	});
+	drawSettingsHints();
 }
 static bool updateCanInstall()
 {
@@ -1189,10 +1188,7 @@ static void drawUpdateTab()
 	drawText(gFSmall, "Installing never touches your account, settings, history or cache.", 18, 328, C_DIM);
 	drawText(gFSmall, "After Restart & update, BananaTube installs and reopens itself.", 18, 348, C_DIM);
 	drawText(gFSmall, "Requires Wi-Fi. Keep the handheld on during the download.", 18, 368, C_DIM);
-	drawHints({
-		"D-pad: select   A: activate   B: back   L/R: switch tab",
-		"Updates: github.com/richarddoo/BananaTube Releases"
-	});
+	drawSettingsHints();
 }
 static void sbDoUndo()
 {
@@ -1234,10 +1230,7 @@ static void drawSBSettings()
 			else drawButton(x, y, w, h, "Back (B)", s ? C_ACCENT : C_PANEL2, s ? C_DARK : C_TEXT, s ? C_ACCENT : C_PANEL2, gFMed, HA_SB_BACK);
 		}
 		drawText(gFSmall, "Tip: Sponsor + Self-promotion are the usual ad reads; Intro/Outro/Preview are optional.", 16, 350, C_DIM);
-		drawHints({
-			"L/R: switch tab   D-pad: select   A: toggle / Back   B: back",
-			"Preferences are saved in /data/home/.config/bananatube/settings.conf"
-		});
+		drawSettingsHints();
 	}
 	else if (gSettingsTab == 1)
 	{
@@ -1254,10 +1247,7 @@ static void drawSBSettings()
 		drawText(gFSmall, "Save watch history: while signed in, reports playback progress so Home learns.", 20, 349, C_DIM);
 		bool sb = gSettingsFeatSel == 4;
 		drawButton(210, 388, 220, 40, "Back (B)", sb ? C_ACCENT : C_PANEL2, sb ? C_DARK : C_TEXT, sb ? C_ACCENT : C_PANEL2, gFMed, HA_SB_BACK);
-		drawHints({
-			"L/R: switch tab   D-pad: select   A: toggle   B: back",
-			"Sources: returnyoutubedislike.com + sponsor.ajay.app/DeArrow; history via YouTube TV tracking"
-		});
+		drawSettingsHints();
 	}
 	else if (gSettingsTab == 2)
 	{
@@ -1328,8 +1318,8 @@ static void drawIdle()
 		: fitHead(gFSmall, gNotice, 604);
 	drawText(gFSmall, status, 17, 404, gNotice.empty() ? C_DIM : C_RED);
 	drawHints({
-		"D-pad move  A type  B delete  X Shift  Y/START play",
-		"L/R quality 360p/480p  #+= symbols  Space  Del  Play  L3 settings"
+		"D-pad: move   A: type   B: delete   X: Shift   Y/START: play",
+		"L/R: quality   L3: settings   Touch: keys, Play   SELECT: quit"
 	});
 }
 
@@ -1477,8 +1467,8 @@ static void drawPlaying()
 			drawTextCentered(gFMed, fitHead(gFMed, gSbToast, 604), 320, gNotice.empty() ? 330 : 354, C_ACCENT);
 		drawVideoVolumeIndicator(nowMs);
 		drawHints({
-			"A pause  B stop  Left/Right -10/+10s  L2/R2 -30/+30s  Y quality",
-			"L audio-only  L3 settings  R3 / touch tabs  SELECT quit"
+			"A: pause   B: stop   Left/Right: -10/+10s   L2/R2: -30/+30s   Y: quality",
+			"X: undo skip   L: audio-only   R: switch tab   L3: settings   SELECT: quit"
 		});
 		if (gQualityMenu) drawQualityMenu();
 	}
@@ -1524,8 +1514,8 @@ static void drawPlaying()
 				drawTextRight(gFSmall, "Up/Down scroll", 618, 400, C_DIM);
 		}
 		drawHints({
-			"Up/Down: scroll info  B: back to controls  Left/Right: switch tab",
-			"A/START: pause or resume  L: audio-only  Y: quality  L3: settings  SELECT: quit"
+			"A: pause   Up/Down: scroll   Left/Right/R: switch tab   B: controls",
+			"Y: quality   X: undo skip   L: audio-only   L3: settings   SELECT: quit"
 		});
 	}
 	else // PP_RELATED
@@ -1541,8 +1531,8 @@ static void drawPlaying()
 			drawCardList(gPlayDetails.related, gPlayRelSel, gPlayRelTop, 76, REL_VISIBLE);
 		}
 		drawHints({
-			"D-pad: select  A: open details  B: back to controls  Left/Right: switch tab",
-			"Y: quality  L3: settings  Touch: tabs, cards, swipe to scroll  SELECT: quit"
+			"D-pad: select   A: details   B: controls   Left/Right/R: switch tab",
+			"Y: quality   X: undo skip   L: audio-only   L3: settings   SELECT: quit"
 		});
 	}
 }
@@ -3084,8 +3074,8 @@ static void drawHome()
 		drawCardList(items, gHomeSel, gHomeTop, HOME_LIST_Y, HOME_VISIBLE);
 	}
 	drawHints({
-		"D-pad select  A details  START play  L/R tabs  X search  R3 refresh",
-		"L3 settings  Touch: tabs, cards, dock  SELECT quit"
+		"D-pad: select   Left/Right: tabs   A: open   START: play   X: search   Y: refresh",
+		"L: Library   L3: settings   Touch: tabs, cards, dock   SELECT: quit"
 	});
 }
 
@@ -3111,8 +3101,8 @@ static void drawSearchInput()
 	else
 		drawText(gFSmall, "Tip: an 11-character video ID or YouTube URL opens it directly.", 17, 404, C_DIM);
 	drawHints({
-		"D-pad move  A type  B delete  X Shift  Y/START search",
-		"Space  Del  Done  #+= symbols  L3 settings  Touch: keys, dock"
+		"D-pad: move   A: type   B: delete   X: Shift   Y/START: search",
+		"L3: settings   Touch: keys, Done   SELECT: quit"
 	});
 }
 
@@ -3142,8 +3132,8 @@ static void drawSearchResults()
 			drawText(gFSmall, "Loading more...", 16, 416, C_ACCENT);
 	}
 	drawHints({
-		"D-pad select  A details  START play  B back  X new search  Y refresh",
-		"L3 settings  Touch: dock, cards, search bar, swipe  SELECT quit"
+		"D-pad: select   A: open   START: play   B: back   X: new search   Y: refresh",
+		"L3: settings   Touch: dock, cards, Search, swipe   SELECT: quit"
 	});
 }
 
@@ -3219,8 +3209,8 @@ static void drawDetails()
 			drawTextRight(gFSmall, "Up/Down scroll", 618, 202, C_DIM);
 	}
 	drawHints(signedIn
-		? std::vector<std::string>{"A play  X channel  B back  Y refresh  Up/Down scroll", "L3 settings  Touch: dock, buttons, drag description  SELECT quit"}
-		: std::vector<std::string>{"A play  X channel  L2 like  R2 save  B back  Y refresh  Up/Down scroll", "L3 settings  Touch: dock, buttons, drag description  SELECT quit"});
+		? std::vector<std::string>{"A: play   X: channel   B: back   Y: refresh   Up/Down: scroll", "L3: settings   Touch: dock, buttons, drag description   SELECT: quit"}
+		: std::vector<std::string>{"A: play   X: channel   L2: like   R2: save   B: back   Y: refresh", "Up/Down: scroll   L3: settings   Touch: dock, buttons, drag description   SELECT: quit"});
 }
 
 // ---------- Channel ----------
@@ -3256,8 +3246,8 @@ static void drawChannel()
 		drawCardList(gChannel.items, gChannelSel, gChannelTop, CHANNEL_LIST_Y, CHANNEL_VISIBLE);
 	}
 	drawHints({
-		"D-pad select  A details  START play  B back  X search  Y refresh",
-		"L3 settings  Touch: dock, cards, swipe  SELECT quit"
+		"D-pad: select   A: open   START: play   B: back   X: search   Y: refresh",
+		"L: Library   L3: settings   Touch: dock, cards, swipe   SELECT: quit"
 	});
 }
 
@@ -3288,8 +3278,8 @@ static void drawSubs()
 		drawCardList(vec, gSubsSel, gSubsTop, PAGE_LIST_Y, PAGE_VISIBLE);
 	}
 	drawHints({
-		"D-pad select  A details  START play  B back  X search  Y refresh",
-		"L3 settings  Touch: dock, cards, swipe  SELECT quit"
+		"D-pad: select   A: open   START: play   B: back   X: search   Y: refresh",
+		"L3: settings   Touch: dock, cards, swipe   SELECT: quit"
 	});
 }
 
@@ -3311,8 +3301,8 @@ static void drawHistory()
 		drawCardList(vec, gHistSel, gHistTop, PAGE_LIST_Y, PAGE_VISIBLE);
 	}
 	drawHints({
-		"D-pad select  A details  START play (resumes)  B back  X search  Y refresh",
-		"L3 settings  Touch: dock, cards, swipe  SELECT quit"
+		"D-pad: select   A: open   START: play (resumes)   B: back   X: search   Y: refresh",
+		"L3: settings   Touch: dock, cards, swipe   SELECT: quit"
 	});
 }
 
@@ -3368,8 +3358,8 @@ static void drawYou()
 		addHit(12, y, 616, 64, rows[i].action);
 	}
 	drawHints({
-		"D-pad select  A open  B back to Home  L3 quick settings  X search",
-		"Touch: rows, dock, Search  SELECT quit"
+		"D-pad: select   A: open   B: back to Home   X: search   L3: settings",
+		"Touch: rows, dock, Search   SELECT: quit"
 	});
 }
 
@@ -3395,8 +3385,8 @@ static void drawLibrary()
 			drawCardList(vec, gLibSel, gLibTop, PAGE_LIST_Y, PAGE_VISIBLE);
 		}
 		drawHints({
-			"D-pad select  A open playlist  B back  X search  Y refresh",
-			"L3 settings  Touch: dock, cards, swipe  SELECT quit"
+			"D-pad: select   A: open playlist   B: back   X: search   Y: refresh",
+			"L3: settings   Touch: dock, cards, swipe   SELECT: quit"
 		});
 		return;
 	}
@@ -3425,8 +3415,8 @@ static void drawLibrary()
 		drawCardList(vec, gLibSel, gLibTop, LIB_LIST_Y, LIB_VISIBLE);
 	}
 	drawHints({
-		"D-pad select  A details  START play  L/R Liked/Saved  B back  X search",
-		"L3 settings  Touch: tabs, cards, dock  SELECT quit"
+		"D-pad: select   A: details   START: play   Left/Right: Liked/Saved   X: search",
+		"B: back   L3: settings   Touch: tabs, cards, dock   SELECT: quit"
 	});
 }
 
@@ -3449,8 +3439,8 @@ static void drawPlaylist()
 		drawCardList(items, gPlaylistSel, gPlaylistTop, PLAYLIST_LIST_Y, PLAYLIST_VISIBLE);
 	}
 	drawHints({
-		"D-pad select  A details  START play  B back  Y refresh  X search",
-		"L3 settings  Touch: dock, cards, swipe  SELECT quit"
+		"D-pad: select   A: open   START: play   B: back   X: search   Y: refresh",
+		"L3: settings   Touch: dock, cards, swipe   SELECT: quit"
 	});
 }
 
@@ -4196,7 +4186,7 @@ static void pressButton(int b)
 			else if (b == LB_X) sbDoUndo();
 			else if (b == LB_Y) { gQualityMenu = true; gQualitySel = gQuality >= 480 ? 1 : 0; gBottomDirty = true; btLog("player: quality menu open"); }
 			else if (b == LB_L3) sbOpenSettings();
-			else if (b == LB_R3) playPageSet((gPlayPage + 1) % 3);
+			else if (b == LB_R) playPageSet((gPlayPage + 1) % 3);
 		}
 		else if (gPlayPage == PP_INFO)
 		{
@@ -4210,7 +4200,7 @@ static void pressButton(int b)
 			else if (b == LB_Y) { gQualityMenu = true; gQualitySel = gQuality >= 480 ? 1 : 0; gBottomDirty = true; btLog("player: quality menu open"); }
 			else if (b == LB_X) sbDoUndo();
 			else if (b == LB_L3) sbOpenSettings();
-			else if (b == LB_R3) playPageSet((gPlayPage + 1) % 3);
+			else if (b == LB_R) playPageSet((gPlayPage + 1) % 3);
 		}
 		else
 		{
@@ -4224,7 +4214,7 @@ static void pressButton(int b)
 			else if (b == LB_Y) { gQualityMenu = true; gQualitySel = gQuality >= 480 ? 1 : 0; gBottomDirty = true; btLog("player: quality menu open"); }
 			else if (b == LB_X) sbDoUndo();
 			else if (b == LB_L3) sbOpenSettings();
-			else if (b == LB_R3) playPageSet((gPlayPage + 1) % 3);
+			else if (b == LB_R) playPageSet((gPlayPage + 1) % 3);
 		}
 	}
 	else if (gState == ST_ENDED)
@@ -4311,7 +4301,7 @@ static void pressButton(int b)
 		else if (b == LB_X) openSearchInput();
 		else if (b == LB_L) openLibrary();
 		else if (b == LB_L3) sbOpenSettings();
-		else if (b == LB_R3)
+		else if (b == LB_Y)
 		{
 			if (gAuth.signedIn()) reloadHomeFeed();
 			else selectHomeTopic(gHomeTopic, true);
@@ -4375,6 +4365,7 @@ static void pressButton(int b)
 			if (!cid.empty()) openChannel(cid, ST_DETAILS, gDetails.channel.empty() ? gDetailItem.channel : gDetails.channel);
 		}
 		else if (b == LB_Y) detailsReload();
+		else if (b == LB_L3) sbOpenSettings();
 		else if (b == LB_L2 && !gAuth.signedIn()) toggleLibraryFromDetails(true);
 		else if (b == LB_R2 && !gAuth.signedIn()) toggleLibraryFromDetails(false);
 	}
@@ -4487,7 +4478,6 @@ static int fromPad(Uint8 b)
 	case SDL_CONTROLLER_BUTTON_START: return LB_START;
 	case SDL_CONTROLLER_BUTTON_BACK: return LB_SELECT;
 	case SDL_CONTROLLER_BUTTON_LEFTSTICK: return LB_L3;
-	case SDL_CONTROLLER_BUTTON_RIGHTSTICK: return LB_R3;
 	case SDL_CONTROLLER_BUTTON_DPAD_UP: return LB_UP;
 	case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return LB_DOWN;
 	case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return LB_LEFT;

@@ -83,16 +83,15 @@ Every screen works with **buttons and touch**; the bar at the bottom of the top 
 | **A** | Select / open / play / pause / type |
 | **B** | Back / delete / stop playback / cancel |
 | **X** | Search (browse) · Shift (keyboard) · Undo SponsorBlock skip (player) |
-| **Y** | Refresh (browse) · Quality menu (player) · submit (keyboard/search) |
+| **Y** | Refresh (Home and browsing) · Quality menu (player) · submit (keyboard/search) |
 | **START** | Play selected video |
 | **D-pad / stick** | Move selection; **Left/Right** on Home switches tabs; **Up/Down** in lists |
-| **L / R** | Switch tabs, settings pages or quality; **L** opens Library from Home |
-| **L3** | Quick settings (from anywhere) · **L** toggles Audio-only in the player |
+| **L / R** | Browse: **L** opens Library from Home, **L/R** switch Settings tabs · Player: **L** toggles Audio-only, **R** switches Controls / Info / Related tabs |
+| **L3** | Settings from anywhere |
 | **L2 / R2** | Player: −30 s / +30 s |
-| **R3** | Player: switch Controls / Info / Related tabs |
 | **SELECT** | Quit BananaTube |
 
-**While playing:** **A** pause/resume · **B** stop · **Left/Right** ±10 s · **L2/R2** ±30 s · **Y** quality menu · **X** undo last skip · **L** audio-only · **L3** settings · **R3 / touch** player tabs. Touch the progress bar or the on-screen buttons, and drag the Info/Related lists with a finger.
+**While playing:** **A** pause/resume · **B** stop · **Left/Right** ±10 s · **L2/R2** ±30 s · **Y** quality menu · **X** undo last skip · **L** audio-only · **R** or touch to switch Controls / Info / Related tabs · **L3** settings. Touch the progress bar or the on-screen buttons, and drag the Info/Related lists with a finger.
 
 The full control reference, keyboard layers, settings and account notes are in the [**User guide**](docs/USER_GUIDE.md).
 
@@ -112,7 +111,7 @@ Please read before signing in:
 
 ## Privacy and third-party services
 
-- **No analytics, ads or tracking in BananaTube itself.** BananaTube talks to YouTube/Google (for feeds, metadata, stream URLs and optional account features), GitHub (for in-app updates) and — unless you turn them off in Settings — these read-only community services:
+- **No analytics or tracking in BananaTube itself.** BananaTube talks to YouTube/Google (for feeds, metadata, stream URLs and optional account features), GitHub (for in-app updates) and — unless you turn them off in Settings — these read-only community services:
   - **SponsorBlock** (`sponsor.ajay.app`) — a SHA-256 prefix of the video ID is sent to look up skip segments.
   - **Return YouTube Dislike** (`returnyoutubedislikeapi.com`) — the video ID is sent to fetch like/dislike counts.
   - **DeArrow** (`sponsor.ajay.app`) — a SHA-256 prefix of the video ID is sent to fetch community titles.

@@ -170,3 +170,13 @@ Signing in to Google with the TVHTML5 client identifiers is unsanctioned and may
 - Curated public files: source (`src/`), packaging, build scripts, `README.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SECURITY.md`, and only sanitized docs (`docs/INSTALL.md`, `UPDATES.md`, `USER_GUIDE.md`, `BUILDING.md`, `SECURITY_AUDIT.md`) plus fresh signed-out screenshots in `docs/img/`.
 - Personal development artifacts (old `docs/PHASE*.md`, `docs/TECHNICAL_INVESTIGATION.md`, `docs/phase*` screenshots/logs, `PROJECT_SPEC.md`, on-device state, `dist/` archives) are excluded through `.gitignore`; no `account.conf` or token material is tracked. Old release ZIPS 0.1.0–0.7.3 (before the security fixes) are not part of the public repository; only the latest ZIP + `.sha256` should be attached to GitHub Releases.
 - Published repository: `https://github.com/richarddoo/BananaTube`.
+
+---
+
+## 7. Addendum — v0.8.1 controls, hints and wording cleanup
+
+**Release:** `dist/BananaTube-0.8.1-aarch64.zip` — 16,853,576 bytes, SHA-256 `ff38f8be3c3e8f46af6a3d4525c18c09c8ff0c6b135c58938d0ef4909b4d41fc`; binary 999,776 bytes, SHA-256 `8bfcec49ec57c30a1fe708862bf3699ac1383630b3d9cfce7e5c6a3ea29c057b`. The launcher (`e214b7a7…`) and `apply-update.py` (`b8ac978b…`) are unchanged from 0.8.0.
+
+**Changes:** The RG DS Plus has no R3, so the R3 bindings were removed: **Y** now refreshes Home (matching the other browsing lists), and **R** switches Controls / Info / Related on every player page. **L3** also opens Settings from Details. On-screen hint bars were rewritten as consistent two-line `key: action` hints sized to the 640-wide UI, the duplicated Settings hint blocks were replaced by one shared helper, and the player hints remain at the bottom of the bottom screen while the top screen stays clean. README, user guide and update docs were updated to match; an ads-related wording in the README privacy line was removed (SponsorBlock and third-party service notes are unchanged).
+
+**Scope of re-review:** No network, authentication, updater, launcher, packaging layout or credential-storage code changed in this release; the findings and residual risks in sections 5 and 6 remain current. The signed-in account on the device is preserved during verification.

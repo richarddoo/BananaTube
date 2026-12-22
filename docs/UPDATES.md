@@ -6,7 +6,7 @@ need to visit GitHub to install new versions.
 ## Update from the app
 
 1. Connect the handheld to Wi-Fi and make sure the battery has enough charge (updates are about 17 MB).
-2. Open **Settings**: press **L3** anywhere while browsing, or go **You › Settings**.
+2. Open **Settings**: press **L3**, or go **You › Settings**.
 3. Press **L / R** until the **Updates** tab is selected (fourth tab).
 4. The app checks GitHub Releases automatically when it starts and shows the result:
    - **You have the latest version.** — nothing to do.
