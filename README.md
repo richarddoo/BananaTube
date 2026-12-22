@@ -32,6 +32,8 @@
 
 ## Screenshots
 
+In every screenshot, the **top screen is on the left** and the **bottom touchscreen is on the right**.
+
 | | |
 |---|---|
 | [![Home signed out with Gaming topic selected and the bottom dock](docs/img/home.png)](docs/img/home.png) **Home (signed out)** — topic tabs, gaming feed and bottom dock | [![Home signed in showing All plus Recommended and Recently uploaded shelves](docs/img/home-signedin.png)](docs/img/home-signedin.png) **Home (signed in)** — your All feed plus account shelves |
