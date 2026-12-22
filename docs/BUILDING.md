@@ -35,7 +35,7 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 | Path | Purpose |
 |---|---|
 | `src/main.cpp` | App states, dual-screen UI (Home, Search, Details, Channel, Subscriptions, You, History, Library, Playlist, player, Settings, Updates), input, drawing, local history/library, autotest hooks |
-| `src/youtube.{h,cpp}` | InnerTube metadata client (WEB for search/details/channels; TVHTML5 Bearer for Home/account feeds), parsing, limits |
+| `src/youtube.{h,cpp}` | InnerTube metadata client (WEB for search/details/channels; TVHTML5 Bearer for Home/account feeds), continuation paging, parsing, limits |
 | `src/auth.{h,cpp}` | Opt-in Google TV device-code OAuth, token storage/refresh/revoke (`account.conf`) |
 | `src/watchtrack.{h,cpp}` | Signed-in watch-history reporting via TVHTML5 playbackTracking URLs |
 | `src/extractor.{h,cpp}` | Fast resolver subprocess + yt-dlp fallback (`posix_spawn`, no shell), output parsing, timeouts |
@@ -124,15 +124,15 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
 
 - The optional `autotest.conf` in the state folder is **inert unless** `BT_AUTOTEST=1` is set in the
   environment. `launch.sh` does not set it in normal builds. With both present it can script a start page
-  (`startpage=home|search|input|details|channel|url|you|settings|...`), query, video, settings `tab=features|account|updates`,
-  playback actions (`actions=<ms>:refresh|pause|tab1|...`), and updater tests:
+  (`startpage=home|search|input|details|channel|url|subs|history|library|playlist|you|settings|...`), query, video, settings `tab=features|account|updates`,
+  `more=1` to auto-load one continuation page on list tests, playback actions (`actions=<ms>:refresh|pause|tab1|...`), and updater tests:
   - `update=download` — when a newer release is available, download and stage it (then inspect `update/`).
   - `update=install` — download, stage, and exit with code 42 so `launch.sh` applies it and restarts.
 - `BT_DEBUG=1` adds verbose logs (including `http_stream` range diagnostics; account tokens are never
   logged). `BT_MPV_LOG=info` raises mpv's log level.
 - Screenshots in `docs/img/` were captured from the device framebuffer with `startpage=...` autotest pages
-  (signed-out pages, plus a normal signed-in Home capture); the Search/Details/Now playing screenshots use the
-  public video "BananaOS makes the RG DS Plus AMAZING" by ChipsActually for demonstration.
+  plus a normal signed-in Home capture; the Search/Details/Now playing screenshots use the public video
+  "BananaOS makes the RG DS Plus AMAZING" by ChipsActually for demonstration.
 
 ## Release checklist
 

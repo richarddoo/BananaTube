@@ -84,10 +84,10 @@ public:
 
 	uint64_t search(const std::string& query, const std::string& continuation = "");
 	uint64_t videoDetails(const std::string& videoId);
-	uint64_t channel(const std::string& channelId);
+	uint64_t channel(const std::string& channelId, const std::string& continuation = "");
 	uint64_t homeFeed();
 	// Signed-in TVHTML5 browse for FEsubscriptions / FEhistory / FEplaylist_aggregation / VL<playlist>.
-	uint64_t accountBrowse(const std::string& browseId);
+	uint64_t accountBrowse(const std::string& browseId, const std::string& continuation = "");
 
 	uint64_t version() const { return version_.load(); }
 	uint64_t resultId() const { return resultId_.load(); }

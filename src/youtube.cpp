@@ -154,22 +154,30 @@ std::string badgeDuration(const JsonValue& v)
 
 std::string continuationToken(const JsonValue& root)
 {
-	std::string found;
+	std::string commandToken, nextToken;
 	std::function<void(const JsonValue&, int)> walk = [&](const JsonValue& v, int depth) {
-		if (!found.empty() || depth > 40) return;
+		if ((!commandToken.empty() && !nextToken.empty()) || depth > 40) return;
 		if (v.type == JsonValue::Object)
 		{
 			if (const JsonValue* cc = v.get("continuationCommand"))
 			{
 				if (const JsonValue* t = cc->get("token"))
 				{
-					if (t->type == JsonValue::String && !t->str.empty()) { found = t->str; return; }
+					if (commandToken.empty() && t->type == JsonValue::String && !t->str.empty()) commandToken = t->str;
+				}
+			}
+			// TVHTML5 browse continuations use nextContinuationData.continuation (never reloadContinuationData).
+			if (const JsonValue* ncd = v.get("nextContinuationData"))
+			{
+				if (const JsonValue* t = ncd->get("continuation"))
+				{
+					if (nextToken.empty() && t->type == JsonValue::String && !t->str.empty()) nextToken = t->str;
 				}
 			}
 			for (const auto& kv : v.obj)
 			{
 				walk(kv.second, depth + 1);
-				if (!found.empty()) return;
+				if (!commandToken.empty() && !nextToken.empty()) return;
 			}
 		}
 		else if (v.type == JsonValue::Array)
@@ -177,12 +185,12 @@ std::string continuationToken(const JsonValue& root)
 			for (const auto& x : v.arr)
 			{
 				walk(x, depth + 1);
-				if (!found.empty()) return;
+				if (!commandToken.empty() && !nextToken.empty()) return;
 			}
 		}
 	};
 	walk(root, 0);
-	return found;
+	return !commandToken.empty() ? commandToken : nextToken;
 }
 
 std::string firstSubscriberText(const JsonValue& v, int depth = 0)
@@ -810,13 +818,19 @@ std::string postBody(YouTubeService::Kind kind, const std::string& key, const st
 		return "{" + contextJson() + ",\"videoId\":\"" + jsonEscape(key) + "\"}" +
 		       (extra.empty() ? "" : "");
 	case YouTubeService::Channel:
+		if (!extra.empty()) return "{" + contextJson() + ",\"continuation\":\"" + jsonEscape(extra) + "\"}";
 		return "{" + contextJson() + ",\"browseId\":\"" + jsonEscape(key) + "\",\"params\":\"" + CHANNEL_VIDEOS_PARAMS + "\"}";
 	case YouTubeService::HomeFeed:
 		return std::string("{\"context\":{\"client\":{\"hl\":\"en\",\"gl\":\"US\",\"clientName\":\"TVHTML5\",\"clientVersion\":\"") +
 		       TV_CLIENT_VERSION + "\"}},\"browseId\":\"FEwhat_to_watch\"}";
 	case YouTubeService::AccountBrowse:
-		return std::string("{\"context\":{\"client\":{\"hl\":\"en\",\"gl\":\"US\",\"clientName\":\"TVHTML5\",\"clientVersion\":\"") +
-		       TV_CLIENT_VERSION + "\"}},\"browseId\":\"" + jsonEscape(key) + "\"}";
+	{
+		std::string body = std::string("{\"context\":{\"client\":{\"hl\":\"en\",\"gl\":\"US\",\"clientName\":\"TVHTML5\",\"clientVersion\":\"") +
+		                   TV_CLIENT_VERSION + "\"}}";
+		if (!extra.empty()) body += ",\"continuation\":\"" + jsonEscape(extra) + "\"}";
+		else body += ",\"browseId\":\"" + jsonEscape(key) + "\"}";
+		return body;
+	}
 	default:
 		return "{}";
 	}
@@ -907,9 +921,9 @@ uint64_t YouTubeService::videoDetails(const std::string& videoId)
 	return enqueue(Next, videoId, "");
 }
 
-uint64_t YouTubeService::channel(const std::string& channelId)
+uint64_t YouTubeService::channel(const std::string& channelId, const std::string& continuation)
 {
-	return enqueue(Channel, channelId, "");
+	return enqueue(Channel, channelId, continuation);
 }
 
 uint64_t YouTubeService::homeFeed()
@@ -917,9 +931,9 @@ uint64_t YouTubeService::homeFeed()
 	return enqueue(HomeFeed, "", "");
 }
 
-uint64_t YouTubeService::accountBrowse(const std::string& browseId)
+uint64_t YouTubeService::accountBrowse(const std::string& browseId, const std::string& continuation)
 {
-	return enqueue(AccountBrowse, browseId, "");
+	return enqueue(AccountBrowse, browseId, continuation);
 }
 
 std::string YouTubeService::error() const

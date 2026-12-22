@@ -37,6 +37,7 @@ to move focus into the dock; **Up** or **B** returns to the list.
 | Home tabs | **Left / Right** switch between **All** and the other tabs (signed in: your account shelves such as *Recommended*, *Recently uploaded*; signed out: topic chips such as *All*, *Music*, *Gaming*, *Tech*…). Touch a tab directly. |
 | Channels and playlists | In lists, **A** opens Details for a video, or opens a channel/playlist card. In a channel or playlist, **B** returns to the previous page. |
 | Touch | Tap cards to open, tap the dock, tabs and Search box. Drag lists and the Details description to scroll; swipe through pages. |
+| Load more | On **Subscriptions**, **History** and **Channel** pages, a **Load more (R)** bar appears at the bottom when YouTube has another page. Press **R** or tap the bar; items are appended below without moving your selection, and **R** is ignored while a page is loading. When everything is loaded the bar shows **End of list**. |
 | Lists | Rows show thumbnails, title, channel/views/age and duration; the selected row has a yellow outline and plays/opens on **A**. |
 | Details | **A** play · **X** open the video's channel · **L2 / R2** Like / Save (signed out; stored only on this device) · **Y** reload details · **B** back. Drag or **Up/Down** the description box to scroll. |
 | Search | Open with **X** on Home (or tap the Search pill). Type a query, a YouTube URL, or an 11-character video ID. **Y/START** or **Done** submits; a URL/ID opens its Details directly. On results, **X** or the Search bar opens the keyboard again to edit, **Y** refreshes, **B** goes back. |
@@ -90,7 +91,7 @@ Controls → Info → Related, tap the tabs on screen, or use **Left/Right** on 
 | Seek −10 s / +10 s | **Left / Right** (touch buttons also available) |
 | Seek −30 s / +30 s | **L2 / R2** |
 | Scrub | Touch or drag the progress bar |
-| **Video volume** − / + | **Video −** / **Video +** buttons or the touch bar; shows a compact overlay |
+| **Video volume** | **Volume -** / **Volume +** buttons (or the touch bar) adjust playback volume; a compact **Video volume** overlay appears. This is separate from the handheld's **Device volume**. |
 | Speed | **Speed** button cycles 0.75× → 1× → 1.25× → 1.5× → 2× |
 | Quality | **Y** or the Quality button opens the menu: **360p** (faster, saves data/CPU) or **480p** (sharper). Choosing reloads the stream at the current position. |
 | Audio-only | **L** during playback, or the Audio-only/Video button: disables the video decoder and shows a clean dark top screen while audio keeps playing |
@@ -117,8 +118,7 @@ cycles to the next tab, **Y** opens Quality, **L** toggles audio-only, **X** und
 
 ### Volume indicators
 
-- **Video volume** — mpv playback volume (0–150%), controlled with the Video ± buttons; shown as a compact
-  card near the bottom of the player.
+- **Video volume** — mpv playback volume (0–150%), controlled with the **Volume -** / **Volume +** buttons; shown as a compact card near the bottom of the player.
 - **Device volume** — the handheld's physical volume keys; shown as a larger device-volume overlay fed by
   BananaOS (`/run/banana/osd`). It is separate from video volume.
 
@@ -169,7 +169,7 @@ URL, one-time code, Cancel, Back), or the signed-in account card with **Sign out
 
 See [UPDATES.md](UPDATES.md). The tab shows:
 
-- **Installed: v0.8.2** and **Latest: vX.Y.Z** (once a check finishes).
+- **Installed: v0.8.3** and **Latest: vX.Y.Z** (once a check finishes).
 - Status line: checking / update available / downloading progress / update downloaded and verified / up to
   date / error.
 - **Check for updates** and a primary button that changes with state: **Download & install** → **Restart &

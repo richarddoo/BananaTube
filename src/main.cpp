@@ -16,6 +16,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <unordered_set>
 #include <vector>
 
 #include "auth.h"
@@ -33,7 +34,7 @@
 #include "watchtrack.h"
 #include "youtube.h"
 
-#define BT_VERSION "0.8.2"
+#define BT_VERSION "0.8.3"
 
 // ---------- globals / constants ----------
 static HttpStreams gHttp;
@@ -153,9 +154,9 @@ static AppState gDetailsReturnState = ST_HOME;
 
 static YtChannel gChannel;
 static std::string gChannelShownId, gChannelError;
-static bool gChannelLoading = false, gChannelLoaded = false;
+static bool gChannelLoading = false, gChannelLoaded = false, gChannelAppending = false;
 static int gChannelSel = 0, gChannelTop = 0;
-static uint64_t gChannelReq = 0;
+static uint64_t gChannelReq = 0, gChannelContReq = 0;
 static AppState gChannelReturnState = ST_HOME;
 
 // Local library (Liked / Saved) and signed-in account lists (Subscriptions / History / Library playlists)
@@ -165,9 +166,9 @@ static int gSubsSel = 0, gSubsTop = 0, gHistSel = 0, gHistTop = 0, gYouSel = 0, 
 struct AccountListState
 {
 	YtPage page;
-	bool loading = false, loaded = false;
-	std::string error;
-	uint64_t req = 0;
+	bool loading = false, loaded = false, loadingMore = false;
+	std::string error, moreError;
+	uint64_t req = 0, contReq = 0;
 };
 static AccountListState gSubs, gHist, gPlaylists, gPlaylistItems;
 static std::string gPlaylistBrowseId, gPlaylistTitle;
@@ -197,6 +198,7 @@ static const int LIB_LIST_Y = 84, LIB_VISIBLE = 5;
 static const int PAGE_LIST_Y = 64, PAGE_VISIBLE = 5;
 static const int PLAYLIST_LIST_Y = 84, PLAYLIST_VISIBLE = 5;
 static const int REL_VISIBLE = 5;
+static const size_t MAX_LIST_ITEMS = 300;
 static double gResumeSeconds = 0;
 
 // top-screen instruction overlay + on-screen OSD state
@@ -256,7 +258,8 @@ enum HitAction {
 	HA_DOCK_HOME, HA_DOCK_SUBS, HA_DOCK_YOU,
 	HA_YOU_HISTORY, HA_YOU_LIBRARY, HA_YOU_SETTINGS, HA_YOU_SIGNIN,
 	HA_QUALITY_OPEN, HA_QUALITY_OPT, HA_QUALITY_CLOSE,
-	HA_UPDATE_CHECK, HA_UPDATE_INSTALL, HA_UPDATE_RESTART
+	HA_UPDATE_CHECK, HA_UPDATE_INSTALL, HA_UPDATE_RESTART,
+	HA_LIST_MORE
 };
 struct Hit { SDL_Rect r; int action; int value; };
 static std::vector<Hit> gHits;
@@ -528,6 +531,8 @@ static void openPlaylist(const std::string& browseId, const std::string& title);
 static void clampListTop(int& top, int sel, int count, int visible);
 static void playVideoById(const std::string& videoId, AppState returnState, double startSec = 0);
 static void fetchAccountTab(int tab, bool force);
+static void fetchAccountTabMore(int tab);
+static void loadChannelMore();
 static void reloadPlaylist();
 static void dispatchYtResult();
 static void refreshBrowsePoll();
@@ -1445,7 +1450,7 @@ static void drawPlaying()
 			else
 				drawIconLabelButton(x, by, bw, bh, IC_STOP, labels[i].first, C_REDBG, C_RED, C_RED, gFMed, HA_STOP);
 		}
-		// row 2: speed / quality / video volume / audio-only / settings (6 buttons; SponsorBlock lives in Settings)
+		// row 2: speed / quality / player volume / audio-only / settings (6 buttons; SponsorBlock lives in Settings)
 		const int y2 = 278, h2 = 40, bw2 = bw;
 		char sp[32];
 		snprintf(sp, sizeof sp, "Speed %.3gx", gPlayer.speed());
@@ -1454,8 +1459,8 @@ static void drawPlaying()
 		drawButton(bx, y2, bw2, h2, sp, C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_SPEED);
 		drawButton(bx + (bw2 + gap), y2, bw2, h2, qlbl, gQualityMenu ? C_ACCENT : C_PANEL2, gQualityMenu ? C_DARK : C_ACCENT,
 		           gQualityMenu ? C_ACCENT : C_PANEL2, gFSmall, HA_QUALITY_OPEN);
-		drawButton(bx + 2 * (bw2 + gap), y2, bw2, h2, "Video -", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_VOL_DOWN);
-		drawButton(bx + 3 * (bw2 + gap), y2, bw2, h2, "Video +", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_VOL_UP);
+		drawButton(bx + 2 * (bw2 + gap), y2, bw2, h2, "Volume -", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_VOL_DOWN);
+		drawButton(bx + 3 * (bw2 + gap), y2, bw2, h2, "Volume +", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_VOL_UP);
 		bool ao = gPlayer.audioOnly();
 		drawButton(bx + 4 * (bw2 + gap), y2, bw2, h2, ao ? "Video" : "Audio only", ao ? C_ACCENT : C_PANEL2,
 		           ao ? C_DARK : C_TEXT, ao ? C_ACCENT : C_PANEL2, gFSmall, HA_AUDIO_ONLY);
@@ -2124,6 +2129,8 @@ static void channelReload()
 {
 	if (gChannelShownId.empty()) return;
 	gChannelLoading = true;
+	gChannelAppending = false;
+	gChannelContReq = 0;
 	gChannelError.clear();
 	gChannelReq = gYt.channel(gChannelShownId);
 	btLog("ui: channel refresh %s", gChannelShownId.c_str());
@@ -2145,9 +2152,22 @@ static void openChannel(const std::string& channelId, AppState from, const std::
 	gChannelError.clear();
 	gChannelLoaded = false;
 	gChannelLoading = true;
+	gChannelAppending = false;
+	gChannelContReq = 0;
 	gState = ST_CHANNEL;
 	gChannelReq = gYt.channel(channelId);
 	btLog("ui: channel open %s", channelId.c_str());
+	gBottomDirty = true;
+}
+
+static void loadChannelMore()
+{
+	if (gState != ST_CHANNEL || !gChannelLoaded || gChannelLoading || gChannelAppending) return;
+	if (gChannelShownId.empty() || gChannel.continuation.empty() || gChannel.items.size() >= MAX_LIST_ITEMS) return;
+	gChannelAppending = true;
+	gChannelError.clear();
+	gChannelContReq = gYt.channel(gChannelShownId, gChannel.continuation);
+	btLog("ui: channel loading more");
 	gBottomDirty = true;
 }
 
@@ -2251,6 +2271,36 @@ static void playPageSet(int p)
 	btLog("player: tab %d", p);
 }
 
+static std::string listItemKey(const YtItem& it)
+{
+	if (it.isPlaylist && !it.playlistId.empty()) return "p:" + it.playlistId;
+	if (it.isChannel && !it.channelId.empty()) return "c:" + it.channelId;
+	if (!it.videoId.empty()) return "v:" + it.videoId;
+	if (!it.channelId.empty()) return "c:" + it.channelId;
+	return "";
+}
+
+static size_t appendUniqueItems(std::vector<YtItem>& dst, const std::vector<YtItem>& add)
+{
+	if (dst.size() >= MAX_LIST_ITEMS) return 0;
+	std::unordered_set<std::string> seen;
+	seen.reserve(dst.size() + add.size() + 1);
+	for (const auto& it : dst)
+	{
+		std::string k = listItemKey(it);
+		if (!k.empty()) seen.insert(std::move(k));
+	}
+	size_t before = dst.size();
+	for (const auto& it : add)
+	{
+		if (dst.size() >= MAX_LIST_ITEMS) break;
+		std::string k = listItemKey(it);
+		if (k.empty() || !seen.insert(k).second) continue;
+		dst.push_back(it);
+	}
+	return dst.size() - before;
+}
+
 static void dispatchYtResult()
 {
 	uint64_t id = gYt.resultId();
@@ -2295,47 +2345,78 @@ static void dispatchYtResult()
 	}
 	if (kind == YouTubeService::AccountBrowse)
 	{
-		bool wasSubs = gSubs.req != 0 && id == gSubs.req;
-		bool wasHist = gHist.req != 0 && id == gHist.req;
-		bool wasPlists = gPlaylists.req != 0 && id == gPlaylists.req;
-		bool wasPlug = gPlaylistItems.req != 0 && id == gPlaylistItems.req;
-		if (!wasSubs && !wasHist && !wasPlists && !wasPlug) return;
 		YtPage p;
 		if (ok) p = gYt.page();
-		auto apply = [&](AccountListState& st, const char* label) {
-			st.loading = false;
-			st.req = 0;
-			st.loaded = true;
-			if (ok)
+		bool handled = false;
+		bool initialSubs = gSubs.req != 0 && id == gSubs.req;
+		bool initialHist = gHist.req != 0 && id == gHist.req;
+		auto handle = [&](AccountListState& st, const char* label, bool resetSel) {
+			if (st.req != 0 && id == st.req)
 			{
-				st.page = p;
-				st.error.clear();
-				btLog("ui: %s loaded %zu items", label, p.items.size());
+				handled = true;
+				st.loading = false;
+				st.req = 0;
+				st.loaded = true;
+				st.loadingMore = false;
+				st.contReq = 0;
+				st.moreError.clear();
+				if (ok)
+				{
+					st.page = p;
+					if (st.page.items.size() >= MAX_LIST_ITEMS) st.page.continuation.clear();
+					st.error.clear();
+					if (resetSel) { gPlaylistSel = 0; gPlaylistTop = 0; }
+					btLog("ui: %s loaded %zu items", label, st.page.items.size());
+				}
+				else
+				{
+					st.error = err;
+					btLog("ui: %s failed: %s", label, err.c_str());
+				}
 			}
-			else
+			else if (st.contReq != 0 && id == st.contReq)
 			{
-				st.error = err;
-				btLog("ui: %s failed: %s", label, err.c_str());
+				handled = true;
+				st.loadingMore = false;
+				st.contReq = 0;
+				if (ok)
+				{
+					size_t added = appendUniqueItems(st.page.items, p.items);
+					st.page.continuation = (added > 0 && st.page.items.size() < MAX_LIST_ITEMS) ? p.continuation : std::string();
+					st.moreError.clear();
+					btLog("ui: %s loaded more %zu items (total=%zu)", label, added, st.page.items.size());
+				}
+				else
+				{
+					st.moreError = err;
+					btLog("ui: %s more failed: %s", label, err.c_str());
+				}
 			}
 		};
-		if (wasSubs) apply(gSubs, "subscriptions");
-		if (wasHist) apply(gHist, "history");
-		if (wasPlists) apply(gPlaylists, "library playlists");
-		if (wasPlug) { apply(gPlaylistItems, "playlist items"); gPlaylistSel = 0; gPlaylistTop = 0; }
-		if (wasSubs && !gSubs.page.items.empty())
+		handle(gSubs, "subscriptions", false);
+		handle(gHist, "history", false);
+		handle(gPlaylists, "library playlists", false);
+		handle(gPlaylistItems, "playlist items", true);
+		if (!handled) return;
+		if (!gSubs.page.items.empty())
 		{
 			gSubsSel = std::max(0, std::min(gSubsSel, (int)gSubs.page.items.size() - 1));
 			clampListTop(gSubsTop, gSubsSel, (int)gSubs.page.items.size(), LIB_VISIBLE);
 		}
-		if (wasHist && !gHist.page.items.empty())
+		if (!gHist.page.items.empty())
 		{
 			gHistSel = std::max(0, std::min(gHistSel, (int)gHist.page.items.size() - 1));
 			clampListTop(gHistTop, gHistSel, (int)gHist.page.items.size(), LIB_VISIBLE);
 		}
-		if (wasPlists && !gPlaylists.page.items.empty())
+		if (!gPlaylists.page.items.empty())
 		{
 			gLibSel = std::max(0, std::min(gLibSel, (int)gPlaylists.page.items.size() - 1));
 			clampListTop(gLibTop, gLibSel, (int)gPlaylists.page.items.size(), LIB_VISIBLE);
+		}
+		if (ok && gAutoMore)
+		{
+			if (initialSubs && !gSubs.page.continuation.empty()) { gAutoMore = false; fetchAccountTabMore(2); }
+			else if (initialHist && !gHist.page.continuation.empty()) { gAutoMore = false; fetchAccountTabMore(3); }
 		}
 		gBottomDirty = true;
 		return;
@@ -2451,18 +2532,27 @@ static void dispatchYtResult()
 	}
 	else if (kind == YouTubeService::Channel)
 	{
-		if (id == gChannelReq)
+		bool initial = (gChannelReq != 0 && id == gChannelReq);
+		if (initial)
 		{
 			gChannelLoading = false;
 			gChannelLoaded = true;
 			gChannelReq = 0;
+			gChannelAppending = false;
+			gChannelContReq = 0;
 			if (ok)
 			{
 				gChannel = gYt.channelInfo();
+				if (gChannel.items.size() >= MAX_LIST_ITEMS) gChannel.continuation.clear();
 				gChannelError.clear();
 				gChannelSel = std::max(0, std::min(gChannelSel, (int)gChannel.items.size() - 1));
 				gChannelTop = 0;
 				btLog("ui: channel loaded items=%zu", gChannel.items.size());
+				if (gAutoMore && !gChannel.continuation.empty())
+				{
+					gAutoMore = false;
+					loadChannelMore();
+				}
 			}
 			else
 			{
@@ -2471,8 +2561,48 @@ static void dispatchYtResult()
 				btLog("ui: channel failed: %s", err.c_str());
 			}
 		}
+		else if (gChannelContReq != 0 && id == gChannelContReq)
+		{
+			gChannelAppending = false;
+			gChannelContReq = 0;
+			if (ok)
+			{
+				YtChannel c = gYt.channelInfo();
+				size_t added = appendUniqueItems(gChannel.items, c.items);
+				gChannel.continuation = (added > 0 && gChannel.items.size() < MAX_LIST_ITEMS) ? c.continuation : std::string();
+				gChannelError.clear();
+				btLog("ui: channel loaded more %zu items (total=%zu)", added, gChannel.items.size());
+			}
+			else
+			{
+				gChannelError = err;
+				btLog("ui: channel more failed: %s", err.c_str());
+			}
+		}
 	}
 	gBottomDirty = true;
+}
+
+static void settleStaleMoreRequests()
+{
+	if (gYt.status() == YouTubeService::Fetching) return;
+	uint64_t rid = gYt.resultId();
+	auto settle = [&](AccountListState& st) {
+		if (st.loadingMore && st.contReq != 0 && rid != st.contReq)
+		{
+			st.loadingMore = false;
+			st.contReq = 0;
+		}
+	};
+	settle(gSubs);
+	settle(gHist);
+	settle(gPlaylists);
+	settle(gPlaylistItems);
+	if (gChannelAppending && gChannelContReq != 0 && rid != gChannelContReq)
+	{
+		gChannelAppending = false;
+		gChannelContReq = 0;
+	}
 }
 
 static void refreshBrowsePoll()
@@ -2488,6 +2618,7 @@ static void refreshBrowsePoll()
 	{
 		gYtSeenVersion = v;
 		dispatchYtResult();
+		settleStaleMoreRequests();
 	}
 	if (gExtras.version() != gExtrasSeenVersion)
 	{
@@ -2563,10 +2694,26 @@ static void fetchAccountTab(int tab, bool force)
 	AccountListState& st = accountTabState(tab);
 	if (!force && (st.loading || st.loaded)) return;
 	st.loading = true;
+	st.loadingMore = false;
+	st.contReq = 0;
 	st.error.clear();
+	st.moreError.clear();
 	if (force) st.loaded = false;
 	st.req = gYt.accountBrowse(accountBrowseIdForTab(tab));
 	btLog("ui: library %s loading%s", libraryTabName(tab), force ? " (refresh)" : "");
+	gBottomDirty = true;
+}
+
+static void fetchAccountTabMore(int tab)
+{
+	if (!gAuth.signedIn() || tab < 2 || tab > 4) return;
+	AccountListState& st = accountTabState(tab);
+	if (!st.loaded || st.loading || st.loadingMore || st.page.continuation.empty()) return;
+	if (st.page.items.size() >= MAX_LIST_ITEMS) return;
+	st.loadingMore = true;
+	st.moreError.clear();
+	st.contReq = gYt.accountBrowse(accountBrowseIdForTab(tab), st.page.continuation);
+	btLog("ui: %s loading more", libraryTabName(tab));
 	gBottomDirty = true;
 }
 
@@ -3005,6 +3152,42 @@ static void drawCardList(const std::vector<YtItem>& items, int sel, int top, int
 	}
 }
 
+static bool accountListHasMore(const AccountListState& st)
+{
+	return st.loaded && !st.loading && !st.page.continuation.empty() && st.page.items.size() < MAX_LIST_ITEMS;
+}
+
+static bool channelHasMore()
+{
+	return gChannelLoaded && !gChannelLoading && !gChannel.continuation.empty() && gChannel.items.size() < MAX_LIST_ITEMS;
+}
+
+static void drawMoreBar(int y, bool hasMore, size_t count, bool loadingMore, bool failed)
+{
+	if (loadingMore)
+	{
+		drawButton(10, y, 620, 28, "Loading more...", C_PANEL, C_ACCENT, C_PANEL2, gFSmall, HA_LIST_MORE);
+		return;
+	}
+	if (hasMore)
+	{
+		std::string label = failed ? "Load failed - Retry  (R)" : "Load more  (R)";
+		drawButton(10, y, 620, 28, label, C_PANEL, failed ? C_RED : C_ACCENT, C_PANEL2, gFSmall, HA_LIST_MORE);
+		char cnt[48];
+		snprintf(cnt, sizeof cnt, "%zu loaded", count);
+		drawTextRight(gFSmall, cnt, 618, y + 7, C_DIM);
+		return;
+	}
+	char cnt[80];
+	snprintf(cnt, sizeof cnt, "End of list  -  %zu items", count);
+	drawTextCentered(gFSmall, cnt, 320, y + 7, C_DIM);
+}
+
+static std::string hintWithMore(const std::string& base, bool more)
+{
+	return more ? base + "   R: more" : base;
+}
+
 // ---------- Home (All + account shelves, or generic topics when signed out) ----------
 static void drawHome()
 {
@@ -3245,8 +3428,14 @@ static void drawChannel()
 		clampListTop(gChannelTop, gChannelSel, (int)gChannel.items.size(), CHANNEL_VISIBLE);
 		drawCardList(gChannel.items, gChannelSel, gChannelTop, CHANNEL_LIST_Y, CHANNEL_VISIBLE);
 	}
+	if (gChannelLoaded && !gChannelLoading && !gChannel.items.empty())
+	{
+		drawMoreBar(CHANNEL_LIST_Y + CHANNEL_VISIBLE * CARD_PITCH, channelHasMore(), gChannel.items.size(),
+		            gChannelAppending, !gChannelError.empty());
+	}
+	bool channelMore = channelHasMore() || gChannelAppending;
 	drawHints({
-		"D-pad: select   A: open   START: play   B: back   X: search   Y: refresh",
+		hintWithMore("D-pad: select   A: open   START: play   B: back   X: search   Y: refresh", channelMore),
 		"L: Library   L3: settings   Touch: dock, cards, swipe   SELECT: quit"
 	});
 }
@@ -3277,8 +3466,12 @@ static void drawSubs()
 		clampListTop(gSubsTop, gSubsSel, (int)vec.size(), PAGE_VISIBLE);
 		drawCardList(vec, gSubsSel, gSubsTop, PAGE_LIST_Y, PAGE_VISIBLE);
 	}
+	if (gSubs.loaded && !gSubs.loading && !vec.empty())
+		drawMoreBar(PAGE_LIST_Y + PAGE_VISIBLE * CARD_PITCH, accountListHasMore(gSubs), vec.size(),
+		            gSubs.loadingMore, !gSubs.moreError.empty());
+	bool subsMore = accountListHasMore(gSubs) || gSubs.loadingMore;
 	drawHints({
-		"D-pad: select   A: open   START: play   B: back   X: search   Y: refresh",
+		hintWithMore("D-pad: select   A: open   START: play   B: back   X: search   Y: refresh", subsMore),
 		"L3: settings   Touch: dock, cards, swipe   SELECT: quit"
 	});
 }
@@ -3300,8 +3493,12 @@ static void drawHistory()
 		clampListTop(gHistTop, gHistSel, (int)vec.size(), PAGE_VISIBLE);
 		drawCardList(vec, gHistSel, gHistTop, PAGE_LIST_Y, PAGE_VISIBLE);
 	}
+	if (gHist.loaded && !gHist.loading && !vec.empty())
+		drawMoreBar(PAGE_LIST_Y + PAGE_VISIBLE * CARD_PITCH, accountListHasMore(gHist), vec.size(),
+		            gHist.loadingMore, !gHist.moreError.empty());
+	bool histMore = accountListHasMore(gHist) || gHist.loadingMore;
 	drawHints({
-		"D-pad: select   A: open   START: play (resumes)   B: back   X: search   Y: refresh",
+		hintWithMore("D-pad: select   A: open   START: play (resumes)   B: back   X: search   Y: refresh", histMore),
 		"L3: settings   Touch: dock, cards, swipe   SELECT: quit"
 	});
 }
@@ -4382,6 +4579,7 @@ static void pressButton(int b)
 		else if (b == LB_B) navBackOrHome();
 		else if (b == LB_X) openSearchInput();
 		else if (b == LB_Y) channelReload();
+		else if (b == LB_R) loadChannelMore();
 		else if (b == LB_L) openLibrary();
 		else if (b == LB_L3) sbOpenSettings();
 	}
@@ -4399,6 +4597,7 @@ static void pressButton(int b)
 		else if (b == LB_B) navBackOrHome();
 		else if (b == LB_X) openSearchInput();
 		else if (b == LB_Y) fetchAccountTab(2, true);
+		else if (b == LB_R) fetchAccountTabMore(2);
 		else if (b == LB_L3) sbOpenSettings();
 	}
 	else if (gState == ST_YOU)
@@ -4424,6 +4623,7 @@ static void pressButton(int b)
 		else if (b == LB_B) navBackOrHome();
 		else if (b == LB_X) openSearchInput();
 		else if (b == LB_Y) fetchAccountTab(3, true);
+		else if (b == LB_R) fetchAccountTabMore(3);
 		else if (b == LB_L3) sbOpenSettings();
 	}
 	else if (gState == ST_LIBRARY)
@@ -4678,6 +4878,11 @@ static void handleHit(const Hit& hit, int clickX)
 		else if (gState == ST_HISTORY) fetchAccountTab(3, true);
 		else if (gState == ST_LIBRARY && gAuth.signedIn()) fetchAccountTab(4, true);
 		else if (gState == ST_PLAYLIST) reloadPlaylist();
+		break;
+	case HA_LIST_MORE:
+		if (gState == ST_SUBS) fetchAccountTabMore(2);
+		else if (gState == ST_HISTORY) fetchAccountTabMore(3);
+		else if (gState == ST_CHANNEL) loadChannelMore();
 		break;
 	case HA_SB_UNDO:
 		if (gState == ST_PLAYING) sbDoUndo();
