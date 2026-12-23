@@ -1,0 +1,1034 @@
+// BananaTube local profile: imported YouTube subscriptions/history + anonymous For You recommendations.
+#include "localprofile.h"
+#include "common.h"
+
+#include <cerrno>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
+#include <fstream>
+#include <spawn.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <unordered_set>
+
+extern char** environ;
+
+namespace {
+
+constexpr size_t MAX_SUBS = 5000;
+constexpr size_t MAX_HIST = 5000;
+constexpr long long REC_STALE_SEC = 6 * 3600;
+
+std::string profSanitize(const std::string& s)
+{
+	std::string o;
+	o.reserve(s.size());
+	for (char c : s)
+		if (c != '\t' && c != '\n' && c != '\r') o += c;
+	return o;
+}
+
+std::string profSanitizeText(const std::string& s, size_t limit)
+{
+	std::string o;
+	o.reserve(s.size());
+	for (unsigned char c : s)
+	{
+		if (c < 32 || c == 127) o += ' ';
+		else o += (char)c;
+	}
+	while (!o.empty() && (o.back() == ' ' || o.back() == '\t')) o.pop_back();
+	if (o.size() > limit) o.resize(limit);
+	return o;
+}
+
+std::string profLower(const std::string& s)
+{
+	std::string o;
+	o.reserve(s.size());
+	for (unsigned char c : s) o += (char)((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c);
+	return o;
+}
+
+bool subAlphabetical(const LocalSubInfo& a, const LocalSubInfo& b)
+{
+	std::string at = profLower(a.title.empty() ? a.channelId : a.title);
+	std::string bt = profLower(b.title.empty() ? b.channelId : b.title);
+	if (at != bt) return at < bt;
+	return a.channelId < b.channelId;
+}
+
+void sortSubsAlphabetical(std::vector<LocalSubInfo>& subs)
+{
+	std::stable_sort(subs.begin(), subs.end(), subAlphabetical);
+}
+
+bool validPreviewName(const std::string& n, const char* prefix)
+{
+	size_t plen = strlen(prefix);
+	if (n.size() <= plen + 4 || n.compare(0, plen, prefix) != 0) return false;
+	if (n.compare(n.size() - 4, 4, ".tsv") != 0) return false;
+	for (size_t i = plen; i + 4 < n.size(); i++)
+		if (n[i] < '0' || n[i] > '9') return false;
+	return true;
+}
+
+bool validChannelId(const std::string& s)
+{
+	if (s.size() != 24 || s.compare(0, 2, "UC") != 0) return false;
+	for (size_t i = 2; i < s.size(); i++)
+	{
+		unsigned char c = (unsigned char)s[i];
+		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+			return false;
+	}
+	return true;
+}
+
+bool writeFileAtomic(const std::string& path, const std::string& data)
+{
+	std::string tmp = path + ".tmp";
+	FILE* f = fopen(tmp.c_str(), "wb");
+	if (!f) return false;
+	bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
+	if (ok && fflush(f) != 0) ok = false;
+	if (ok && fsync(fileno(f)) != 0) ok = false;
+	if (fclose(f) != 0) ok = false;
+	if (!ok)
+	{
+		unlink(tmp.c_str());
+		return false;
+	}
+	if (rename(tmp.c_str(), path.c_str()) != 0)
+	{
+		unlink(tmp.c_str());
+		return false;
+	}
+	return true;
+}
+
+std::vector<std::string> splitTabs(const std::string& line)
+{
+	std::vector<std::string> out;
+	size_t p = 0;
+	for (;;)
+	{
+		size_t t = line.find('\t', p);
+		if (t == std::string::npos)
+		{
+			out.push_back(line.substr(p));
+			break;
+		}
+		out.push_back(line.substr(p, t - p));
+		p = t + 1;
+	}
+	return out;
+}
+
+bool spawnTool(const std::string& appRoot, const std::string& stateDir, const std::vector<std::string>& extraArgs,
+               const std::string& logPath, pid_t& pidOut)
+{
+	std::string script = appRoot + "/tools/import_tool.py";
+	std::vector<std::string> args = {"/usr/bin/python3", "-B", script};
+	for (const auto& a : extraArgs) args.push_back(a);
+	std::vector<char*> argv;
+	for (auto& a : args) argv.push_back((char*)a.c_str());
+	argv.push_back(nullptr);
+
+	std::vector<std::string> envs;
+	envs.push_back("SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt");
+	envs.push_back("PYTHONDONTWRITEBYTECODE=1");
+	envs.push_back("PYTHONIOENCODING=utf-8");
+	if (environ)
+	{
+		for (char** e = environ; *e; e++)
+		{
+			if (strncmp(*e, "SSL_CERT_FILE=", 14) == 0 || strncmp(*e, "PYTHONDONTWRITEBYTECODE=", 24) == 0 ||
+			    strncmp(*e, "PYTHONIOENCODING=", 17) == 0)
+				continue;
+			envs.push_back(*e);
+		}
+	}
+	std::vector<char*> envp;
+	for (auto& e : envs) envp.push_back((char*)e.c_str());
+	envp.push_back(nullptr);
+
+	posix_spawn_file_actions_t fa;
+	posix_spawn_file_actions_init(&fa);
+	posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+	std::string log = logPath.empty() ? "/dev/null" : logPath;
+	posix_spawn_file_actions_addopen(&fa, STDOUT_FILENO, log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	posix_spawn_file_actions_adddup2(&fa, STDOUT_FILENO, STDERR_FILENO);
+	pid_t pid = -1;
+	int rc = posix_spawn(&pid, "/usr/bin/python3", &fa, nullptr, argv.data(), envp.data());
+	posix_spawn_file_actions_destroy(&fa);
+	(void)stateDir;
+	if (rc != 0)
+	{
+		btLog("profile: could not start import helper: %s", strerror(rc));
+		return false;
+	}
+	pidOut = pid;
+	return true;
+}
+
+void killAndReap(pid_t& pid, int graceMs = 400)
+{
+	if (pid <= 0) return;
+	kill(pid, SIGTERM);
+	int st = 0;
+	for (int i = 0; i < graceMs / 20; i++)
+	{
+		pid_t r = waitpid(pid, &st, WNOHANG);
+		if (r == pid || (r < 0 && errno == ECHILD))
+		{
+			pid = -1;
+			return;
+		}
+		usleep(20000);
+	}
+	kill(pid, SIGKILL);
+	waitpid(pid, &st, 0);
+	pid = -1;
+}
+
+bool readKvFile(const std::string& path, std::vector<std::pair<std::string, std::string>>& out)
+{
+	std::ifstream f(path);
+	if (!f) return false;
+	std::string line;
+	int lines = 0;
+	while (std::getline(f, line))
+	{
+		if (++lines > 100) break;
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		size_t eq = line.find('=');
+		if (eq == std::string::npos || eq > 40) continue;
+		std::string key = line.substr(0, eq), val = line.substr(eq + 1);
+		if (val.size() > 2000) continue;
+		out.push_back({std::move(key), std::move(val)});
+	}
+	return true;
+}
+
+std::string kvGet(const std::vector<std::pair<std::string, std::string>>& kv, const char* key)
+{
+	for (const auto& p : kv)
+		if (p.first == key) return p.second;
+	return "";
+}
+
+} // namespace
+
+LocalProfileService::LocalProfileService() = default;
+
+LocalProfileService::~LocalProfileService()
+{
+	shutdown();
+}
+
+void LocalProfileService::init(const std::string& appRoot, const std::string& stateDir)
+{
+	appRoot_ = appRoot;
+	stateDir_ = stateDir;
+	statusPath_ = stateDir_ + "/import_server_status.txt";
+	stop_ = false;
+	{
+		std::lock_guard<std::mutex> g(m_);
+		loadSubsLocked();
+		loadHistoryLocked();
+		loadRecsLocked();
+		version_.fetch_add(1);
+		recVersion_.fetch_add(1);
+		uiVersion_.fetch_add(1);
+		if (!subs_.empty() || !hist_.empty())
+		{
+			long long now = (long long)time(nullptr);
+			if (recBuiltAt_ <= 0 || now - recBuiltAt_ > REC_STALE_SEC)
+			{
+				recWant_ = true;
+				recWantForce_ = false;
+			}
+		}
+	}
+	btLog("profile: loaded subs=%zu history=%zu recs=%zu", subsCount(), historyCount(), recCount());
+}
+
+void LocalProfileService::shutdown()
+{
+	stop_ = true;
+	stopImportSession();
+	pid_t c = recChild_.load();
+	if (c > 0) kill(c, SIGTERM);
+	if (recThread_.joinable()) recThread_.join();
+	recChild_.store(0);
+	{
+		std::lock_guard<std::mutex> g(m_);
+		recWant_ = false;
+		recBuilding_ = false;
+	}
+}
+
+bool LocalProfileService::hasData() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return !subs_.empty() || !hist_.empty();
+}
+
+size_t LocalProfileService::subsCount() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return subs_.size();
+}
+
+size_t LocalProfileService::historyCount() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return hist_.size();
+}
+
+size_t LocalProfileService::recCount() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return recs_.size();
+}
+
+bool LocalProfileService::recBuilding() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return recBuilding_;
+}
+
+std::string LocalProfileService::recError() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return recError_;
+}
+
+long long LocalProfileService::recBuiltAt() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return recBuiltAt_;
+}
+
+bool LocalProfileService::recStale() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	if (recBuiltAt_ <= 0) return true;
+	return (long long)time(nullptr) - recBuiltAt_ > REC_STALE_SEC;
+}
+
+std::vector<LocalSubInfo> LocalProfileService::subscriptions() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return subs_;
+}
+
+bool LocalProfileService::isSubscribed(const std::string& channelId) const
+{
+	if (!validChannelId(channelId)) return false;
+	std::lock_guard<std::mutex> g(m_);
+	for (const auto& s : subs_)
+		if (s.channelId == channelId) return true;
+	return false;
+}
+
+bool LocalProfileService::toggleSubscription(const std::string& channelId, const std::string& title)
+{
+	if (!validChannelId(channelId)) return false;
+	bool now = false;
+	{
+		std::lock_guard<std::mutex> g(m_);
+		bool removed = false;
+		for (auto it = subs_.begin(); it != subs_.end(); ++it)
+		{
+			if (it->channelId != channelId) continue;
+			subs_.erase(it);
+			removed = true;
+			break;
+		}
+		if (!removed)
+		{
+			if (subs_.size() >= MAX_SUBS) return false;
+			LocalSubInfo s;
+			s.channelId = channelId;
+			s.title = title.empty() ? channelId : profSanitize(title);
+			s.url = "https://www.youtube.com/channel/" + channelId;
+			subs_.push_back(std::move(s));
+			sortSubsAlphabetical(subs_);
+			now = true;
+		}
+		saveSubsLocked();
+		version_.fetch_add(1);
+		recGen_.fetch_add(1);
+		pid_t rp = recChild_.load();
+		if (rp > 0) kill(rp, SIGTERM);
+		clearRecsLocked();
+		if (!subs_.empty() || !hist_.empty())
+		{
+			recWant_ = true;
+			recWantForce_ = true;
+		}
+		uiVersion_.fetch_add(1);
+		btLog("profile: local subscription %s %s", now ? "added" : "removed", channelId.c_str());
+	}
+	return now;
+}
+
+std::vector<LocalHistoryInfo> LocalProfileService::history() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return hist_;
+}
+
+std::vector<YtItem> LocalProfileService::subscriptionItems() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	std::vector<YtItem> out;
+	out.reserve(subs_.size());
+	for (const auto& s : subs_)
+	{
+		YtItem it;
+		it.isChannel = true;
+		it.channelId = s.channelId;
+		it.title = s.title.empty() ? s.channelId : s.title;
+		it.channel = it.title;
+		it.subscribers = "Subscribed locally";
+		out.push_back(std::move(it));
+	}
+	return out;
+}
+
+std::vector<YtItem> LocalProfileService::recommendations() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return recs_;
+}
+
+std::vector<std::string> LocalProfileService::shortsSeedIds(size_t max) const
+{
+	std::vector<std::string> out;
+	if (max == 0) return out;
+	std::lock_guard<std::mutex> g(m_);
+	std::unordered_set<std::string> subscribed;
+	for (const auto& s : subs_) subscribed.insert(s.channelId);
+	std::unordered_set<std::string> seen;
+	auto add = [&](const std::string& id) {
+		if (out.size() < max && btValidVideoId(id) && seen.insert(id).second) out.push_back(id);
+	};
+	// Prefer recent watched videos from subscribed channels, then recent history, then recommendations.
+	size_t subCap = std::max<size_t>(1, max / 2);
+	for (const auto& h : hist_)
+	{
+		if (out.size() >= subCap) break;
+		if (!h.channelId.empty() && subscribed.count(h.channelId)) add(h.videoId);
+	}
+	for (const auto& h : hist_)
+	{
+		if (out.size() >= max) break;
+		add(h.videoId);
+	}
+	for (const auto& r : recs_)
+	{
+		if (out.size() >= max) break;
+		add(r.videoId);
+	}
+	return out;
+}
+
+// ------------------------- persistence -------------------------
+
+void LocalProfileService::loadSubsLocked()
+{
+	subs_.clear();
+	std::ifstream f(stateDir_ + "/imported_subs.tsv");
+	std::string line;
+	while (std::getline(f, line))
+	{
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		if (line.empty() || line[0] == '#') continue;
+		auto p = splitTabs(line);
+		if (p.size() < 3 || !validChannelId(p[0])) continue;
+		bool dup = false;
+		for (const auto& s : subs_) if (s.channelId == p[0]) { dup = true; break; }
+		if (dup) continue;
+		LocalSubInfo s;
+		s.channelId = p[0];
+		s.title = p[1].empty() ? p[0] : p[1].substr(0, 200);
+		s.url = p[2].substr(0, 300);
+		subs_.push_back(std::move(s));
+		if (subs_.size() >= MAX_SUBS) break;
+	}
+	sortSubsAlphabetical(subs_);
+}
+
+void LocalProfileService::loadHistoryLocked()
+{
+	hist_.clear();
+	std::ifstream f(stateDir_ + "/imported_history.tsv");
+	std::string line;
+	while (std::getline(f, line))
+	{
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		if (line.empty() || line[0] == '#') continue;
+		auto p = splitTabs(line);
+		if (p.size() < 5 || !btValidVideoId(p[0])) continue;
+		LocalHistoryInfo h;
+		h.videoId = p[0];
+		h.watchedAt = atoll(p[1].c_str());
+		h.title = p[2].substr(0, 300);
+		h.channel = p[3].substr(0, 200);
+		h.channelId = p[4].substr(0, 40);
+		bool dup = false;
+		for (auto& ex : hist_)
+		{
+			if (ex.videoId != h.videoId) continue;
+			if (h.watchedAt > ex.watchedAt)
+			{
+				if (h.title.empty()) h.title = ex.title;
+				if (h.channel.empty()) h.channel = ex.channel;
+				if (h.channelId.empty()) h.channelId = ex.channelId;
+				ex = h;
+			}
+			dup = true;
+			break;
+		}
+		if (!dup) hist_.push_back(std::move(h));
+		if (hist_.size() >= MAX_HIST * 2) break;
+	}
+	std::stable_sort(hist_.begin(), hist_.end(), [](const LocalHistoryInfo& a, const LocalHistoryInfo& b) {
+		return a.watchedAt > b.watchedAt;
+	});
+	if (hist_.size() > MAX_HIST) hist_.resize(MAX_HIST);
+}
+
+bool LocalProfileService::saveSubsLocked() const
+{
+	std::string data = "# BananaTube imported YouTube subscriptions\n";
+	for (const auto& s : subs_)
+		data += profSanitize(s.channelId) + "\t" + profSanitize(s.title) + "\t" + profSanitize(s.url) + "\n";
+	bool ok = writeFileAtomic(stateDir_ + "/imported_subs.tsv", data);
+	if (!ok) btLog("profile: could not write imported_subs.tsv");
+	return ok;
+}
+
+bool LocalProfileService::saveHistoryLocked() const
+{
+	std::string data = "# BananaTube imported YouTube watch history\n";
+	for (const auto& h : hist_)
+		data += profSanitize(h.videoId) + "\t" + std::to_string(h.watchedAt) + "\t" + profSanitize(h.title) + "\t" +
+		        profSanitize(h.channel) + "\t" + profSanitize(h.channelId) + "\n";
+	bool ok = writeFileAtomic(stateDir_ + "/imported_history.tsv", data);
+	if (!ok) btLog("profile: could not write imported_history.tsv");
+	return ok;
+}
+
+void LocalProfileService::loadRecsLocked()
+{
+	recs_.clear();
+	recBuiltAt_ = 0;
+	std::ifstream f(stateDir_ + "/recommended.tsv");
+	std::string line;
+	while (std::getline(f, line))
+	{
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		if (line.empty()) continue;
+		if (line[0] == '#')
+		{
+			size_t p = line.find("built=");
+			if (p != std::string::npos) recBuiltAt_ = atoll(line.c_str() + p + 6);
+			continue;
+		}
+		auto p = splitTabs(line);
+		if (p.size() < 7 || !btValidVideoId(p[0])) continue;
+		YtItem it;
+		it.videoId = p[0];
+		it.title = p[1].empty() ? p[0] : p[1];
+		it.channel = p[2];
+		it.channelId = p[3];
+		it.duration = p[4];
+		it.views = p[5];
+		it.published = p[6];
+		if (!validChannelId(it.channelId)) it.channelId.clear();
+		recs_.push_back(std::move(it));
+	}
+}
+
+void LocalProfileService::clearRecsLocked()
+{
+	recs_.clear();
+	recBuiltAt_ = 0;
+	recError_.clear();
+	unlink((stateDir_ + "/recommended.tsv").c_str());
+	unlink((stateDir_ + "/recommended.tsv.tmp").c_str());
+	recVersion_.fetch_add(1);
+}
+
+bool LocalProfileService::mergeUploadLocked(const std::string& previewSubs, const std::string& previewHist,
+                                            const std::string& message)
+{
+	if (validPreviewName(previewSubs, "import_subs_"))
+	{
+		struct stat pst{};
+		if (lstat((stateDir_ + "/" + previewSubs).c_str(), &pst) == 0 && S_ISREG(pst.st_mode))
+		{
+			std::ifstream f(stateDir_ + "/" + previewSubs);
+			if (f)
+			{
+				std::vector<LocalSubInfo> incoming;
+				std::string line;
+				while (std::getline(f, line))
+				{
+					if (!line.empty() && line.back() == '\r') line.pop_back();
+					if (line.empty()) continue;
+					auto p = splitTabs(line);
+					if (p.size() < 3 || !validChannelId(p[0])) continue;
+					LocalSubInfo s;
+					s.channelId = p[0];
+					s.title = p[1].empty() ? p[0] : p[1].substr(0, 200);
+					s.url = p[2].substr(0, 300);
+					incoming.push_back(std::move(s));
+					if (incoming.size() >= MAX_SUBS) break;
+				}
+				if (!incoming.empty())
+				{
+					subs_ = std::move(incoming);
+					sortSubsAlphabetical(subs_);
+					saveSubsLocked();
+				}
+			}
+		}
+		unlink((stateDir_ + "/" + previewSubs).c_str());
+	}
+	if (validPreviewName(previewHist, "import_hist_"))
+	{
+		struct stat pst{};
+		if (lstat((stateDir_ + "/" + previewHist).c_str(), &pst) == 0 && S_ISREG(pst.st_mode))
+		{
+			std::ifstream f(stateDir_ + "/" + previewHist);
+			if (f)
+			{
+				std::string line;
+				while (std::getline(f, line))
+				{
+					if (!line.empty() && line.back() == '\r') line.pop_back();
+					if (line.empty()) continue;
+					auto p = splitTabs(line);
+					if (p.size() < 5 || !btValidVideoId(p[0])) continue;
+					LocalHistoryInfo h;
+					h.videoId = p[0];
+					h.watchedAt = atoll(p[1].c_str());
+					h.title = p[2].substr(0, 300);
+					h.channel = p[3].substr(0, 200);
+					h.channelId = p[4].substr(0, 40);
+					bool found = false;
+					for (auto& ex : hist_)
+					{
+						if (ex.videoId != h.videoId) continue;
+						found = true;
+						if (h.watchedAt > ex.watchedAt)
+						{
+							if (h.title.empty()) h.title = ex.title;
+							if (h.channel.empty()) h.channel = ex.channel;
+							if (h.channelId.empty()) h.channelId = ex.channelId;
+							ex = h;
+						}
+						else if (ex.watchedAt == h.watchedAt && ex.title.empty() && !h.title.empty())
+						{
+							ex.title = h.title;
+							ex.channel = h.channel;
+							ex.channelId = h.channelId;
+						}
+						break;
+					}
+					if (!found) hist_.push_back(std::move(h));
+				}
+				std::stable_sort(hist_.begin(), hist_.end(), [](const LocalHistoryInfo& a, const LocalHistoryInfo& b) {
+					return a.watchedAt > b.watchedAt;
+				});
+				if (hist_.size() > MAX_HIST) hist_.resize(MAX_HIST);
+				saveHistoryLocked();
+			}
+		}
+		unlink((stateDir_ + "/" + previewHist).c_str());
+	}
+	lastImportMessage_ = profSanitizeText(message.empty() ? "Import complete" : message, 300);
+	version_.fetch_add(1);
+	recGen_.fetch_add(1);
+	pid_t rp = recChild_.load();
+	if (rp > 0) kill(rp, SIGTERM);
+	clearRecsLocked();
+	recWant_ = true;
+	recWantForce_ = true;
+	btLog("profile: imported subs=%zu history=%zu (%s)", subs_.size(), hist_.size(), lastImportMessage_.c_str());
+	return true;
+}
+
+void LocalProfileService::removePreviews()
+{
+	DIR* d = opendir(stateDir_.c_str());
+	if (!d) return;
+	while (dirent* e = readdir(d))
+	{
+		std::string n = e->d_name;
+		if (n.compare(0, 12, "import_subs_") == 0 || n.compare(0, 12, "import_hist_") == 0)
+		{
+			if (n.find(".tmp") != std::string::npos || n.find(".tsv") != std::string::npos)
+				unlink((stateDir_ + "/" + n).c_str());
+		}
+	}
+	closedir(d);
+}
+
+void LocalProfileService::clearImported()
+{
+	std::lock_guard<std::mutex> g(m_);
+	subs_.clear();
+	hist_.clear();
+	unlink((stateDir_ + "/imported_subs.tsv").c_str());
+	unlink((stateDir_ + "/imported_history.tsv").c_str());
+	clearRecsLocked();
+	recGen_.fetch_add(1);
+	pid_t rp = recChild_.load();
+	if (rp > 0) kill(rp, SIGTERM);
+	recWant_ = false;
+	recWantForce_ = false;
+	lastImportMessage_.clear();
+	importMessage_.clear();
+	importPhase_ = "idle";
+	removePreviews();
+	version_.fetch_add(1);
+	uiVersion_.fetch_add(1);
+	btLog("profile: cleared imported data");
+}
+
+// ------------------------- importer server -------------------------
+
+void LocalProfileService::startImportSession(int parentPid)
+{
+	stopImportSession();
+	unlink(statusPath_.c_str());
+	removePreviews();
+	pid_t pid = -1;
+	std::string logPath = stateDir_ + "/import_server.log";
+	if (!spawnTool(appRoot_, stateDir_, {"server", stateDir_, statusPath_, std::to_string(parentPid)}, logPath, pid))
+	{
+		std::lock_guard<std::mutex> g(m_);
+		serverActive_ = false;
+		serverPid_ = -1;
+		importPhase_ = "error";
+		importMessage_ = "Could not start the local import helper";
+		importUrl_.clear();
+		uiVersion_.fetch_add(1);
+		return;
+	}
+	{
+		std::lock_guard<std::mutex> g(m_);
+		serverPid_ = pid;
+		serverActive_ = true;
+		importPhase_ = "starting";
+		importMessage_ = "Starting local upload page...";
+		importUrl_.clear();
+		importSeq_ = 0;
+		uiVersion_.fetch_add(1);
+	}
+	btLog("profile: import server starting pid=%d", (int)pid);
+}
+
+void LocalProfileService::stopImportSession()
+{
+	pid_t pid = -1;
+	{
+		std::lock_guard<std::mutex> g(m_);
+		if (!serverActive_ && serverPid_ <= 0) return;
+		pid = serverPid_;
+		serverPid_ = -1;
+		serverActive_ = false;
+		importPhase_ = "idle";
+		importUrl_.clear();
+		uiVersion_.fetch_add(1);
+	}
+	killAndReap(pid);
+	unlink(statusPath_.c_str());
+	removePreviews();
+	btLog("profile: import server stopped");
+}
+
+bool LocalProfileService::importSessionActive() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return serverActive_;
+}
+
+bool LocalProfileService::importReady() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return serverActive_ && importPhase_ == "ready";
+}
+
+std::string LocalProfileService::importUrl() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return importUrl_;
+}
+
+std::string LocalProfileService::importPhase() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return importPhase_;
+}
+
+std::string LocalProfileService::importMessage() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return importMessage_;
+}
+
+std::string LocalProfileService::lastImportMessage() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return lastImportMessage_;
+}
+
+void LocalProfileService::readImportStatus()
+{
+	std::vector<std::pair<std::string, std::string>> kv;
+	if (!readKvFile(statusPath_, kv) || kv.empty()) return;
+	std::string state = kvGet(kv, "state");
+	std::string url = kvGet(kv, "url");
+	std::string msg = kvGet(kv, "message");
+	std::string seqStr = kvGet(kv, "seq");
+	uint64_t seq = (uint64_t)strtoull(seqStr.c_str(), nullptr, 10);
+	std::string changed = "";
+	{
+		std::lock_guard<std::mutex> g(m_);
+		if (!serverActive_ && serverPid_ <= 0) return;
+		if (!url.empty() && url.size() <= 80 && url.compare(0, 7, "http://") == 0 &&
+		    url.find_first_of(" \t\r\n") == std::string::npos && url != importUrl_)
+		{
+			importUrl_ = url;
+			changed = url;
+			btLog("profile: import page ready at %s (state=%s)", url.c_str(), state.c_str());
+		}
+		if (state == "ready")
+		{
+			if (importPhase_ != "ready")
+			{
+				importPhase_ = "ready";
+				importMessage_ = "Open the address on your phone or PC";
+				changed = "ready";
+			}
+		}
+		else if (state == "parsing")
+		{
+			std::string sm = profSanitizeText(msg.empty() ? "Parsing uploaded file..." : msg, 300);
+			if (importPhase_ != "parsing" || importMessage_ != sm)
+			{
+				importPhase_ = "parsing";
+				importMessage_ = sm;
+				changed = "parsing";
+			}
+		}
+		else if (state == "error" || state == "ok")
+		{
+			if (seq > importSeq_)
+			{
+				importSeq_ = seq;
+				if (state == "ok")
+				{
+					std::string ps = kvGet(kv, "preview_subs");
+					std::string ph = kvGet(kv, "preview_history");
+					importPhase_ = "ready";
+					importMessage_ = profSanitizeText(msg.empty() ? "Import complete" : msg, 300);
+					mergeUploadLocked(ps, ph, importMessage_);
+				}
+				else
+				{
+					importPhase_ = "error";
+					importMessage_ = profSanitizeText(msg.empty() ? "Import failed" : msg, 300);
+				}
+				changed = "upload";
+			}
+		}
+		if (!changed.empty())
+		{
+			uiVersion_.fetch_add(1);
+		}
+	}
+	if (!changed.empty()) btLog("profile: import status %s", changed.c_str());
+}
+
+// ------------------------- recommendations -------------------------
+
+void LocalProfileService::refreshRecommendations(bool force)
+{
+	{
+		std::lock_guard<std::mutex> g(m_);
+		recWant_ = true;
+		if (force) recWantForce_ = true;
+	}
+}
+
+void LocalProfileService::runRecommendationTool(uint64_t gen)
+{
+	pid_t pid = -1;
+	std::string err;
+	std::vector<YtItem> loaded;
+	long long built = 0;
+	if (!spawnTool(appRoot_, stateDir_, {"recommend", stateDir_}, stateDir_ + "/profile_tool.log", pid))
+		err = "Could not start recommendation helper";
+	else
+	{
+		recChild_.store(pid);
+		int st = 0;
+		for (;;)
+		{
+			pid_t r = waitpid(pid, &st, 0);
+			if (r == pid) break;
+			if (r < 0 && errno == EINTR) continue;
+			break;
+		}
+		recChild_.store(0);
+		if (gen == recGen_.load() && WIFEXITED(st) && WEXITSTATUS(st) == 0)
+		{
+			std::ifstream f(stateDir_ + "/recommended.tsv");
+			std::string line;
+			while (std::getline(f, line))
+			{
+				if (!line.empty() && line.back() == '\r') line.pop_back();
+				if (line.empty()) continue;
+				if (line[0] == '#')
+				{
+					size_t p = line.find("built=");
+					if (p != std::string::npos) built = atoll(line.c_str() + p + 6);
+					continue;
+				}
+				auto p = splitTabs(line);
+				if (p.size() < 7 || !btValidVideoId(p[0])) continue;
+				YtItem it;
+				it.videoId = p[0];
+				it.title = p[1].empty() ? p[0] : p[1];
+				it.channel = p[2];
+				it.channelId = validChannelId(p[3]) ? p[3] : "";
+				it.duration = p[4];
+				it.views = p[5];
+				it.published = p[6];
+				loaded.push_back(std::move(it));
+			}
+		}
+		else if (gen == recGen_.load())
+		{
+			err = "Could not build For You recommendations";
+		}
+	}
+	size_t builtN = loaded.size();
+	{
+		std::lock_guard<std::mutex> g(m_);
+		if (gen == recGen_.load())
+		{
+			if (!err.empty())
+			{
+				recError_ = err;
+				btLog("profile: %s", err.c_str());
+			}
+			else
+			{
+				recs_ = std::move(loaded);
+				recBuiltAt_ = built > 0 ? built : (long long)time(nullptr);
+				recError_.clear();
+				btLog("profile: For You built (%zu items)", builtN);
+			}
+		}
+		else
+		{
+			btLog("profile: discarded stale For You build");
+		}
+		recBuilding_ = false;
+		recVersion_.fetch_add(1);
+		uiVersion_.fetch_add(1);
+	}
+}
+
+void LocalProfileService::startRecIfNeeded()
+{
+	bool needJoin = false;
+	{
+		std::lock_guard<std::mutex> g(m_);
+		if (recThread_.joinable() && !recBuilding_) needJoin = true;
+	}
+	if (needJoin) recThread_.join();
+	bool start = false;
+	{
+		std::lock_guard<std::mutex> g(m_);
+		if (!recWant_ || recBuilding_ || stop_) return;
+		bool should = false;
+		if (recWantForce_) should = true;
+		else if (recs_.empty() || recBuiltAt_ == 0) should = true;
+		else if ((long long)time(nullptr) - recBuiltAt_ > REC_STALE_SEC) should = true;
+		recWant_ = false;
+		recWantForce_ = false;
+		if (should && (!subs_.empty() || !hist_.empty()))
+		{
+			recBuilding_ = true;
+			recError_.clear();
+			recVersion_.fetch_add(1);
+			start = true;
+		}
+	}
+	if (start)
+	{
+		uint64_t gen = recGen_.load();
+		recThread_ = std::thread([this, gen] { runRecommendationTool(gen); });
+	}
+}
+
+void LocalProfileService::poll(bool importScreenOpen)
+{
+	if (!importScreenOpen)
+	{
+		bool active = false;
+		{
+			std::lock_guard<std::mutex> g(m_);
+			active = serverActive_;
+		}
+		if (active) readImportStatus();
+		stopImportSession();
+	}
+	else
+	{
+		bool active = false;
+		pid_t pid = -1;
+		{
+			std::lock_guard<std::mutex> g(m_);
+			active = serverActive_;
+			pid = serverPid_;
+		}
+		if (active && pid > 0)
+		{
+			int st = 0;
+			pid_t r = waitpid(pid, &st, WNOHANG);
+			if (r == pid)
+			{
+				std::lock_guard<std::mutex> g(m_);
+				if (serverPid_ == pid) serverPid_ = -1;
+				if (serverActive_)
+				{
+					serverActive_ = false;
+					importPhase_ = "error";
+					importMessage_ = "Local upload helper stopped";
+					importUrl_.clear();
+					uiVersion_.fetch_add(1);
+					btLog("profile: import server exited (%d)", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+				}
+			}
+		}
+		readImportStatus();
+	}
+	startRecIfNeeded();
+}

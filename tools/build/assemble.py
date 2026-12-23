@@ -24,6 +24,7 @@ cp(os.path.join(base,'yt-dlp'), os.path.join(app,'tools','yt-dlp'), 0o755)
 cp(os.path.join(base,'qjs-linux-aarch64'), os.path.join(app,'tools','qjs'), 0o755)
 cp(os.path.join(proj,'packaging','apply-update.py'), os.path.join(app,'tools','apply-update.py'), 0o755)
 cp(os.path.join(proj,'packaging','extract_fast.py'), os.path.join(app,'tools','extract_fast.py'), 0o755)
+cp(os.path.join(proj,'packaging','import_tool.py'), os.path.join(app,'tools','import_tool.py'), 0o755)
 # licences download
 lics={
  'yt-dlp-LICENSE.txt':'https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.12/LICENSE',
@@ -83,12 +84,12 @@ DeArrow (Phase 6): community title branding fetched read-only from https://spons
 
 Account note: BananaTube does not require a Google account. Optional sign-in uses YouTube's TV (TVHTML5) OAuth device-code flow, with public TV client identifiers as used by open-source TV clients (e.g. SmartTube/ReVanced); BananaTube is not affiliated with or endorsed by Google/YouTube. No Google password is handled by BananaTube; the refresh token is stored locally in account.conf under /data/home/.config/bananatube/ and can be revoked at myaccount.google.com/security. While signed in, the Home All feed and its account shelves, Subscriptions, You > History/Library, and watch-history reporting (disable under Settings > Features > Save watch history) use the account; the local Liked/Saved library stays on this device and is shown in You > Library when signed out.
 ''')
-open(os.path.join(app,'VERSION'),'w').write('0.9.5\n')
+open(os.path.join(app,'VERSION'),'w',encoding='utf-8',newline='\n').write('0.9.6\n')
 # PNG icon 256x256: the yellow banana play-badge logo (shown by BananaOS on the Ports shelf)
 cp(os.path.join(proj,'packaging','BananaTube-icon.png'), os.path.join(ports,'media','box','BananaTube.png'), 0o644)
 cp(os.path.join(proj,'packaging','BananaTube.sh'), os.path.join(ports,'BananaTube.sh'), 0o755)
 # zip with exec permissions
-zipfn=os.path.join(out,'BananaTube-0.9.5-aarch64.zip')
+zipfn=os.path.join(out,'BananaTube-0.9.6-aarch64.zip')
 if os.path.exists(zipfn): os.remove(zipfn)
 with zipfile.ZipFile(zipfn,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as z:
     for root,dirs,files in os.walk(ports):

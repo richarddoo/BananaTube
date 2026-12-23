@@ -34,6 +34,11 @@ std::string formatSelector(int quality, bool portrait = false)
 	}
 	// visionos-only adaptive streams avoid the slow QuickJS JS-challenge solve on the A55; muxed format 18 is only
 	// a fallback if adaptive is unavailable. Android VR streams are not used (googlevideo 403s them).
+	// 720p stays H.264 + AAC (no VP9/AV1) so the A55's software decoder remains the guardrail.
+	if (quality >= 720)
+		return "bv*[height<=720][vcodec^=avc1][ext=mp4][protocol^=https]+ba[ext=m4a][protocol^=https]/"
+		       "b[ext=mp4][height<=720][vcodec^=avc1][acodec!=none][protocol^=https]/"
+		       "b[ext=mp4][height<=720][protocol^=https]/18";
 	if (quality >= 480)
 		return "bv*[height<=480][vcodec^=avc1][ext=mp4][protocol^=https]+ba[ext=m4a][protocol^=https]/"
 		       "b[ext=mp4][height<=480][vcodec^=avc1][acodec!=none][protocol^=https]/"
@@ -222,6 +227,7 @@ bool Extractor::start(const std::string& canonicalUrl, const std::string& appRoo
 	currentPortrait = portrait;
 	currentSkipProbe = skipProbe;
 	usingFast = false;
+	urlsOk_ = false;
 	cancelled = false;
 	killSent = false;
 	cancelAt = 0;
@@ -266,8 +272,11 @@ bool Extractor::start(const std::string& canonicalUrl, const std::string& appRoo
 void Extractor::cancel()
 {
 	if (st != Status::Running) return;
-	cancelled = true;
-	cancelAt = btNowMs();
+	if (!cancelled)
+	{
+		cancelled = true;
+		cancelAt = btNowMs();
+	}
 	if (pid > 0 && !killSent)
 	{
 		kill(pid, SIGTERM);
@@ -396,6 +405,7 @@ void Extractor::parseOutput()
 		return;
 	}
 	result = std::move(m);
+	urlsOk_ = usingFast && !currentSkipProbe;
 	lastElapsed = btNowMs() - startedAt;
 	st = Status::Done;
 	closeFds();

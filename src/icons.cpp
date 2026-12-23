@@ -197,6 +197,11 @@ bool iconInside(BtIcon ic, float x, float y)
 		       sdRoundBox(x, y, 15.8f, 12.f, 1.9f, 6.9f, 1.0f) <= 0.f;
 	case IC_STOP:
 		return sdRoundBox(x, y, 12.f, 12.f, 6.0f, 6.0f, 2.0f) <= 0.f;
+	case IC_DOWNLOAD:
+		return sdCapsule(x, y, 12.f, 4.2f, 12.f, 14.2f, 1.45f) <= 0.f ||
+		       sdCapsule(x, y, 7.2f, 10.2f, 12.f, 15.0f, 1.45f) <= 0.f ||
+		       sdCapsule(x, y, 16.8f, 10.2f, 12.f, 15.0f, 1.45f) <= 0.f ||
+		       sdCapsule(x, y, 4.4f, 19.2f, 19.6f, 19.2f, 1.45f) <= 0.f;
 	default: return false;
 	}
 }

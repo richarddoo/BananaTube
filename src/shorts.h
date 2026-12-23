@@ -38,7 +38,7 @@ class ShortsFeed
 {
 public:
 	void setAuth(GoogleAuthService* auth) { auth_ = auth; }
-	void start(const std::string& seedVideoId);
+	void start(const std::string& seedVideoId, bool includeSeedItem = true);
 	void stop();
 	void requestMore();
 	void retry();
@@ -81,6 +81,7 @@ private:
 
 	// worker-only state
 	std::string seed_;
+	bool includeSeedItem_ = true;
 	bool usingSearch_ = false;
 	bool usingTv_ = false;
 	bool personal_ = false;

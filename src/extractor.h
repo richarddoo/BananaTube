@@ -27,6 +27,8 @@ public:
 	Status status() const { return st; }
 	const ResolvedMedia& media() const { return result; }
 	const std::string& error() const { return errMsg; }
+	// True when the fast resolver already verified both stream URLs (probe pair) before returning.
+	bool urlsVerified() const { return urlsOk_; }
 	long long elapsedMs() const;
 	long long lastRunMs() const { return lastElapsed; }
 	pid_t childPid() const { return pid; }
@@ -54,6 +56,7 @@ private:
 	bool currentPortrait = false;
 	bool currentSkipProbe = false;
 	bool usingFast = false;
+	bool urlsOk_ = false;
 	long long startedAt = 0, lastElapsed = 0;
 	bool cancelled = false;
 	long long cancelAt = 0;

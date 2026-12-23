@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <ctime>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -21,10 +22,13 @@
 
 #include "auth.h"
 #include "common.h"
+#include "downloads.h"
 #include "extractor.h"
 #include "extras.h"
 #include "http_stream.h"
 #include "icons.h"
+#include "lidsleep.h"
+#include "localprofile.h"
 #include "player.h"
 #include "shorts.h"
 #include "sha256.h"
@@ -36,7 +40,7 @@
 #include "watchtrack.h"
 #include "youtube.h"
 
-#define BT_VERSION "0.9.5"
+#define BT_VERSION "0.9.6"
 
 // ---------- globals / constants ----------
 static HttpStreams gHttp;
@@ -49,6 +53,20 @@ static GoogleAuthService gAuth;
 static WatchTrackService gWatch;
 static YouTubeService gYt;
 static UpdateService gUpdater;
+static LidGuard gLidGuard;
+static long long gLidTickMs = 0;
+static LocalProfileService gProfile;
+static uint64_t gProfileSeenVersion = 0, gProfileRecSeenVersion = 0, gProfileUiSeenVersion = 0;
+static bool gHomeForYouLoaded = false;
+static long long gImportClearConfirmUntil = 0, gImportNoticeUntil = 0;
+static std::string gImportNotice;
+static DownloadService gDl;
+static uint64_t gDlSeenVersion = 0;
+static std::vector<DownloadEntry> gDlItems;
+static int gDownloadsSel = 0, gDownloadsTop = 0;
+static bool gOfflinePlayback = false;
+static int gOfflineQuality = 0;
+static std::string gOfflineVideoPath, gOfflineAudioPath;
 static int gUpdateSel = 0;
 static int gExitCode = 0;
 static uint64_t gUpdateSeenVersion = 0;
@@ -81,7 +99,7 @@ static const SDL_Color C_DARK{15, 15, 15, 255};
 enum AppState {
 	ST_IDLE, ST_RESOLVING, ST_PLAYING, ST_ENDED, ST_ERROR, ST_SB_SETTINGS,
 	ST_HOME, ST_SEARCH_INPUT, ST_SEARCH, ST_DETAILS, ST_CHANNEL,
-	ST_SUBS, ST_YOU, ST_HISTORY, ST_LIBRARY, ST_PLAYLIST
+	ST_SUBS, ST_YOU, ST_HISTORY, ST_LIBRARY, ST_PLAYLIST, ST_DOWNLOADS, ST_IMPORT
 };
 static AppState gState = ST_HOME;
 static AppState gSbReturnState = ST_IDLE;
@@ -155,6 +173,9 @@ static const KidsTopicDef kKidsPreschoolTopics[] = {
 	{"Stories", "sesame street elmo", "peppa pig stories"},
 	{"Shows", "peppa pig full episodes", "bluey full episodes"},
 	{"Bluey", "bluey full episodes", "peppa pig full episodes"},
+	{"Cartoons", "cartoons for kids", "curious george full episodes"},
+	{"Anime", "pokemon kids tv", "hello kitty and friends"},
+	{"Gaming", "blippi games", "kids learning games"},
 };
 static const KidsTopicDef kKidsYoungerTopics[] = {
 	{"Science", "science experiments for kids", "blippi science experiments"},
@@ -165,6 +186,9 @@ static const KidsTopicDef kKidsYoungerTopics[] = {
 	{"Drawing", "how to draw for kids", "art for kids hub"},
 	{"Stories", "storybots full episodes", "netflix jr storybots"},
 	{"Blippi", "blippi educational videos for kids", "blippi"},
+	{"Cartoons", "cartoons for kids", "curious george full episodes"},
+	{"Gaming", "minecraft for kids", "blippi games"},
+	{"Anime", "pokemon kids tv", "beyblade burst"},
 };
 static const KidsTopicDef kKidsOlderTopics[] = {
 	{"Science", "science experiments for kids", "mark rober science"},
@@ -175,11 +199,54 @@ static const KidsTopicDef kKidsOlderTopics[] = {
 	{"Math", "math antics", "mathantics fractions"},
 	{"Body", "operation ouch", "sciShow kids body"},
 	{"Drawing", "how to draw for kids", "how to draw"},
+	{"Cartoons", "cartoons for kids", "gumball"},
+	{"Gaming", "minecraft for kids", "blippi games"},
+	{"Anime", "pokemon tv", "beyblade burst"},
 };
 static const int KIDS_PRESCHOOL_TOPIC_COUNT = (int)(sizeof(kKidsPreschoolTopics) / sizeof(kKidsPreschoolTopics[0]));
 static const int KIDS_YOUNGER_TOPIC_COUNT = (int)(sizeof(kKidsYoungerTopics) / sizeof(kKidsYoungerTopics[0]));
 static const int KIDS_OLDER_TOPIC_COUNT = (int)(sizeof(kKidsOlderTopics) / sizeof(kKidsOlderTopics[0]));
 
+// Strict trusted-channel whitelist shared by all levels: official kids brands / broadcasters whose
+// full catalogue is child-appropriate. Level-specific lists below add age-targeted channels on top.
+static const char* const kKidsSharedChannels[] = {
+	"UCbCmjCuTUZos6Inko4u57UQ", // Cocomelon - Nursery Rhymes
+	"UCLsooMJoIpl_7ux2jvdPB-Q", // Super Simple Songs - Kids Songs
+	"UCKAqou7V9FAWXpZd9xtOg3Q", // Little Baby Bum
+	"UCcdwLMPsaU2ezNSJU1nFoBQ", // Baby Shark - Pinkfong Kids' Songs & Stories
+	"UCvksjnr7kInzcIjMpJpqF2A", // Little Angel: Nursery Rhymes & Kids Songs
+	"UCG2CL6EUjG8TVT1Tpl9nJdg", // Ms Rachel - Toddler Learning Videos
+	"UCoookXUzPciGrEZEXmh4Jjg", // Sesame Street
+	"UCVzLLZkDuFGAE2BGdBuBNBg", // Bluey - Official Channel
+	"UCAOtE1V7Ots4DjM8JLlrYgg", // Peppa Pig - Official Channel
+	"UCAul0b-ESub7TrUCQ01gUsQ", // ABC Kids
+	"UCrNnk0wFBnCS1awGjq_ijGQ", // PBS KIDS
+	"UCPlwvN0w4qFSP1FllALB92w", // Numberblocks
+	"UC_qs3c0ehDvZkbiEbOj6Drg", // Alphablocks
+	"UCRBw8dDHoDbtSYkC_CyTHCA", // Dinolings : Pinkfong Dinosaurs for Kids
+	"UC0fXNmjDoC7ckPyT6qM8Urw", // CBeebies
+	"UCAJnyTWJPpKXuwgWQDdNWrQ", // Netflix Jr.
+	"UCu7IDy0y-ZA0qaG51wrQY6w", // Curious George Official
+	"UCSVSJ1OCSv5ClFgKFTHIDew", // PAW Patrol Official & Friends
+	"UCUe6ZpY6TJ0no8jI4l2iLxw", // Nick Jr.
+	"UCNcdbMyA59zE-Vk668bKWOg", // Disney Jr.
+	"UC7Gf2tZ8coTX2ckTPgn62iQ", // Disney Kids
+	"UCpYye8D5fFMUPf9nSfgd4bA", // BabyBus - Preschool Songs & Learning Cartoons
+	"UCXIvAXVdbUDzIFhVwB9RR-g", // Sheriff Labrador - Kids Cartoon
+	"UCXLLQkbYE-G9jYrra7R4Qsw", // Octonauts
+	"UCu59yAFE8fM0sVNTipR4edw", // Masha and The Bear
+	"UCj_mFUb-47d9QNiJ5556LjQ", // Hey Duggee Official
+	"UCLDVpmnhthMQtiWYlQKvkGw", // Bubble Guppies Official
+	"UCkvPyGW-gsYucCK37UR0q2g", // Dora & Friends
+	"UCdknlZNiH-2VWrvjXkx9dJA", // Pocoyo English - Official Channel
+	"UCtlth0w7_mYqpHPViMhQ99Q", // Oddbods - Official Channel
+	"UCcaZcbTE_s2eTP1ViF0ZZbg", // Peppa Pig Tales
+	"UCgbfG5HoczHIkpzxLYH-8Ww", // Pokémon Kids TV
+	"UCQBOAYwPdqzr1TxmjT-91Sg", // Hello Kitty and Friends
+	"UCadtap8RYMNy8w4K9lXhzpQ", // Barbie
+	"UC5PYHgAzJ1wLEidB58SK6Xw", // Blippi - Educational Videos for Kids
+	"UCTHDPeOUn0xGxsKv6j_-oZQ", // Blippi Plays - Video Games for Kids
+};
 // Strict trusted-channel whitelists by level (official brand / broadcaster / educational channels only).
 static const char* const kKidsPreschoolChannels[] = {
 	"UCbCmjCuTUZos6Inko4u57UQ", // Cocomelon - Nursery Rhymes
@@ -218,6 +285,14 @@ static const char* const kKidsYoungerChannels[] = {
 	"UCMRzqb0rmcil3OxeVFVRIMw", // NASA Space Place
 	"UCRBw8dDHoDbtSYkC_CyTHCA", // Dinolings : Pinkfong Dinosaurs for Kids
 	"UC0fXNmjDoC7ckPyT6qM8Urw", // CBeebies
+	"UCSlwo5-lR1ogcz1dPcN8YKQ", // ChildrenPlayTV (PAW Patrol gameplay for kids)
+	"UCWqlr0TNvdFl7sv6zHR8IvA", // Maizen - Minecraft Family
+	"UCBqJlEMoHyur2fHOUla5jhA", // Mikey and JJ +
+	"UC_alpWYj6C5A4HDe22u1QNg", // Mikey & JJ - Minecraft
+	"UC_NqVr5AA1vziN0ZLR-QiLw", // Milo and Chip
+	"UCktgoAFaL39_rYfiMZiD9jw", // BEYBLADE English - Official Channel
+	"UC8wrbl5viYtQmRUgdFdf4ew", // Pokemon TV
+	"UCUNYSwNARexFwxXp3oPAtvg", // Horrible Histories
 };
 static const char* const kKidsOlderChannels[] = {
 	"UCRFIPG2u1DxKLNuE3y2SjHA", // SciShow Kids
@@ -234,6 +309,16 @@ static const char* const kKidsOlderChannels[] = {
 	"UCMRzqb0rmcil3OxeVFVRIMw", // NASA Space Place
 	"UC5XMF3Inoi8R9nSI8ChOsdQ", // Art for Kids Hub
 	"UCxEmDFo1yUbbxjEb9RjitVA", // Wild Kratts
+	"UCWqlr0TNvdFl7sv6zHR8IvA", // Maizen - Minecraft Family
+	"UCBqJlEMoHyur2fHOUla5jhA", // Mikey and JJ +
+	"UC_alpWYj6C5A4HDe22u1QNg", // Mikey & JJ - Minecraft
+	"UC_NqVr5AA1vziN0ZLR-QiLw", // Milo and Chip
+	"UCJZam2u1G0syq3kyqrCXrNw", // PrestonPlayz
+	"UCSlwo5-lR1ogcz1dPcN8YKQ", // ChildrenPlayTV
+	"UCktgoAFaL39_rYfiMZiD9jw", // BEYBLADE English - Official Channel
+	"UCZuVXrpKTUn_KEzRQgFgMWg", // Official Yu-Gi-Oh!
+	"UC8wrbl5viYtQmRUgdFdf4ew", // Pokemon TV
+	"UCoBpC9J2EcbAMprw7YjC93A", // The Amazing World of Gumball
 };
 
 static YtPage gHomePage;
@@ -284,6 +369,10 @@ struct AccountListState
 	uint64_t req = 0, contReq = 0;
 };
 static AccountListState gSubs, gHist, gPlaylists, gPlaylistItems;
+// TVHTML5 FEhistory returns only the newest item plus a continuation token; auto-load the
+// latest page window (30 items) so History opens with the full recent list.
+static const size_t HIST_AUTO_TARGET = 30;
+static int gHistAutoSteps = 0;
 static std::string gPlaylistBrowseId, gPlaylistTitle;
 static int gPlaylistSel = 0, gPlaylistTop = 0;
 
@@ -355,7 +444,10 @@ static long long gOsdStamp = 0;
 static std::string gUrlText = "https://www.youtube.com/watch?v=";
 static int gKbdLayer = 0; // 0 lower/digits, 1 upper/symbols, 2 symbols (BananaOS-style three-layer keyboard)
 static int gSelKey = 0;
-static int gQuality = 360;
+static int gQuality = 480;
+static int qualityIndex(int q) { return q >= 720 ? 2 : (q >= 480 ? 1 : 0); }
+static int qualityFromIndex(int i) { return i <= 0 ? 360 : (i == 1 ? 480 : 720); }
+static int qualityClamp(int q) { return q >= 720 ? 720 : (q >= 480 ? 480 : 360); }
 static std::string gNotice, gErrorMsg, gCanonical;
 static long long gStateStartMs = 0;
 static ResolvedMedia gMedia;
@@ -408,6 +500,20 @@ static int gShortsCommentTotalH = 0;
 static uint64_t gShortsSeenFeedVer = 0, gShortsSeenPrefetchVer = 0, gShortsSeenCommentsVer = 0;
 static SDL_Texture* gShortsTarget = nullptr;
 static int gShortsTargetW = 0, gShortsTargetH = 0;
+// Shorts screen swap: video on the touch panel, controls on the other panel.
+static bool gShortsVideoOnBottom = true;
+static bool gShortsTopUiDirty = true, gShortsBottomOverlayDirty = true;
+static SDL_Texture* gShortsOverlayTarget = nullptr;
+static SDL_Texture* gShortsTopUiTarget = nullptr;
+static SDL_Texture* gShortsLandscapeTarget = nullptr;
+static int gShortsOverlayW = 0, gShortsOverlayH = 0;
+static int gShortsTopUiW = 0, gShortsTopUiH = 0;
+static int gShortsLandscapeW = 0, gShortsLandscapeH = 0;
+static SDL_Texture* gShortsVideoTex = nullptr;
+static bool gShortsVideoFrameValid = false;
+static unsigned int gShortsVidFbo = 0, gShortsVidGlTex = 0;
+static int gShortsVidW = 0, gShortsVidH = 0;
+static std::vector<uint8_t> gShortsVidPixels, gShortsVidRows, gShortsTopPixels;
 static bool gShortsTouchHasButton = false;
 static int gShortsTouchAction = 0, gShortsTouchValue = 0;
 static bool gShortsTouchDrag = false;
@@ -439,9 +545,13 @@ enum HitAction {
 	HA_SHORTS_VOL_DOWN, HA_SHORTS_VOL_UP,
 	HA_SHORTS_CLOSE_COMMENTS, HA_SHORTS_MORE, HA_SHORTS_COMMENTS_RETRY, HA_SHORTS_RETRY, HA_SHORTS_RETRY_FEED,
 	HA_SHORTS_DRAG, HA_PLAY_COMMENTS_MORE, HA_PLAY_COMMENTS_RETRY, HA_PLAY_COMMENT_REPLIES,
+	HA_SHORTS_SWAP,
 	HA_KIDS_TOGGLE, HA_KIDS_LEVEL, HA_KIDS_SEARCH, HA_KIDS_PIN_CHANGE, HA_KIDS_PIN_REMOVE, HA_KIDS_BACK,
 	HA_PIN_DIGIT, HA_PIN_CLEAR, HA_PIN_BACK, HA_PIN_CANCEL,
-	HA_YOU_KIDS_PARENT, HA_YOU_KIDS_EXIT
+	HA_YOU_KIDS_PARENT, HA_YOU_KIDS_EXIT,
+	HA_DETAILS_DOWNLOAD, HA_YOU_DOWNLOADS, HA_DOWNLOAD_DELETE,
+	HA_IMPORT_OPEN, HA_IMPORT_BACK, HA_IMPORT_REBUILD, HA_IMPORT_CLEAR, HA_IMPORT_RETRY,
+	HA_CHANNEL_LOCAL_SUB
 };
 struct Hit { SDL_Rect r; int action; int value; };
 static std::vector<Hit> gHits;
@@ -704,7 +814,15 @@ static void goHome();
 static void selectHomeTopic(int idx, bool force);
 static void openSearchInput();
 static void openLibrary();
+static void openDownloads();
 static void selectLibraryTab(int tab);
+static void drawDownloads();
+static void syncDownloadList();
+static void downloadFromDetails();
+static void activateDownloadItem();
+static void playDownloadedItem(const DownloadEntry& e);
+static void deleteDownloadAt(int idx);
+static std::string downloadButtonLabel(const DownloadEntry& e);
 static const char* libraryTabName(int tab);
 static void submitSearch();
 static void openDetails(const YtItem& it, AppState from);
@@ -772,11 +890,19 @@ static void navPush(AppState from);
 static void openSubscriptions();
 static void openYou();
 static void openHistory();
+static void openImport();
+static void drawImport();
+static void refreshLocalSubsView();
+static void reloadLocalHistoryView();
+static void loadForYouHome(bool requestRefresh);
+static std::vector<YtItem> localCombinedHistory(size_t maxItems);
+static bool homeIsForYou();
 static void reloadHomeFeed();
 static const std::vector<YtItem>& homeItems();
 static int homeTabCount();
 static std::string homeTabName(int idx);
 static void applyQualityChoice(int q);
+static void openQualityMenu();
 static void adjustVideoVolume(int delta);
 static void drawTopBlank();
 static void updateTopOverlayFromHints();
@@ -922,6 +1048,9 @@ static bool kidsChannelAllowedForLevel(const std::string& channelId, int level)
 	else if (level == 2) { list = kKidsOlderChannels; n = sizeof(kKidsOlderChannels) / sizeof(kKidsOlderChannels[0]); }
 	for (size_t i = 0; i < n; i++)
 		if (channelId == list[i]) return true;
+	size_t sn = sizeof(kKidsSharedChannels) / sizeof(kKidsSharedChannels[0]);
+	for (size_t i = 0; i < sn; i++)
+		if (channelId == kKidsSharedChannels[i]) return true;
 	return false;
 }
 static bool kidsChannelAllowed(const std::string& channelId)
@@ -1015,6 +1144,21 @@ static const KidsSearchTerm kKidsSearchPreschool[] = {
 	{"planet", "space for kids"}, {"rocket", "space for kids"}, {"moon", "space for kids"},
 	{"weather", "weather for kids"}, {"rain", "weather for kids"}, {"snow", "weather for kids"},
 	{"volcano", "volcano for kids"}, {"shark", "sharks for kids"},
+	{"cartoon", "cartoons for kids"}, {"anime", "pokemon kids tv"}, {"pokemon", "pokemon kids tv"},
+	{"pikachu", "pokemon kids tv"}, {"game", "blippi games"}, {"games", "blippi games"},
+	{"gaming", "blippi games"}, {"play", "blippi games"},
+	{"disney", "disney kids"}, {"princess", "disney kids"}, {"frozen", "disney kids"}, {"elsa", "disney kids"},
+	{"moana", "disney kids"}, {"encanto", "disney kids"},
+	{"car", "blippi educational videos for kids"}, {"cars", "blippi educational videos for kids"},
+	{"truck", "blippi educational videos for kids"}, {"trucks", "blippi educational videos for kids"},
+	{"train", "blippi educational videos for kids"}, {"trains", "blippi educational videos for kids"},
+	{"vehicle", "blippi educational videos for kids"}, {"plane", "blippi educational videos for kids"},
+	{"toy", "blippi educational videos for kids"}, {"toys", "blippi educational videos for kids"},
+	{"fish", "animal songs for kids"}, {"ocean", "animal songs for kids"}, {"sea", "animal songs for kids"},
+	{"dog", "animal songs for kids"}, {"dogs", "animal songs for kids"}, {"cat", "animal songs for kids"},
+	{"cats", "animal songs for kids"}, {"puppy", "animal songs for kids"}, {"bird", "animal songs for kids"},
+	{"birds", "animal songs for kids"}, {"insect", "animal songs for kids"}, {"bug", "animal songs for kids"},
+	{"bugs", "animal songs for kids"}, {"baby", "nursery rhymes kids songs"}, {"babies", "nursery rhymes kids songs"},
 };
 static const KidsSearchTerm kKidsSearchYounger[] = {
 	{"science", "science experiments for kids"}, {"experiment", "science experiments for kids"}, {"volcano", "volcano for kids"},
@@ -1033,6 +1177,22 @@ static const KidsSearchTerm kKidsSearchYounger[] = {
 	{"stories", "storybots full episodes"}, {"book", "storybots full episodes"}, {"blippi", "blippi educational videos for kids"},
 	{"vehicle", "blippi educational videos for kids"}, {"truck", "blippi educational videos for kids"},
 	{"train", "blippi educational videos for kids"}, {"fun", "blippi educational videos for kids"},
+	{"car", "blippi educational videos for kids"}, {"plane", "blippi educational videos for kids"},
+	{"toy", "blippi educational videos for kids"}, {"toys", "blippi educational videos for kids"},
+	{"cartoon", "cartoons for kids"}, {"cartoons", "cartoons for kids"},
+	{"anime", "pokemon kids tv"}, {"pokemon", "pokemon kids tv"}, {"pikachu", "pokemon kids tv"},
+	{"beyblade", "beyblade burst"}, {"game", "minecraft for kids"}, {"games", "minecraft for kids"},
+	{"gaming", "minecraft for kids"}, {"gamer", "minecraft for kids"}, {"minecraft", "minecraft for kids"},
+	{"roblox", "minecraft for kids"}, {"mario", "minecraft for kids"}, {"sonic", "minecraft for kids"},
+	{"disney", "disney kids"}, {"princess", "disney kids"}, {"frozen", "disney kids"}, {"elsa", "disney kids"},
+	{"moana", "disney kids"}, {"encanto", "disney kids"}, {"superhero", "spider man for kids"},
+	{"spider", "spider man for kids"}, {"spiderman", "spider man for kids"},
+	{"fish", "nat geo kids animals"}, {"ocean", "nat geo kids animals"}, {"sea", "nat geo kids animals"},
+	{"bird", "nat geo kids animals"}, {"insect", "nat geo kids animals"}, {"bug", "nat geo kids animals"},
+	{"dog", "nat geo kids animals"}, {"cat", "nat geo kids animals"}, {"puppy", "nat geo kids animals"},
+	{"pet", "nat geo kids animals"}, {"body", "operation ouch"}, {"bone", "operation ouch"},
+	{"blood", "operation ouch"}, {"heart", "operation ouch"}, {"brain", "operation ouch"},
+	{"doctor", "operation ouch"}, {"history", "horrible histories full episodes"},
 };
 static const KidsSearchTerm kKidsSearchOlder[] = {
 	{"science", "science experiments for kids"}, {"experiment", "science experiments for kids"}, {"volcano", "volcano for kids"},
@@ -1051,6 +1211,20 @@ static const KidsSearchTerm kKidsSearchOlder[] = {
 	{"bone", "operation ouch"}, {"blood", "operation ouch"}, {"doctor", "operation ouch"},
 	{"heart", "operation ouch"}, {"brain", "operation ouch"}, {"draw", "how to draw for kids"},
 	{"art", "how to draw for kids"}, {"craft", "how to draw for kids"}, {"paint", "how to draw for kids"},
+	{"cartoon", "cartoons for kids"}, {"cartoons", "gumball"}, {"gumball", "gumball"},
+	{"anime", "pokemon tv"}, {"pokemon", "pokemon tv"}, {"pikachu", "pokemon tv"},
+	{"beyblade", "beyblade burst"}, {"yugioh", "yu gi oh official"},
+	{"game", "minecraft for kids"}, {"games", "minecraft for kids"}, {"gaming", "minecraft for kids"},
+	{"gamer", "minecraft for kids"}, {"minecraft", "minecraft for kids"}, {"roblox", "minecraft for kids"},
+	{"mario", "minecraft for kids"}, {"sonic", "minecraft for kids"}, {"preston", "minecraft for kids"},
+	{"disney", "disney kids"}, {"princess", "disney kids"}, {"frozen", "disney kids"}, {"elsa", "disney kids"},
+	{"moana", "disney kids"}, {"encanto", "disney kids"}, {"superhero", "spider man for kids"},
+	{"spider", "spider man for kids"}, {"spiderman", "spider man for kids"},
+	{"fish", "nat geo kids animals"}, {"dog", "nat geo kids animals"}, {"cat", "nat geo kids animals"},
+	{"puppy", "nat geo kids animals"}, {"bird", "nat geo kids animals"}, {"insect", "nat geo kids animals"},
+	{"bug", "nat geo kids animals"}, {"coding", "crash course kids engineering"},
+	{"computer", "crash course kids engineering"}, {"technology", "crash course kids engineering"},
+	{"programming", "crash course kids engineering"}, {"video", "crash course kids engineering"},
 };
 static bool kidsQueryIsShowName(const std::string& lower)
 {
@@ -1060,6 +1234,8 @@ static bool kidsQueryIsShowName(const std::string& lower)
 		"netflix jr", "wild kratts", "kratts", "nat geo", "scishow", "science max", "operation ouch",
 		"horrible histories", "bbc earth", "mark rober", "crash course", "math antics", "mathantics", "ted ed",
 		"ted-ed", "art for kids hub", "cosmic kids", "cbeebies", "hey duggee", "dinolings",
+		"paw patrol", "octonauts", "masha", "curious george", "bubble guppies", "dora", "pocoyo", "oddbods",
+		"hello kitty", "barbie", "gumball", "yu-gi-oh", "yugioh",
 	};
 	for (const char* n : names)
 		if (lower.find(n) != std::string::npos) return true;
@@ -1077,13 +1253,26 @@ static std::string kidsSearchPrimaryQuery(const std::string& raw)
 		if (kidsQueryHasToken(lower, list[i].stem)) return list[i].query;
 	return raw + " kids";
 }
-static std::string kidsSearchFallbackQuery(const std::string& raw, const std::string& primary)
+static std::string kidsSearchDefaultQuery()
 {
-	std::string lower = kidsLower(raw);
-	if (kidsQueryIsShowName(lower)) return raw + " kids";
-	std::string second = raw + " kids";
-	if (primary != second) return second;
-	return raw + " for kids";
+	if (gPrefKidsLevel == 1) return "blippi educational videos for kids";
+	if (gPrefKidsLevel == 2) return "horrible histories full episodes";
+	return "nursery rhymes kids songs";
+}
+static std::string kidsSearchNextQuery(const std::string& raw, const std::string& current, int& attempt)
+{
+	// Try up to three fallback queries before giving up: raw + kids, raw + for kids, then a
+	// trusted level-appropriate list so a search never dead-ends on an empty page.
+	while (attempt < 3)
+	{
+		std::string q;
+		if (attempt == 0) q = raw + " kids";
+		else if (attempt == 1) q = raw + " for kids";
+		else q = kidsSearchDefaultQuery();
+		attempt++;
+		if (q != current) return q;
+	}
+	return "";
 }
 static bool kidsPinLockActive()
 {
@@ -1440,6 +1629,12 @@ static void kidsBlockNormalContent()
 	gPlayPage = PP_CONTROLS;
 	gQualityMenu = false;
 	gVideoVolUntil = 0;
+	gOfflinePlayback = false;
+	gOfflineQuality = 0;
+	gOfflineVideoPath.clear();
+	gOfflineAudioPath.clear();
+	gDownloadsSel = 0;
+	gDownloadsTop = 0;
 	gHomeReq = gHomeContReq = 0;
 	gSearchReq = gSearchContReq = 0;
 	gDetailsReq = gPlayDetailsReq = 0;
@@ -1637,6 +1832,10 @@ static void enforceKidsModeState()
 	gMedia = ResolvedMedia{};
 	gPlayPage = PP_CONTROLS;
 	gQualityMenu = false;
+	gOfflinePlayback = false;
+	gOfflineQuality = 0;
+	gOfflineVideoPath.clear();
+	gOfflineAudioPath.clear();
 	gNavStack.clear();
 	gDockFocus = -1;
 	gState = ST_HOME;
@@ -1723,7 +1922,7 @@ static void drawDock(int active)
 	DockItem items[4] = {
 		{0, "Home", IC_HOME, IC_HOME_FILLED, HA_DOCK_HOME, true},
 		{1, "Shorts", IC_PLAY, IC_PLAY, HA_DOCK_SHORTS, !gKidsMode},
-		{2, "Subscriptions", IC_SUBS, IC_SUBS_FILLED, HA_DOCK_SUBS, !gKidsMode && gAuth.signedIn()},
+		{2, "Subscriptions", IC_SUBS, IC_SUBS_FILLED, HA_DOCK_SUBS, !gKidsMode},
 		{3, "You", IC_YOU, IC_YOU_FILLED, HA_DOCK_YOU, true}
 	};
 	fillRect(0, 426, 640, 54, C_BG);
@@ -1853,7 +2052,7 @@ static void sbLoadSettings()
 			else if (k == "video_quality")
 			{
 				int q = atoi(v.c_str());
-				if (q == 360 || q == 480) gQuality = q;
+				if (q == 360 || q == 480 || q == 720) gQuality = q;
 			}
 			else if (k.compare(0, 7, "sb_cat_") == 0)
 			{
@@ -2000,8 +2199,7 @@ static void sbCloseSettings()
 	if (gKidsMode && (!kidsStateAllowed(ret) || ((ret == ST_SEARCH || ret == ST_SEARCH_INPUT) && !gPrefKidsSearch)))
 		ret = ST_HOME;
 	gState = ret;
-	if (!gAuth.signedIn() && (gState == ST_PLAYLIST || gState == ST_HISTORY || gState == ST_SUBS))
-		gState = ST_YOU;
+	if (!gAuth.signedIn() && gState == ST_PLAYLIST) gState = ST_YOU;
 	if (gState == ST_LIBRARY)
 	{
 		gLibTab = 0;
@@ -2009,6 +2207,7 @@ static void sbCloseSettings()
 		gLibTop = 0;
 		if (gAuth.signedIn()) fetchAccountTab(4, false);
 	}
+	if (gState == ST_DOWNLOADS) syncDownloadList();
 	if (gState == ST_HOME && !gHomeLoaded && !gHomeLoading) selectHomeTopic(gHomeTopic, true);
 	gDockFocus = -1;
 	gBottomDirty = true;
@@ -2688,28 +2887,32 @@ static void drawPlayCommentsPage()
 static void drawQualityMenu()
 {
 	addHit(0, 0, 640, 480, HA_QUALITY_CLOSE);
-	int x = 120, y = 112, w = 400, h = 256;
+	int x = 110, y = 80, w = 420, h = 316;
 	fillRoundBorder(x, y, w, h, 18, C_PANEL2, C_PANEL);
 	drawText(gFBig, "Video quality", x + 22, y + 14, C_TEXT);
 	drawTextRight(gFSmall, "Reloads at the current position", x + w - 22, y + 22, C_DIM);
 	struct QOpt { int q; const char* title; const char* sub; };
-	const QOpt opts[2] = {{360, "360p", "Faster - saves data and CPU"}, {480, "480p", "Sharper - more CPU and data"}};
-	for (int i = 0; i < 2; i++)
+	const QOpt opts[3] = {
+		{360, "360p", "Faster - saves data and CPU"},
+		{480, "480p", "Balanced - default"},
+		{720, "720p", "Sharpest - more CPU and data"},
+	};
+	for (int i = 0; i < 3; i++)
 	{
 		int q = opts[i].q;
 		bool cur = gQuality == q;
 		bool sel = gQualitySel == i;
-		int rx = x + 16, ry = y + 56 + i * 78, rw = w - 32;
-		fillRoundBorder(rx, ry, rw, 68, 12, sel ? C_ACCENT : C_PANEL2, sel ? C_PANEL2 : C_PANEL);
-		drawText(gFBig, opts[i].title, rx + 16, ry + 10, sel ? C_ACCENT : C_TEXT);
-		drawText(gFSmall, opts[i].sub, rx + 86, ry + 16, C_DIM);
+		int rx = x + 16, ry = y + 52 + i * 72, rw = w - 32;
+		fillRoundBorder(rx, ry, rw, 64, 12, sel ? C_ACCENT : C_PANEL2, sel ? C_PANEL2 : C_PANEL);
+		drawText(gFBig, opts[i].title, rx + 16, ry + 8, sel ? C_ACCENT : C_TEXT);
+		drawText(gFSmall, opts[i].sub, rx + 86, ry + 14, C_DIM);
 		if (cur)
 		{
-			drawTextRight(gFSmall, "Current", rx + rw - 38, ry + 25, C_ACCENT);
-			drawIcon(IC_CHECK, rx + rw - 32, ry + 24, 18, C_ACCENT);
+			drawTextRight(gFSmall, "Current", rx + rw - 38, ry + 23, C_ACCENT);
+			drawIcon(IC_CHECK, rx + rw - 32, ry + 22, 18, C_ACCENT);
 		}
-		else drawTextRight(gFSmall, "Tap / A", rx + rw - 16, ry + 25, C_DIM);
-		addHit(rx, ry, rw, 68, HA_QUALITY_OPT, q);
+		else drawTextRight(gFSmall, "Tap / A", rx + rw - 16, ry + 23, C_DIM);
+		addHit(rx, ry, rw, 64, HA_QUALITY_OPT, q);
 	}
 	drawTextCentered(gFSmall, "D-pad: choose   A: apply   B: close", 320, y + h - 26, C_DIM);
 }
@@ -2717,7 +2920,8 @@ static void drawQualityMenu()
 static void drawPlaying()
 {
 	gHits.clear();
-	std::string right = std::to_string(gQuality) + "p";
+	std::string right = std::to_string(gOfflinePlayback ? gOfflineQuality : gQuality) + "p";
+	if (gOfflinePlayback) right += "  Offline";
 	if (gPlayer.audioOnly()) right += "  Audio-only";
 	else if (!gMediaLoaded) right += "  Loading";
 	else if (gPlayer.buffering()) right += "  Buffering";
@@ -2779,7 +2983,8 @@ static void drawPlaying()
 		char sp[32];
 		snprintf(sp, sizeof sp, "Speed %.3gx", gPlayer.speed());
 		char qlbl[32];
-		snprintf(qlbl, sizeof qlbl, "Quality %dp", gQuality);
+		snprintf(qlbl, sizeof qlbl, "%s %dp", gOfflinePlayback ? "Saved" : "Quality",
+		         gOfflinePlayback ? gOfflineQuality : gQuality);
 		drawButton(bx, y2, bw2, h2, sp, C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_SPEED);
 		drawButton(bx + (bw2 + gap), y2, bw2, h2, qlbl, gQualityMenu ? C_ACCENT : C_PANEL2, gQualityMenu ? C_DARK : C_ACCENT,
 		           gQualityMenu ? C_ACCENT : C_PANEL2, gFSmall, HA_QUALITY_OPEN);
@@ -2795,7 +3000,12 @@ static void drawPlaying()
 		if (!gSbToast.empty() && nowMs < gSbToastUntil)
 			drawTextCentered(gFMed, fitHead(gFMed, gSbToast, 604), 320, gNotice.empty() ? 330 : 354, C_ACCENT);
 		drawVideoVolumeIndicator(nowMs);
-		if (gKidsMode)
+		if (gOfflinePlayback)
+			drawHints({
+				"A: pause   B: stop   Left/Right: -10/+10s   L2/R2: -30/+30s",
+				"X: undo skip   L: audio-only   R: switch tab   L3: settings   SELECT: quit"
+			});
+		else if (gKidsMode)
 			drawHints({
 				"A: pause   B: stop   Left/Right: -10/+10s   L2/R2: -30/+30s   Y: quality",
 				"X: undo skip   L: audio-only   R: switch tab   L3: parent controls   SELECT: quit"
@@ -2805,7 +3015,6 @@ static void drawPlaying()
 				"A: pause   B: stop   Left/Right: -10/+10s   L2/R2: -30/+30s   Y: quality",
 				"X: undo skip   L: audio-only   R: switch tab   L3: settings   SELECT: quit"
 			});
-		if (gQualityMenu) drawQualityMenu();
 	}
 	else if (gPlayPage == PP_INFO)
 	{
@@ -2848,7 +3057,12 @@ static void drawPlaying()
 			if (gPlayInfoMaxScroll > 0)
 				drawTextRight(gFSmall, "Up/Down scroll", 618, 400, C_DIM);
 		}
-		if (gKidsMode)
+		if (gOfflinePlayback)
+			drawHints({
+				"A: pause   Up/Down: scroll   Left/Right/R: switch tab   B: controls",
+				"X: undo skip   L: audio-only   L3: settings   SELECT: quit"
+			});
+		else if (gKidsMode)
 			drawHints({
 				"A: pause   Up/Down: scroll   Left/Right/R: switch tab   B: controls",
 				"Y: quality   X: undo skip   L: audio-only   L3: parent controls   SELECT: quit"
@@ -2884,6 +3098,9 @@ static void drawPlaying()
 			"Tap a replies button to load replies   Y: quality   X: undo skip   L3: settings   SELECT: quit"
 		});
 	}
+	if (gQualityMenu) drawQualityMenu();
+	else if (gPlayPage != PP_CONTROLS && !gSbToast.empty() && nowMs < gSbToastUntil)
+		drawTextCentered(gFSmall, fitHead(gFSmall, gSbToast, 560), 320, 412, C_ACCENT);
 }
 
 // ======================= Phase 5 browsing UI / actions =======================
@@ -2891,12 +3108,13 @@ static void drawPlaying()
 static bool isBrowsingState(AppState s)
 {
 	return s == ST_HOME || s == ST_SEARCH_INPUT || s == ST_SEARCH || s == ST_DETAILS || s == ST_CHANNEL ||
-	       s == ST_SUBS || s == ST_YOU || s == ST_HISTORY || s == ST_LIBRARY || s == ST_PLAYLIST;
+	       s == ST_SUBS || s == ST_YOU || s == ST_HISTORY || s == ST_LIBRARY || s == ST_PLAYLIST || s == ST_DOWNLOADS ||
+	       s == ST_IMPORT;
 }
 static bool isListState(AppState s)
 {
 	return s == ST_HOME || s == ST_SEARCH || s == ST_CHANNEL || s == ST_SUBS || s == ST_YOU ||
-	       s == ST_HISTORY || s == ST_LIBRARY || s == ST_PLAYLIST;
+	       s == ST_HISTORY || s == ST_LIBRARY || s == ST_PLAYLIST || s == ST_DOWNLOADS;
 }
 
 static std::string sanitizeField(const std::string& s)
@@ -2960,6 +3178,150 @@ static void recordHistory(const std::string& videoId, const std::string& title, 
 	gHistory.insert(gHistory.begin(), std::move(h));
 	if (gHistory.size() > 50) gHistory.resize(50);
 	saveHistory();
+}
+
+// ---------- Local profile: imported subscriptions / history and signed-out For You ----------
+static std::string historyDateLabel(long long epoch)
+{
+	if (epoch <= 0) return "";
+	time_t t = (time_t)epoch;
+	struct tm tmv{};
+	if (!gmtime_r(&t, &tmv)) return "";
+	char b[32];
+	if (!strftime(b, sizeof b, "%b %d, %Y", &tmv)) return "";
+	return b;
+}
+
+static std::vector<YtItem> localCombinedHistory(size_t maxItems)
+{
+	std::vector<YtItem> out;
+	std::unordered_set<std::string> seen;
+	size_t limit = maxItems == 0 ? (size_t)-1 : maxItems;
+	out.reserve(std::min<size_t>(limit, gHistory.size() + 256));
+	for (const auto& it : gHistory)
+	{
+		if (out.size() >= limit) break;
+		if (!btValidVideoId(it.videoId)) continue;
+		if (!seen.insert(it.videoId).second) continue;
+		out.push_back(it);
+	}
+	for (const auto& h : gProfile.history())
+	{
+		if (out.size() >= limit) break;
+		if (!btValidVideoId(h.videoId)) continue;
+		if (!seen.insert(h.videoId).second) continue;
+		YtItem it;
+		it.videoId = h.videoId;
+		it.title = h.title.empty() ? h.videoId : h.title;
+		it.channel = h.channel;
+		it.channelId = h.channelId;
+		it.published = historyDateLabel(h.watchedAt);
+		out.push_back(std::move(it));
+	}
+	return out;
+}
+
+static void refreshLocalSubsView()
+{
+	gSubs.page = YtPage{};
+	gSubs.page.items = gProfile.subscriptionItems();
+	gSubs.loading = false;
+	gSubs.loaded = true;
+	gSubs.loadingMore = false;
+	gSubs.error.clear();
+	gSubs.moreError.clear();
+	if (gSubs.page.items.empty()) { gSubsSel = 0; gSubsTop = 0; }
+	else
+	{
+		gSubsSel = std::max(0, std::min((int)gSubs.page.items.size() - 1, gSubsSel));
+		clampListTop(gSubsTop, gSubsSel, (int)gSubs.page.items.size(), PAGE_VISIBLE);
+	}
+	gBottomDirty = true;
+	btLog("ui: local subscriptions loaded %zu channels", gSubs.page.items.size());
+}
+
+static void reloadLocalHistoryView()
+{
+	gHist.page = YtPage{};
+	gHist.page.items = localCombinedHistory(0);
+	gHist.loading = false;
+	gHist.loaded = true;
+	gHist.loadingMore = false;
+	gHist.error.clear();
+	gHist.moreError.clear();
+	if (gHist.page.items.empty()) { gHistSel = 0; gHistTop = 0; }
+	else
+	{
+		gHistSel = std::max(0, std::min((int)gHist.page.items.size() - 1, gHistSel));
+		clampListTop(gHistTop, gHistSel, (int)gHist.page.items.size(), PAGE_VISIBLE);
+	}
+	gBottomDirty = true;
+	btLog("ui: local history loaded %zu items", gHist.page.items.size());
+}
+
+static bool signedOutForYouAvailable()
+{
+	return !gKidsMode && !gAuth.signedIn() && gProfile.hasData();
+}
+
+static bool homeIsForYou()
+{
+	return signedOutForYouAvailable() && gHomeTopic == 0;
+}
+
+static void loadForYouHome(bool requestRefresh)
+{
+	if (!signedOutForYouAvailable() || gHomeTopic != 0) return;
+	gHomeForYouLoaded = true;
+	gHomeReq = 0;
+	gHomeContReq = 0;
+	gHomeAppending = false;
+	if (requestRefresh && !gProfile.recBuilding()) gProfile.refreshRecommendations(true);
+	std::vector<YtItem> recs = gProfile.recommendations();
+	gHomeError.clear();
+	if (!recs.empty())
+	{
+		gHomePage = YtPage{};
+		gHomePage.items = std::move(recs);
+		gHomeLoaded = true;
+		gHomeLoading = false;
+		gHomeSel = std::max(0, std::min((int)gHomePage.items.size() - 1, gHomeSel));
+		gHomeTop = 0;
+		clampListTop(gHomeTop, gHomeSel, (int)gHomePage.items.size(), HOME_VISIBLE);
+		gBottomDirty = true;
+		return;
+	}
+	if (gProfile.recBuilding())
+	{
+		gHomePage = YtPage{};
+		gHomeLoaded = false;
+		gHomeLoading = true;
+		gBottomDirty = true;
+		return;
+	}
+	if (!gProfile.recError().empty())
+	{
+		gHomePage = YtPage{};
+		gHomeLoaded = true;
+		gHomeLoading = false;
+		gHomeError = gProfile.recError();
+		gBottomDirty = true;
+		return;
+	}
+	if (gProfile.recBuiltAt() > 0)
+	{
+		gHomePage = YtPage{};
+		gHomeLoaded = true;
+		gHomeLoading = false;
+		gHomeError.clear();
+		gBottomDirty = true;
+		return;
+	}
+	gHomePage = YtPage{};
+	gHomeLoaded = false;
+	gHomeLoading = true;
+	gProfile.refreshRecommendations(true);
+	gBottomDirty = true;
 }
 
 // ---------- Phase 6 local library (account-free Liked / Saved) ----------
@@ -3174,7 +3536,7 @@ static std::string homeTabName(int idx)
 		if (idx >= 0 && idx < n) return t[idx].name;
 		return "Kids";
 	}
-	if (idx <= 0) return "All";
+	if (idx <= 0) return signedOutForYouAvailable() ? "For You" : "All";
 	if (gAuth.signedIn())
 	{
 		int si = idx - 1;
@@ -3191,7 +3553,7 @@ static void refreshRecentTopic()
 	if (!gAuth.signedIn() && gHomeTopic >= 0 && gHomeTopic < HOME_TOPIC_COUNT && kHomeTopics[gHomeTopic].query == nullptr)
 	{
 		gHomePage = YtPage{};
-		gHomePage.items = gHistory;
+		gHomePage.items = localCombinedHistory(50);
 		gHomeSel = std::max(0, std::min(gHomeSel, (int)gHomePage.items.size() - 1));
 		gHomeTop = 0;
 		gHomeLoaded = true;
@@ -3203,7 +3565,19 @@ static void refreshRecentTopic()
 static void reloadHomeFeed()
 {
 	if (gKidsMode) { selectHomeTopic(gHomeTopic, true); return; }
-	if (!gAuth.signedIn()) { selectHomeTopic(gHomeTopic, true); return; }
+	if (!gAuth.signedIn())
+	{
+		if (!gKidsMode && gHomeTopic == 0 && gProfile.hasData())
+		{
+			if (!gProfile.recBuilding()) gProfile.refreshRecommendations(true);
+			loadForYouHome(false);
+			btLog("ui: home For You refresh requested");
+			gBottomDirty = true;
+			return;
+		}
+		selectHomeTopic(gHomeTopic, true);
+		return;
+	}
 	gHomeTopic = 0;
 	gHomeSel = 0;
 	gHomeTop = 0;
@@ -3226,6 +3600,7 @@ static void selectHomeTopic(int idx, bool force)
 	gHomeSel = 0;
 	gHomeTop = 0;
 	gHomeError.clear();
+	gHomeForYouLoaded = false;
 	if (gKidsMode)
 	{
 		int kn = 0;
@@ -3260,12 +3635,17 @@ static void selectHomeTopic(int idx, bool force)
 			btLog("ui: home shelf %d '%s' (%zu items)", idx, homeTabName(idx).c_str(), homeItems().size());
 		}
 	}
+	else if (idx == 0 && signedOutForYouAvailable())
+	{
+		loadForYouHome(false);
+		return;
+	}
 	else if (kHomeTopics[idx].query == nullptr)
 	{
 		gHomeLoading = false;
 		gHomeLoaded = true;
 		gHomePage = YtPage{};
-		gHomePage.items = gHistory;
+		gHomePage.items = localCombinedHistory(50);
 		btLog("ui: home topic %s (%zu local items)", homeTabName(idx).c_str(), gHomePage.items.size());
 	}
 	else
@@ -3317,6 +3697,7 @@ static void onAuthChanged()
 	if (gState == ST_HOME || (gState == ST_SB_SETTINGS && gSbReturnState == ST_HOME))
 		selectHomeTopic(0, true);
 	if (gKidsMode) btLog("auth: signed %s; Kids Home reloaded", s ? "in" : "out");
+	else if (!s && gProfile.hasData()) btLog("auth: signed out; Home switched to For You (local profile)");
 	else btLog("auth: signed %s; Home switched to %s", s ? "in" : "out", s ? "All (personalised)" : "All (trending)");
 	gBottomDirty = true;
 }
@@ -3345,7 +3726,22 @@ static void navBackOrHome()
 		if (!gHomeLoaded && !gHomeLoading) selectHomeTopic(gHomeTopic, true);
 		else if (!gKidsMode && !gAuth.signedIn() && gHomeTopic == HOME_TOPIC_COUNT - 1) refreshRecentTopic();
 	}
-	if (!gKidsMode && !gAuth.signedIn() && (gState == ST_HISTORY || gState == ST_SUBS || gState == ST_PLAYLIST)) gState = ST_YOU;
+	if (!gKidsMode && !gAuth.signedIn() && gState == ST_PLAYLIST) gState = ST_YOU;
+	if (!gKidsMode && !gAuth.signedIn())
+	{
+		if (gState == ST_SUBS) refreshLocalSubsView();
+		else if (gState == ST_HISTORY) reloadLocalHistoryView();
+	}
+	if (!gKidsMode && !gAuth.signedIn() && gState == ST_IMPORT)
+	{
+		if (!gProfile.importSessionActive())
+		{
+			gImportClearConfirmUntil = 0;
+			gImportNotice.clear();
+			gImportNoticeUntil = 0;
+			gProfile.startImportSession((int)getpid());
+		}
+	}
 	btLog("ui: back -> state=%d (stack=%zu)", (int)gState, gNavStack.size());
 	gBottomDirty = true;
 }
@@ -3355,6 +3751,26 @@ static void goHome()
 	gDockFocus = -1;
 	gNavStack.clear();
 	gState = ST_HOME;
+	if (!gKidsMode && !gAuth.signedIn() && gHomeTopic == 0)
+	{
+		if (signedOutForYouAvailable())
+		{
+			loadForYouHome(false);
+			gBottomDirty = true;
+			return;
+		}
+		if (gHomeForYouLoaded)
+		{
+			gHomeForYouLoaded = false;
+			gHomePage = YtPage{};
+			gHomeLoaded = false;
+			gHomeLoading = false;
+			gHomeError.clear();
+			selectHomeTopic(0, true);
+			gBottomDirty = true;
+			return;
+		}
+	}
 	if (!gHomeLoaded && !gHomeLoading) selectHomeTopic(gHomeTopic, true);
 	else if (!gKidsMode && !gAuth.signedIn() && gHomeTopic == HOME_TOPIC_COUNT - 1) refreshRecentTopic();
 	gBottomDirty = true;
@@ -3377,18 +3793,27 @@ static void openSearchInput()
 
 static void openSubscriptions()
 {
-	if (gKidsMode) { btLog("kids: blocked subscriptions"); return; }
-	if (!gAuth.signedIn()) return;
-	if (gState == ST_SUBS) { fetchAccountTab(2, true); return; }
+	if (gKidsMode) { btLog("kids: blocked local subscriptions"); return; }
 	if (!isBrowsingState(gState)) return;
 	gDockFocus = -1;
+	if (gState == ST_SUBS)
+	{
+		if (gAuth.signedIn()) fetchAccountTab(2, true);
+		else refreshLocalSubsView();
+		return;
+	}
 	gNavStack.clear();
 	gState = ST_SUBS;
 	gSubsSel = 0;
 	gSubsTop = 0;
 	gBottomDirty = true;
-	btLog("ui: subscriptions open");
-	fetchAccountTab(2, false);
+	btLog("ui: subscriptions open signed_in=%d", gAuth.signedIn() ? 1 : 0);
+	if (gAuth.signedIn()) fetchAccountTab(2, false);
+	else
+	{
+		gSubs = AccountListState{};
+		refreshLocalSubsView();
+	}
 }
 static void openYou()
 {
@@ -3406,7 +3831,7 @@ static void openYou()
 static void openHistory()
 {
 	if (gKidsMode) { btLog("kids: blocked history"); return; }
-	if (!gAuth.signedIn() || !isBrowsingState(gState)) return;
+	if (!isBrowsingState(gState)) return;
 	gDockFocus = -1;
 	if (gState != ST_HISTORY)
 	{
@@ -3416,8 +3841,10 @@ static void openHistory()
 		gHistTop = 0;
 	}
 	gBottomDirty = true;
-	btLog("ui: history open");
-	fetchAccountTab(3, true);
+	bool signedIn = gAuth.signedIn();
+	btLog("ui: %s history open", signedIn ? "account" : "local");
+	if (signedIn) fetchAccountTab(3, true);
+	else reloadLocalHistoryView();
 }
 static void openLibrary()
 {
@@ -3615,6 +4042,10 @@ static void playVideoById(const std::string& videoId, AppState returnState, doub
 {
 	if (!btValidVideoId(videoId)) return;
 	if (gKidsMode && !kidsVideoPlayableId(videoId)) return;
+	gOfflinePlayback = false;
+	gOfflineQuality = 0;
+	gOfflineVideoPath.clear();
+	gOfflineAudioPath.clear();
 	gPlaybackReturn = returnState;
 	gResumeSeconds = (std::isfinite(startSec) && startSec > 0) ? startSec : 0;
 	gUrlText = "https://www.youtube.com/watch?v=" + videoId;
@@ -3629,6 +4060,10 @@ static void playVideoFromDetails()
 {
 	if (!btValidVideoId(gDetailItem.videoId)) return;
 	if (gKidsMode && !kidsItemAllowed(gDetailItem)) return;
+	gOfflinePlayback = false;
+	gOfflineQuality = 0;
+	gOfflineVideoPath.clear();
+	gOfflineAudioPath.clear();
 	gPlaybackReturn = ST_DETAILS;
 	gResumeSeconds = (std::isfinite(gDetailItem.resumeSeconds) && gDetailItem.resumeSeconds > 0) ? gDetailItem.resumeSeconds : 0;
 	gUrlText = "https://www.youtube.com/watch?v=" + gDetailItem.videoId;
@@ -3677,6 +4112,7 @@ static void cycleSpeed()
 
 static int playPageCount()
 {
+	if (gOfflinePlayback) return 2;
 	return gKidsMode ? 2 : PLAY_PAGE_COUNT;
 }
 
@@ -3684,6 +4120,7 @@ static void playPageSet(int p)
 {
 	p = std::max(0, std::min(playPageCount() - 1, p));
 	if (gKidsMode && (p == PP_RELATED || p == PP_COMMENTS)) p = PP_CONTROLS;
+	if (gOfflinePlayback && (p == PP_RELATED || p == PP_COMMENTS)) p = PP_CONTROLS;
 	if (p == gPlayPage) return;
 	gPlayPage = p;
 	if (p == PP_INFO) gPlayInfoScroll = 0;
@@ -3781,6 +4218,7 @@ static void dispatchYtResult()
 		bool handled = false;
 		bool initialSubs = gSubs.req != 0 && id == gSubs.req;
 		bool initialHist = gHist.req != 0 && id == gHist.req;
+		bool moreHist = gHist.contReq != 0 && id == gHist.contReq;
 		auto handle = [&](AccountListState& st, const char* label, bool resetSel) {
 			if (st.req != 0 && id == st.req)
 			{
@@ -3829,6 +4267,12 @@ static void dispatchYtResult()
 		handle(gPlaylists, "library playlists", false);
 		handle(gPlaylistItems, "playlist items", true);
 		if (!handled) return;
+		if (ok && gHistAutoSteps < 12 && !gHist.page.continuation.empty() &&
+		    gHist.page.items.size() < HIST_AUTO_TARGET && (initialHist || moreHist))
+		{
+			gHistAutoSteps++;
+			fetchAccountTabMore(3);
+		}
 		if (!gSubs.page.items.empty())
 		{
 			gSubsSel = std::max(0, std::min(gSubsSel, (int)gSubs.page.items.size() - 1));
@@ -3921,18 +4365,19 @@ static void dispatchYtResult()
 					size_t raw = p.items.size();
 					p = kidsFilterPage(p);
 					btLog("ui: kids search filter kept %zu of %zu items (level=%d)", p.items.size(), raw, gPrefKidsLevel);
-					if (!append && p.items.empty() && gSearchAttempt == 0)
+					if (!append && p.items.empty() && gSearchAttempt < 3)
 					{
-						std::string fb = kidsSearchFallbackQuery(gSearchQuery, gSearchServiceQuery);
-						if (!fb.empty() && fb != gSearchServiceQuery)
+						int attempt = gSearchAttempt;
+						std::string fb = kidsSearchNextQuery(gSearchQuery, gSearchServiceQuery, attempt);
+						gSearchAttempt = attempt;
+						if (!fb.empty())
 						{
-							gSearchAttempt = 1;
 							gSearchServiceQuery = fb;
 							gSearchReq = gYt.search(fb, "");
 							gSearchLoading = true;
 							gSearchLoaded = false;
 							gSearchAppending = false;
-							btLog("ui: kids search fallback (query_len=%zu)", gSearchQuery.size());
+							btLog("ui: kids search fallback attempt=%d (query_len=%zu)", gSearchAttempt, gSearchQuery.size());
 							gBottomDirty = true;
 							return;
 						}
@@ -4062,26 +4507,72 @@ static void dispatchYtResult()
 	gBottomDirty = true;
 }
 
-static void settleStaleMoreRequests()
+static void settleSupersededRequests()
 {
-	if (gYt.status() == YouTubeService::Fetching) return;
-	uint64_t rid = gYt.resultId();
-	auto settle = [&](AccountListState& st) {
-		if (st.loadingMore && st.contReq != 0 && rid != st.contReq)
+	uint64_t cur = gYt.latestId();
+	if (!cur) return;
+	bool dirty = false;
+	auto clearReq = [&](uint64_t& req, bool& loading) {
+		if (req != 0 && req != cur)
 		{
-			st.loadingMore = false;
-			st.contReq = 0;
+			req = 0;
+			loading = false;
+			dirty = true;
 		}
 	};
-	settle(gSubs);
-	settle(gHist);
-	settle(gPlaylists);
-	settle(gPlaylistItems);
-	if (gChannelAppending && gChannelContReq != 0 && rid != gChannelContReq)
+	auto clearList = [&](AccountListState& st) {
+		if (st.req != 0 && st.req != cur)
+		{
+			st.req = 0;
+			st.loading = false;
+			dirty = true;
+		}
+		if (st.contReq != 0 && st.contReq != cur)
+		{
+			st.contReq = 0;
+			st.loadingMore = false;
+			dirty = true;
+		}
+	};
+	clearReq(gHomeReq, gHomeLoading);
+	clearReq(gHomeContReq, gHomeAppending);
+	clearReq(gSearchReq, gSearchLoading);
+	clearReq(gSearchContReq, gSearchAppending);
+	clearReq(gDetailsReq, gDetailsLoading);
+	clearReq(gChannelReq, gChannelLoading);
+	clearReq(gChannelContReq, gChannelAppending);
+	if (gPlayDetailsReq != 0 && gPlayDetailsReq != cur)
 	{
-		gChannelAppending = false;
-		gChannelContReq = 0;
+		gPlayDetailsReq = 0;
+		dirty = true;
 	}
+	clearList(gSubs);
+	clearList(gHist);
+	clearList(gPlaylists);
+	clearList(gPlaylistItems);
+	if (dirty) gBottomDirty = true;
+}
+
+static void ensureCurrentScreenLoaded()
+{
+	// A request superseded by a newer search/details/channel job is cancelled by YouTubeService; when the
+	// user returns to that screen, restart the missing load instead of leaving a permanent spinner.
+	if (gState == ST_HOME && !gHomeLoaded && !gHomeLoading && gHomeReq == 0 && gHomeError.empty())
+		selectHomeTopic(gHomeTopic, true);
+	else if (gState == ST_DETAILS && !gDetailsLoaded && !gDetailsLoading && gDetailsReq == 0 &&
+	         btValidVideoId(gDetailItem.videoId))
+		detailsReload();
+	else if (gState == ST_CHANNEL && !gChannelLoaded && !gChannelLoading && gChannelReq == 0 && !gChannelShownId.empty())
+		channelReload();
+	else if (gState == ST_SUBS && gAuth.signedIn() && !gSubs.loaded && !gSubs.loading && gSubs.req == 0)
+		fetchAccountTab(2, false);
+	else if (gState == ST_HISTORY && gAuth.signedIn() && !gHist.loaded && !gHist.loading && gHist.req == 0)
+		fetchAccountTab(3, false);
+	else if (gState == ST_LIBRARY && gAuth.signedIn() && !gPlaylists.loaded && !gPlaylists.loading && gPlaylists.req == 0)
+		fetchAccountTab(4, false);
+	else if (gState == ST_PLAYLIST && !gPlaylistItems.loaded && !gPlaylistItems.loading && gPlaylistItems.req == 0 &&
+	         !gPlaylistBrowseId.empty())
+		reloadPlaylist();
 }
 
 static void refreshBrowsePoll()
@@ -4092,13 +4583,15 @@ static void refreshBrowsePoll()
 		gThumbsSeenVersion = gThumbs.version();
 		gBottomDirty = true;
 	}
+	settleSupersededRequests();
 	uint64_t v = gYt.version();
 	if (v != gYtSeenVersion)
 	{
 		gYtSeenVersion = v;
 		dispatchYtResult();
-		settleStaleMoreRequests();
 	}
+	settleSupersededRequests();
+	ensureCurrentScreenLoaded();
 	if (gExtras.version() != gExtrasSeenVersion)
 	{
 		gExtrasSeenVersion = gExtras.version();
@@ -4133,6 +4626,43 @@ static void refreshBrowsePoll()
 	if (upv != gUpdateSeenVersion)
 	{
 		gUpdateSeenVersion = upv;
+		gBottomDirty = true;
+	}
+	uint64_t dv = gDl.version();
+	if (dv != gDlSeenVersion)
+	{
+		gDlSeenVersion = dv;
+		syncDownloadList();
+		gBottomDirty = true;
+	}
+	uint64_t puv = gProfile.uiVersion();
+	if (puv != gProfileUiSeenVersion)
+	{
+		gProfileUiSeenVersion = puv;
+		gBottomDirty = true;
+	}
+	uint64_t pv = gProfile.version();
+	if (pv != gProfileSeenVersion)
+	{
+		gProfileSeenVersion = pv;
+		if (!gAuth.signedIn())
+		{
+			if (gState == ST_SUBS) refreshLocalSubsView();
+			else if (gState == ST_HISTORY) reloadLocalHistoryView();
+			else if (gState == ST_HOME && !gKidsMode && gHomeTopic == 0)
+			{
+				if (gProfile.hasData()) loadForYouHome(false);
+				else selectHomeTopic(0, true);
+			}
+		}
+		gBottomDirty = true;
+	}
+	uint64_t prv = gProfile.recVersion();
+	if (prv != gProfileRecSeenVersion)
+	{
+		gProfileRecSeenVersion = prv;
+		if (gState == ST_HOME && !gAuth.signedIn() && !gKidsMode && gHomeTopic == 0 && gProfile.hasData())
+			loadForYouHome(false);
 		gBottomDirty = true;
 	}
 }
@@ -4177,6 +4707,7 @@ static void fetchAccountTab(int tab, bool force)
 	st.contReq = 0;
 	st.error.clear();
 	st.moreError.clear();
+	if (tab == 3) gHistAutoSteps = 0;
 	if (force) st.loaded = false;
 	st.req = gYt.accountBrowse(accountBrowseIdForTab(tab));
 	btLog("ui: library %s loading%s", libraryTabName(tab), force ? " (refresh)" : "");
@@ -4255,6 +4786,11 @@ static std::string selectedBrowseVideoId()
 			const auto& it = gPlaylistItems.page.items[gPlaylistSel];
 			if (!it.isPlaylist && btValidVideoId(it.videoId)) return it.videoId;
 		}
+	}
+	else if (gState == ST_DOWNLOADS)
+	{
+		if (gDownloadsSel >= 0 && gDownloadsSel < (int)gDlItems.size() && btValidVideoId(gDlItems[gDownloadsSel].videoId))
+			return gDlItems[gDownloadsSel].videoId;
 	}
 	return "";
 }
@@ -4366,7 +4902,7 @@ static void moveActiveSel(int dy)
 	}
 	else if (gState == ST_YOU)
 	{
-		int n = gKidsMode ? 2 : (gAuth.signedIn() ? 3 : 2);
+		int n = gKidsMode ? 2 : (gAuth.signedIn() ? 4 : 3);
 		gYouSel = std::max(0, std::min(n - 1, gYouSel + dy));
 		gBottomDirty = true;
 	}
@@ -4396,6 +4932,13 @@ static void moveActiveSel(int dy)
 	else if (gState == ST_PLAYING && gPlayPage == PP_INFO)
 	{
 		gPlayInfoScroll = std::max(0, std::min(gPlayInfoMaxScroll, gPlayInfoScroll + dy));
+		gBottomDirty = true;
+	}
+	else if (gState == ST_DOWNLOADS)
+	{
+		if (gDlItems.empty()) return;
+		gDownloadsSel = std::max(0, std::min((int)gDlItems.size() - 1, gDownloadsSel + dy));
+		clampListTop(gDownloadsTop, gDownloadsSel, (int)gDlItems.size(), LIB_VISIBLE);
 		gBottomDirty = true;
 	}
 	else if (gState == ST_DETAILS)
@@ -4479,6 +5022,14 @@ static void scrollActive(int steps)
 		gPlayCommentsAutoMoreArmed = true;
 		gBottomDirty = true;
 	}
+	else if (gState == ST_DOWNLOADS)
+	{
+		int maxTop = std::max(0, (int)gDlItems.size() - LIB_VISIBLE);
+		gDownloadsTop = std::max(0, std::min(maxTop, gDownloadsTop + steps));
+		if (!gDlItems.empty())
+			gDownloadsSel = std::max(gDownloadsTop, std::min(gDownloadsTop + LIB_VISIBLE - 1, gDownloadsSel));
+		gBottomDirty = true;
+	}
 	else if (gState == ST_DETAILS)
 	{
 		gDetailsScroll = std::max(0, std::min(gDetailsMaxScroll, gDetailsScroll + steps));
@@ -4496,19 +5047,13 @@ static void activateYouRow()
 		return;
 	}
 	bool s = gAuth.signedIn();
-	int n = s ? 3 : 2;
+	(void)s;
+	int n = 4;
 	gYouSel = std::max(0, std::min(n - 1, gYouSel));
-	if (s)
-	{
-		if (gYouSel == 0) openHistory();
-		else if (gYouSel == 1) openLibrary();
-		else sbOpenSettings();
-	}
-	else
-	{
-		if (gYouSel == 0) openLibrary();
-		else sbOpenSettings();
-	}
+	if (gYouSel == 0) openHistory();
+	else if (gYouSel == 1) openLibrary();
+	else if (gYouSel == 2) openDownloads();
+	else sbOpenSettings();
 }
 
 static void activateActiveItem()
@@ -4536,9 +5081,11 @@ static void activateActiveItem()
 	}
 	else if (gState == ST_SUBS)
 	{
+		if (!gAuth.signedIn() && gSubs.page.items.empty()) { openImport(); return; }
 		if (gSubsSel < 0 || gSubsSel >= (int)gSubs.page.items.size()) return;
 		const auto& it = gSubs.page.items[gSubsSel];
-		if (it.isPlaylist) openPlaylist(it.playlistId, it.title);
+		if (it.isChannel) openChannel(it.channelId, ST_SUBS, it.title);
+		else if (it.isPlaylist) openPlaylist(it.playlistId, it.title);
 		else openDetails(it, ST_SUBS);
 	}
 	else if (gState == ST_HISTORY)
@@ -4568,6 +5115,10 @@ static void activateActiveItem()
 		const auto& vec = gPlaylistItems.page.items;
 		if (gPlaylistSel < 0 || gPlaylistSel >= (int)vec.size()) return;
 		openDetails(vec[gPlaylistSel], ST_PLAYLIST);
+	}
+	else if (gState == ST_DOWNLOADS)
+	{
+		activateDownloadItem();
 	}
 	else if (gState == ST_PLAYING && gPlayPage == PP_RELATED)
 	{
@@ -4723,9 +5274,12 @@ static void drawHome()
 	if (gHomeLoading)
 	{
 		addHit(CARD_X, HOME_LIST_Y, CARD_W, HOME_VISIBLE * CARD_PITCH, HA_LIST_DRAG, 0);
-		drawTextCentered(gFBig, gKidsMode ? "Loading Kids feed..." : "Loading feed...", 320, 224, C_ACCENT);
+		drawTextCentered(gFBig, gKidsMode ? "Loading Kids feed..." : (homeIsForYou() ? "Building For You..." : "Loading feed..."),
+		                320, 224, C_ACCENT);
 		if (gKidsMode)
 			drawTextCentered(gFSmall, "Curated videos from trusted kids channels", 320, 256, C_DIM);
+		else if (homeIsForYou())
+			drawTextCentered(gFSmall, "Mixing your imported subscriptions and watch history", 320, 256, C_DIM);
 		else
 			drawTextCentered(gFSmall, gAuth.signedIn() ? "Loading your personalised Home feed from your Google account"
 			                                           : "Non-personalised topic feed from YouTube search", 320, 256, C_DIM);
@@ -4733,7 +5287,8 @@ static void drawHome()
 	else if (!gHomeError.empty() && items.empty())
 	{
 		addHit(CARD_X, HOME_LIST_Y, CARD_W, HOME_VISIBLE * CARD_PITCH, HA_LIST_DRAG, 0);
-		drawTextCentered(gFMed, gKidsMode ? "Could not load Kids feed" : "Could not load feed", 320, 208, C_RED);
+		drawTextCentered(gFMed, gKidsMode ? "Could not load Kids feed" : (homeIsForYou() ? "Could not build For You" : "Could not load feed"),
+		                 320, 208, C_RED);
 		drawTextCentered(gFSmall, fitHead(gFSmall, gHomeError, 580), 320, 234, C_DIM);
 		drawButton(210, 270, 220, 44, "Refresh (Y)", C_ACCENT_BG, C_ACCENT, C_ACCENT, gFMed, HA_DETAILS_REFRESH);
 	}
@@ -4744,6 +5299,11 @@ static void drawHome()
 		{
 			drawTextCentered(gFMed, "No videos for this topic", 320, 220, C_DIM);
 			drawTextCentered(gFSmall, "Try another topic or press Y to refresh.", 320, 246, C_DIM);
+		}
+		else if (homeIsForYou())
+		{
+			drawTextCentered(gFMed, "No recommendations yet", 320, 220, C_DIM);
+			drawTextCentered(gFSmall, "Import subscriptions or history, or press Y to rebuild For You.", 320, 246, C_DIM);
 		}
 		else
 		{
@@ -4872,6 +5432,16 @@ static void drawDetails()
 	bool de = !gKidsMode && gPrefDeArrow && !gExtras.deTitle(gDetailItem.videoId).empty();
 	if (!rl.empty()) drawText(gFSmall, fitHead(gFSmall, rl, de ? 450 : 608), 14, 130, C_DIM);
 	if (de) drawTextRight(gFSmall, "DeArrow title", 624, 130, C_ACCENT);
+	DownloadEntry dlEnt = gKidsMode ? DownloadEntry{} : gDl.statusFor(gDetailItem.videoId);
+	bool dlHave = dlEnt.videoId == gDetailItem.videoId;
+	std::string dlLabel = downloadButtonLabel(dlEnt);
+	bool dlDone = dlHave && dlEnt.state == DownloadState::Done;
+	bool dlFail = dlHave && dlEnt.state == DownloadState::Failed;
+	bool dlBusy = dlHave && (dlEnt.state == DownloadState::Queued || dlEnt.state == DownloadState::Resolving ||
+	                         dlEnt.state == DownloadState::Downloading);
+	SDL_Color dlBg = dlDone ? C_ACCENT_BG : (dlFail ? C_REDBG : C_PANEL2);
+	SDL_Color dlFg = dlDone ? C_ACCENT : (dlFail ? C_RED : (dlBusy ? C_ACCENT : C_TEXT));
+	SDL_Color dlBd = dlDone ? C_ACCENT : (dlFail ? C_RED : (dlBusy ? C_ACCENT_DEEP : C_PANEL2));
 	if (gKidsMode)
 	{
 		drawButton(12, 150, 300, 40, "Play (A)", C_ACCENT_BG, C_ACCENT, C_ACCENT, gFMed, HA_DETAILS_PLAY);
@@ -4879,20 +5449,22 @@ static void drawDetails()
 	}
 	else if (signedIn)
 	{
-		drawButton(12, 150, 200, 40, "Play (A)", C_ACCENT_BG, C_ACCENT, C_ACCENT, gFMed, HA_DETAILS_PLAY);
-		drawButton(220, 150, 200, 40, "Channel (X)", C_PANEL2, C_TEXT, C_PANEL2, gFMed, HA_DETAILS_CHANNEL);
-		drawButton(428, 150, 200, 40, "Refresh (Y)", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_DETAILS_REFRESH);
+		drawButton(12, 150, 158, 40, "Play (A)", C_ACCENT_BG, C_ACCENT, C_ACCENT, gFMed, HA_DETAILS_PLAY);
+		drawButton(176, 150, 150, 40, "Channel (X)", C_PANEL2, C_TEXT, C_PANEL2, gFMed, HA_DETAILS_CHANNEL);
+		drawButton(332, 150, 172, 40, dlLabel, dlBg, dlFg, dlBd, gFMed, HA_DETAILS_DOWNLOAD);
+		drawButton(510, 150, 118, 40, "Refresh (Y)", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_DETAILS_REFRESH);
 	}
 	else
 	{
 		bool liked = isLikedId(gDetailItem.videoId), saved = isSavedId(gDetailItem.videoId);
-		drawButton(12, 150, 160, 40, "Play (A)", C_ACCENT_BG, C_ACCENT, C_ACCENT, gFMed, HA_DETAILS_PLAY);
-		drawButton(178, 150, 150, 40, "Channel (X)", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_DETAILS_CHANNEL);
-		drawButton(334, 150, 88, 40, liked ? "Liked" : "Like", liked ? C_ACCENT_BG : C_PANEL2, liked ? C_ACCENT : C_TEXT,
+		drawButton(12, 150, 90, 40, "Play (A)", C_ACCENT_BG, C_ACCENT, C_ACCENT, gFSmall, HA_DETAILS_PLAY);
+		drawButton(108, 150, 104, 40, "Channel (X)", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_DETAILS_CHANNEL);
+		drawButton(218, 150, 64, 40, liked ? "Liked" : "Like", liked ? C_ACCENT_BG : C_PANEL2, liked ? C_ACCENT : C_TEXT,
 		           liked ? C_ACCENT : C_PANEL2, gFSmall, HA_DETAILS_LIKE);
-		drawButton(428, 150, 88, 40, saved ? "Saved" : "Save", saved ? C_ACCENT_BG : C_PANEL2, saved ? C_ACCENT : C_TEXT,
+		drawButton(288, 150, 64, 40, saved ? "Saved" : "Save", saved ? C_ACCENT_BG : C_PANEL2, saved ? C_ACCENT : C_TEXT,
 		           saved ? C_ACCENT : C_PANEL2, gFSmall, HA_DETAILS_SAVE);
-		drawButton(522, 150, 106, 40, "Refresh (Y)", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_DETAILS_REFRESH);
+		drawButton(358, 150, 150, 40, dlLabel, dlBg, dlFg, dlBd, gFSmall, HA_DETAILS_DOWNLOAD);
+		drawButton(514, 150, 114, 40, "Refresh (Y)", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_DETAILS_REFRESH);
 	}
 	// description box
 	fillRoundBorder(10, 198, 620, 214, 12, C_PANEL2, C_PANEL);
@@ -4928,16 +5500,47 @@ static void drawDetails()
 		drawHints({"A: play   B: back   Y: refresh   Up/Down: scroll", "L3: parent controls   Touch: buttons, drag description   SELECT: quit"});
 	else
 		drawHints(signedIn
-			? std::vector<std::string>{"A: play   X: channel   B: back   Y: refresh   Up/Down: scroll", "L3: settings   Touch: dock, buttons, drag description   SELECT: quit"}
-			: std::vector<std::string>{"A: play   X: channel   L2: like   R2: save   B: back   Y: refresh", "Up/Down: scroll   L3: settings   Touch: dock, buttons, drag description   SELECT: quit"});
+			? std::vector<std::string>{"A: play   X: channel   R: download   B: back   Y: refresh   Up/Down: scroll", "L3: settings   Touch: dock, buttons, drag description   SELECT: quit"}
+			: std::vector<std::string>{"A: play   X: channel   L2: like   R2: save   R: download   B: back   Y: refresh", "Up/Down: scroll   L3: settings   Touch: dock, buttons, drag description   SELECT: quit"});
 }
 
 // ---------- Channel ----------
+static bool channelIdLooksValid(const std::string& id)
+{
+	if (id.size() != 24 || id.compare(0, 2, "UC") != 0) return false;
+	for (size_t i = 2; i < id.size(); i++)
+	{
+		unsigned char c = (unsigned char)id[i];
+		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+			return false;
+	}
+	return true;
+}
+
+static void toggleLocalSubscription()
+{
+	if (gAuth.signedIn() || gKidsMode || gState != ST_CHANNEL) return;
+	std::string cid = !gChannelShownId.empty() ? gChannelShownId : gChannel.channelId;
+	if (!channelIdLooksValid(cid)) return;
+	std::string title = !gChannel.title.empty() ? gChannel.title : cid;
+	bool subbed = gProfile.toggleSubscription(cid, title);
+	btLog("ui: local subscription %s %s", subbed ? "on" : "off", cid.c_str());
+	gBottomDirty = true;
+}
+
 static void drawChannel()
 {
 	gHits.clear();
 	drawTopBar("Channel", false);
-	drawText(gFBig, fitHead(gFBig, gChannel.title.empty() ? gChannel.channelId : gChannel.title, 520), 14, 46, C_TEXT);
+	bool localSubs = !gAuth.signedIn() && !gKidsMode && channelIdLooksValid(gChannelShownId);
+	std::string ctitle = fitHead(gFBig, gChannel.title.empty() ? gChannel.channelId : gChannel.title, localSubs ? 504 : 520);
+	drawText(gFBig, ctitle, 14, 46, C_TEXT);
+	if (localSubs)
+	{
+		bool subbed = gProfile.isSubscribed(gChannelShownId);
+		drawButton(532, 42, 96, 28, subbed ? "Subscribed" : "Subscribe", subbed ? C_ACCENT_BG : C_PANEL2,
+		           subbed ? C_ACCENT : C_TEXT, subbed ? C_ACCENT : C_PANEL2, gFSmall, HA_CHANNEL_LOCAL_SUB);
+	}
 	std::string meta = gChannel.subscribers;
 	if (!gChannel.channelId.empty()) meta += (meta.empty() ? "" : " - ") + gChannel.channelId;
 	drawText(gFSmall, fitHead(gFSmall, meta, 608), 14, 70, C_ACCENT);
@@ -4970,10 +5573,16 @@ static void drawChannel()
 		            gChannelAppending, !gChannelError.empty());
 	}
 	bool channelMore = channelHasMore() || gChannelAppending;
-	drawHints({
-		hintWithMore("D-pad: select   A: open   START: play   B: back   X: search   Y: refresh", channelMore),
-		"L: Library   L3: settings   Touch: dock, cards, swipe   SELECT: quit"
-	});
+	if (!gAuth.signedIn() && !gKidsMode)
+		drawHints({
+			hintWithMore("D-pad: select   A: open   START: play   B: back   X: search   Y: refresh   L2: subscribe", channelMore),
+			"L: Library   L3: settings   Touch: dock, cards, subscribe, swipe   SELECT: quit"
+		});
+	else
+		drawHints({
+			hintWithMore("D-pad: select   A: open   START: play   B: back   X: search   Y: refresh", channelMore),
+			"L: Library   L3: settings   Touch: dock, cards, swipe   SELECT: quit"
+		});
 }
 
 // ---------- You: History, Library, Settings ----------
@@ -4989,6 +5598,29 @@ static void drawSubs()
 {
 	gHits.clear();
 	drawTopBar("Subscriptions", false);
+	if (!gAuth.signedIn())
+	{
+		const auto& lv = gSubs.page.items;
+		if (lv.empty())
+		{
+			drawListMessage("No subscriptions yet", "Import your YouTube subscriptions from Google Takeout.", C_DIM, false,
+			                PAGE_LIST_Y, PAGE_VISIBLE);
+			drawButton(190, 278, 260, 44, "Import YouTube data", C_ACCENT, C_DARK, C_ACCENT, gFMed, HA_IMPORT_OPEN);
+			drawHints({"B: back   X: search   L3: settings", "Touch: Import button, dock   SELECT: quit"});
+		}
+		else
+		{
+			gSubsSel = std::max(0, std::min((int)lv.size() - 1, gSubsSel));
+			clampListTop(gSubsTop, gSubsSel, (int)lv.size(), PAGE_VISIBLE);
+			drawCardList(lv, gSubsSel, gSubsTop, PAGE_LIST_Y, PAGE_VISIBLE);
+			char cnt[64];
+			snprintf(cnt, sizeof cnt, "%zu imported channels", lv.size());
+			drawTextRight(gFSmall, cnt, 618, 44, C_DIM);
+			drawHints({"D-pad: select   A: open channel   B: back   X: search   Y: refresh",
+			           "L3: settings   Touch: dock, cards, swipe   SELECT: quit"});
+		}
+		return;
+	}
 	const auto& vec = gSubs.page.items;
 	if (gSubs.loading && vec.empty())
 		drawListMessage("Loading subscriptions...", "From your signed-in YouTube account", C_ACCENT, false, PAGE_LIST_Y, PAGE_VISIBLE);
@@ -5016,6 +5648,29 @@ static void drawHistory()
 {
 	gHits.clear();
 	drawTopBar("History", false);
+	if (!gAuth.signedIn())
+	{
+		const auto& lv = gHist.page.items;
+		if (lv.empty())
+		{
+			drawListMessage("No history yet", "Watch videos here or import your YouTube watch history.", C_DIM, false,
+			                PAGE_LIST_Y, PAGE_VISIBLE);
+			drawButton(190, 278, 260, 44, "Import YouTube data", C_ACCENT, C_DARK, C_ACCENT, gFMed, HA_IMPORT_OPEN);
+			drawHints({"B: back   X: search   L3: settings", "Touch: Import button, dock   SELECT: quit"});
+		}
+		else
+		{
+			gHistSel = std::max(0, std::min((int)lv.size() - 1, gHistSel));
+			clampListTop(gHistTop, gHistSel, (int)lv.size(), PAGE_VISIBLE);
+			drawCardList(lv, gHistSel, gHistTop, PAGE_LIST_Y, PAGE_VISIBLE);
+			char cnt[64];
+			snprintf(cnt, sizeof cnt, "%zu videos", lv.size());
+			drawTextRight(gFSmall, cnt, 618, 44, C_DIM);
+			drawHints({"D-pad: select   A: open   START: play   B: back   X: search   Y: refresh",
+			           "L3: settings   Touch: dock, cards, swipe   SELECT: quit"});
+		}
+		return;
+	}
 	const auto& vec = gHist.page.items;
 	if (gHist.loading && vec.empty())
 		drawListMessage("Loading watch history...", "From your signed-in YouTube account", C_ACCENT, false, PAGE_LIST_Y, PAGE_VISIBLE);
@@ -5099,43 +5754,54 @@ static void drawYou()
 	}
 	else
 	{
-		drawText(gFBig, "Not signed in", 112, 64, C_TEXT);
-		drawText(gFSmall, "Sign in to personalise Home, Subscriptions and History.", 112, 92, C_DIM);
-		drawText(gFSmall, "History and Subscriptions stay hidden until you sign in.", 112, 116, C_DIM);
-		addHit(12, 48, 616, 104, HA_YOU_SIGNIN);
-		drawButton(500, 80, 108, 38, "Sign in", C_ACCENT, C_DARK, C_ACCENT, gFMed, HA_YOU_SIGNIN);
+		drawText(gFBig, "Not signed in", 112, 58, C_TEXT);
+		drawText(gFSmall, fitHead(gFSmall, "Sign in to sync YouTube, or import", 300), 112, 86, C_DIM);
+		drawText(gFSmall, fitHead(gFSmall, "Takeout data without an account.", 300), 112, 106, C_DIM);
+		drawButton(436, 62, 172, 34, "Sign in", C_PANEL2, C_TEXT, C_PANEL2, gFMed, HA_YOU_SIGNIN);
+		drawButton(436, 102, 172, 34, "Import YouTube", C_ACCENT, C_DARK, C_ACCENT, gFMed, HA_IMPORT_OPEN);
 	}
 	struct YouRow { BtIcon icon; const char* title; const char* sub; int action; };
-	YouRow rows[3];
+	YouRow rows[4];
 	int count = 0;
 	if (s)
 	{
 		rows[count++] = {IC_HISTORY, "History", "Videos you've watched on YouTube", HA_YOU_HISTORY};
 		rows[count++] = {IC_LIBRARY, "Library", "Your YouTube playlists", HA_YOU_LIBRARY};
+		rows[count++] = {IC_DOWNLOAD, "Downloads", "Videos saved on this device for offline viewing", HA_YOU_DOWNLOADS};
 		rows[count++] = {IC_SETTINGS, "Settings", "SponsorBlock, features and account", HA_YOU_SETTINGS};
 	}
 	else
 	{
+		rows[count++] = {IC_HISTORY, "History", "Local watch history and imported YouTube history", HA_YOU_HISTORY};
 		rows[count++] = {IC_LIBRARY, "Library", "Liked and Saved videos on this device", HA_YOU_LIBRARY};
-		rows[count++] = {IC_SETTINGS, "Settings", "SponsorBlock, features and account", HA_YOU_SETTINGS};
+		rows[count++] = {IC_DOWNLOAD, "Downloads", "Videos saved on this device for offline viewing", HA_YOU_DOWNLOADS};
+		rows[count++] = {IC_SETTINGS, "Settings", "SponsorBlock, imports and account", HA_YOU_SETTINGS};
 	}
 	gYouCount = count;
 	gYouSel = std::max(0, std::min(count - 1, gYouSel));
+	// Compact rows so 4 rows fit above the dock.
+	const int rowY = 162, rowH = 58, rowPitch = 64;
 	for (int i = 0; i < count; i++)
 	{
-		int y = 168 + i * 72;
+		int y = rowY + i * rowPitch;
 		bool sel = gYouSel == i;
-		fillRoundBorder(12, y, 616, 64, 12, sel ? C_ACCENT : C_PANEL2, sel ? C_PANEL2 : C_PANEL);
-		drawIcon(rows[i].icon, 30, y + 18, 28, sel ? C_ACCENT : C_TEXT);
-		drawText(gFBig, rows[i].title, 76, y + 9, C_TEXT);
-		drawText(gFSmall, rows[i].sub, 76, y + 36, C_DIM);
-		drawIcon(IC_CHEVRON, 594, y + 21, 20, sel ? C_ACCENT : C_DIM);
-		addHit(12, y, 616, 64, rows[i].action);
+		fillRoundBorder(12, y, 616, rowH, 12, sel ? C_ACCENT : C_PANEL2, sel ? C_PANEL2 : C_PANEL);
+		drawIcon(rows[i].icon, 30, y + 15, 28, sel ? C_ACCENT : C_TEXT);
+		drawText(gFBig, rows[i].title, 76, y + 6, C_TEXT);
+		drawText(gFSmall, fitHead(gFSmall, rows[i].sub, 496), 76, y + 31, C_DIM);
+		drawIcon(IC_CHEVRON, 594, y + 19, 20, sel ? C_ACCENT : C_DIM);
+		addHit(12, y, 616, rowH, rows[i].action);
 	}
-	drawHints({
-		"D-pad: select   A: open   B: back to Home   X: search   L3: settings",
-		"Touch: rows, dock, Search   SELECT: quit"
-	});
+	if (s)
+		drawHints({
+			"D-pad: select   A: open   B: back to Home   X: search   L3: settings",
+			"Touch: rows, dock, Search   SELECT: quit"
+		});
+	else
+		drawHints({
+			"D-pad: select   A: open   B: back to Home   X: search   Y: import",
+			"L3: settings   Touch: rows, Import, dock, Search   SELECT: quit"
+		});
 }
 
 // ---------- Library (YouTube playlists when signed in; local Liked / Saved when signed out) ----------
@@ -5219,6 +5885,471 @@ static void drawPlaylist()
 	});
 }
 
+// ---------- Downloads (offline saved videos; stored only on this device) ----------
+static std::string formatBytes(long long bytes)
+{
+	if (bytes < 0) bytes = 0;
+	char b[48];
+	if (bytes >= 1024LL * 1024 * 1024) snprintf(b, sizeof b, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
+	else if (bytes >= 1024LL * 1024) snprintf(b, sizeof b, "%.1f MB", bytes / (1024.0 * 1024.0));
+	else if (bytes >= 1024) snprintf(b, sizeof b, "%lld KB", (bytes + 512) / 1024);
+	else snprintf(b, sizeof b, "%lld B", bytes);
+	return b;
+}
+
+static int parseDurationSec(const std::string& s)
+{
+	int total = 0;
+	bool any = false;
+	for (size_t i = 0; i < s.size();)
+	{
+		if (s[i] >= '0' && s[i] <= '9')
+		{
+			int v = 0;
+			while (i < s.size() && s[i] >= '0' && s[i] <= '9') { v = v * 10 + (s[i] - '0'); i++; }
+			total = total * 60 + v;
+			any = true;
+		}
+		else i++;
+	}
+	return any && total > 0 ? total : 0;
+}
+
+static std::string downloadButtonLabel(const DownloadEntry& e)
+{
+	if (e.videoId.empty()) return "Download (R)";
+	switch (e.state)
+	{
+	case DownloadState::Queued: return "Queued";
+	case DownloadState::Resolving: return "Preparing...";
+	case DownloadState::Downloading:
+	{
+		char b[32];
+		snprintf(b, sizeof b, "Saving %d%%", std::max(0, std::min(99, e.progress)));
+		return b;
+	}
+	case DownloadState::Done: return "Downloaded";
+	case DownloadState::Failed: return "Retry (R)";
+	}
+	return "Download (R)";
+}
+
+static void syncDownloadList()
+{
+	gDlItems = gDl.snapshot();
+	if (gDlItems.empty())
+	{
+		gDownloadsSel = 0;
+		gDownloadsTop = 0;
+		return;
+	}
+	gDownloadsSel = std::max(0, std::min((int)gDlItems.size() - 1, gDownloadsSel));
+	clampListTop(gDownloadsTop, gDownloadsSel, (int)gDlItems.size(), LIB_VISIBLE);
+}
+
+static void openImport()
+{
+	if (gKidsMode) { btLog("kids: blocked import"); return; }
+	if (gAuth.signedIn()) { btLog("import: already signed in; skipped"); return; }
+	if (gState == ST_IMPORT) return;
+	if (!isBrowsingState(gState)) return;
+	gDockFocus = -1;
+	navPush(gState);
+	gState = ST_IMPORT;
+	gImportClearConfirmUntil = 0;
+	gImportNotice.clear();
+	gImportNoticeUntil = 0;
+	gProfile.startImportSession((int)getpid());
+	gBottomDirty = true;
+	btLog("ui: import open");
+}
+
+static void openDownloads()
+{
+	if (gKidsMode) { btLog("kids: blocked downloads"); return; }
+	if (gState == ST_DOWNLOADS) return;
+	if (!isBrowsingState(gState)) return;
+	gDockFocus = -1;
+	navPush(gState);
+	gState = ST_DOWNLOADS;
+	gDownloadsSel = 0;
+	gDownloadsTop = 0;
+	syncDownloadList();
+	gBottomDirty = true;
+	btLog("ui: downloads open count=%zu", gDlItems.size());
+}
+
+static void downloadFromDetails()
+{
+	if (gKidsMode) { btLog("kids: blocked download"); return; }
+	if (gState != ST_DETAILS) return;
+	const std::string id = gDetailItem.videoId;
+	if (!btValidVideoId(id)) return;
+	DownloadEntry cur = gDl.statusFor(id);
+	if (cur.videoId == id)
+	{
+		if (cur.state == DownloadState::Done) { btLog("dl: already saved %s", id.c_str()); return; }
+		if (cur.state == DownloadState::Queued || cur.state == DownloadState::Resolving ||
+		    cur.state == DownloadState::Downloading)
+		{
+			btLog("dl: already active %s", id.c_str());
+			return;
+		}
+	}
+	std::string title = !gDetails.title.empty() ? gDetails.title : gDetailItem.title;
+	if (title.empty()) title = id;
+	std::string channel = !gDetails.channel.empty() ? gDetails.channel : gDetailItem.channel;
+	bool ok = gDl.request(id, title, channel, gDetailItem.duration, gQuality);
+	syncDownloadList();
+	gBottomDirty = true;
+	btLog("dl: request %s -> %d (quality=%dp)", id.c_str(), ok ? 1 : 0, gQuality);
+}
+
+static void showOfflineFileError(const DownloadEntry& e, const std::string& msg)
+{
+	gPlaybackReturn = ST_DOWNLOADS;
+	gOfflinePlayback = true;
+	gOfflineQuality = e.quality;
+	gOfflineVideoPath = e.videoPath;
+	gOfflineAudioPath = e.audioPath;
+	gMedia = ResolvedMedia{};
+	gMedia.videoId = e.videoId;
+	gMedia.title = e.title;
+	gMedia.uploader = e.channel;
+	gMedia.duration = (double)parseDurationSec(e.duration);
+	gMedia.videoUrl = e.videoPath;
+	gMedia.audioUrl = e.audioPath;
+	gQualityMenu = false;
+	gVideoNeedsRedraw = false;
+	gMediaLoaded = false;
+	gState = ST_ERROR;
+	gErrorMsg = msg;
+	clearTopScreen();
+	gTopArtShown.clear();
+	gBottomDirty = true;
+}
+
+static void playDownloadedItem(const DownloadEntry& e)
+{
+	if (gKidsMode) { btLog("kids: blocked offline playback"); return; }
+	if (!btValidVideoId(e.videoId) || e.state != DownloadState::Done) return;
+	struct stat vs, as;
+	if (e.videoPath.empty() || stat(e.videoPath.c_str(), &vs) != 0 || !S_ISREG(vs.st_mode) || vs.st_size <= 0)
+	{
+		btLog("dl: saved video file missing for %s", e.videoId.c_str());
+		showOfflineFileError(e, "Saved video file is missing. Go back and download it again.");
+		return;
+	}
+	if (!e.audioPath.empty() && (stat(e.audioPath.c_str(), &as) != 0 || !S_ISREG(as.st_mode) || as.st_size <= 0))
+	{
+		btLog("dl: saved audio file missing for %s", e.videoId.c_str());
+		showOfflineFileError(e, "Saved audio file is missing. Go back and download it again.");
+		return;
+	}
+	ResolvedMedia m;
+	m.videoId = e.videoId;
+	m.canonicalUrl = "https://www.youtube.com/watch?v=" + e.videoId;
+	m.title = displayTitleFor(e.videoId, e.title.empty() ? e.videoId : e.title);
+	m.uploader = e.channel;
+	m.duration = (double)parseDurationSec(e.duration);
+	m.videoUrl = e.videoPath;
+	m.audioUrl = e.audioPath;
+	gPlaybackReturn = ST_DOWNLOADS;
+	gOfflinePlayback = true;
+	gOfflineQuality = e.quality;
+	gOfflineVideoPath = e.videoPath;
+	gOfflineAudioPath = e.audioPath;
+	gMedia = m;
+	gUrlText = m.canonicalUrl;
+	gCanonical = m.canonicalUrl;
+	gResumeSeconds = 0;
+	gPlayDetails = YtDetails{};
+	gPlayDetails.videoId = e.videoId;
+	gPlayDetails.title = m.title;
+	gPlayDetails.channel = e.channel;
+	gPlayDetailsReq = 0;
+	gPlayPage = PP_CONTROLS;
+	gPlayInfoScroll = 0;
+	gPlayRelSel = 0;
+	gPlayRelTop = 0;
+	btLog("dl: play offline %s quality=%dp bytes=%lld", e.videoId.c_str(), e.quality, e.bytes);
+	triggerPlay();
+}
+
+static void activateDownloadItem()
+{
+	if (gKidsMode) return;
+	if (gDownloadsSel < 0 || gDownloadsSel >= (int)gDlItems.size()) return;
+	DownloadEntry e = gDlItems[gDownloadsSel];
+	if (e.state == DownloadState::Done)
+	{
+		playDownloadedItem(e);
+		return;
+	}
+	if (e.state == DownloadState::Failed)
+	{
+		bool ok = gDl.request(e.videoId, e.title, e.channel, e.duration, e.quality);
+		syncDownloadList();
+		gBottomDirty = true;
+		btLog("dl: retry %s -> %d", e.videoId.c_str(), ok ? 1 : 0);
+	}
+}
+
+static void deleteDownloadAt(int idx)
+{
+	if (gKidsMode) return;
+	if (idx < 0 || idx >= (int)gDlItems.size()) return;
+	DownloadEntry e = gDlItems[idx];
+	bool active = e.state == DownloadState::Queued || e.state == DownloadState::Resolving ||
+	              e.state == DownloadState::Downloading;
+	gDl.remove(e.videoId);
+	syncDownloadList();
+	if (!gDlItems.empty())
+	{
+		gDownloadsSel = std::max(0, std::min((int)gDlItems.size() - 1, idx));
+		clampListTop(gDownloadsTop, gDownloadsSel, (int)gDlItems.size(), LIB_VISIBLE);
+	}
+	gBottomDirty = true;
+	btLog("dl: %s %s", active ? "cancel" : "delete", e.videoId.c_str());
+}
+
+static void drawDownloadProgress(int x, int y, int w, int h, int pct, bool indeterminate, long long now)
+{
+	fillRoundRect(x, y, w, h, h / 2, C_PANEL2);
+	if (indeterminate)
+	{
+		int seg = std::max(18, w / 4);
+		int span = std::max(1, w - seg);
+		int pos = (int)((now / 6) % (long long)(span * 2));
+		if (pos > span) pos = span * 2 - pos;
+		fillRoundRect(x + pos, y, seg, h, h / 2, C_ACCENT);
+	}
+	else
+	{
+		pct = std::max(0, std::min(100, pct));
+		int fw = (int)lround(w * pct / 100.0);
+		if (fw > 0) fillRoundRect(x, y, std::max(h, fw), h, h / 2, C_ACCENT);
+	}
+}
+
+static std::string downloadErrorText(const std::string& err)
+{
+	std::string low;
+	low.reserve(err.size());
+	for (char c : err)
+		low += (char)((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c);
+	if (low.find("unavailable") != std::string::npos) return "Video unavailable";
+	if (low.find("private video") != std::string::npos) return "Private video";
+	if (low.find("live streams") != std::string::npos || low.find("live videos") != std::string::npos ||
+	    low.find("upcoming") != std::string::npos)
+		return "Live streams can't be saved";
+	if (low.find("too large") != std::string::npos) return "File is too large to save";
+	if (low.find("free space") != std::string::npos) return "Not enough free storage";
+	if (low.find("no downloadable") != std::string::npos) return "No downloadable streams found";
+	if (low.find("timed out") != std::string::npos || low.find("timeout") != std::string::npos) return "Video lookup timed out";
+	if (low.find("403") != std::string::npos || low.find("410") != std::string::npos || low.find("restricted") != std::string::npos)
+		return "Video is restricted";
+	if (low.find("network") != std::string::npos || low.find("download error") != std::string::npos ||
+	    low.find("connect") != std::string::npos)
+		return "Network error";
+	if (low.find("cancelled") != std::string::npos) return "Download cancelled";
+	if (low.find("could not resolve") != std::string::npos || low.find("extractor failed") != std::string::npos)
+		return "Could not resolve video";
+	return "Download failed";
+}
+
+static void drawDownloadRow(const DownloadEntry& e, int idx, int x, int y, int w, bool selected, long long now)
+{
+	SDL_Color bg = selected ? C_PANEL2 : C_PANEL;
+	fillRoundBorder(x, y, w, CARD_H, 12, selected ? C_ACCENT : C_PANEL2, bg);
+	int tx = x + 4, ty = y + 4, tw = 96, th = 54;
+	fillRoundRect(tx, ty, tw, th, 8, C_BG);
+	if (btValidVideoId(e.videoId))
+	{
+		gThumbs.ensureSmall(e.videoId);
+		SDL_Texture* tex = gThumbs.smallTexture(e.videoId, gRen);
+		if (tex) drawRoundedTexture(tex, tx, ty, tw, th, 8, bg);
+		else drawIcon(IC_DOWNLOAD, tx + tw / 2 - 15, ty + th / 2 - 15, 30, C_DIM);
+	}
+	else drawIcon(IC_DOWNLOAD, tx + tw / 2 - 15, ty + th / 2 - 15, 30, C_DIM);
+	int bx = x + 108;
+	int bw = w - 212; // reserve the right side for the Delete/Cancel button
+	std::string title = displayTitleFor(e.videoId, e.title.empty() ? e.videoId : e.title);
+	auto lines = wrapText(gFMed, title, bw);
+	bool hasBar = e.state == DownloadState::Queued || e.state == DownloadState::Resolving ||
+	              e.state == DownloadState::Downloading;
+	int titleStep = hasBar ? 18 : 19;
+	for (size_t i = 0; i < lines.size() && i < 2; i++)
+		drawText(gFMed, lines[i], bx, y + (hasBar ? 2 : 3) + (int)i * titleStep, C_TEXT);
+	std::string meta;
+	SDL_Color metaCol = C_DIM;
+	bool showBar = false, indeterminate = false;
+	int barPct = 0;
+	switch (e.state)
+	{
+	case DownloadState::Queued:
+		meta = "Queued - waiting to start";
+		showBar = true;
+		indeterminate = true;
+		break;
+	case DownloadState::Resolving:
+		meta = "Preparing - finding downloadable streams...";
+		showBar = true;
+		indeterminate = true;
+		break;
+	case DownloadState::Downloading:
+	{
+		meta = "Saving " + std::to_string(e.progress) + "%";
+		if (e.bytesDone > 0 && e.totalBytes > e.bytesDone) meta += "  -  " + formatBytes(e.bytesDone) + " of " + formatBytes(e.totalBytes);
+		else if (e.bytesDone > 0) meta += "  -  " + formatBytes(e.bytesDone);
+		metaCol = C_ACCENT;
+		showBar = true;
+		barPct = e.progress;
+		break;
+	}
+	case DownloadState::Failed:
+		meta = "Failed: " + downloadErrorText(e.error);
+		metaCol = C_RED;
+		break;
+	case DownloadState::Done:
+	default:
+		if (!e.channel.empty()) meta = e.channel;
+		if (!e.duration.empty()) meta += (meta.empty() ? "" : "  -  ") + e.duration;
+		meta += (meta.empty() ? "" : "  -  ") + std::to_string(e.quality) + "p";
+		meta += "  -  " + formatBytes(e.bytes);
+		break;
+	}
+	drawText(gFSmall, fitHead(gFSmall, meta, bw), bx, showBar ? y + 39 : y + 43, metaCol);
+	if (showBar) drawDownloadProgress(bx, y + 56, bw, 4, barPct, indeterminate, now);
+	bool removeStyle = e.state == DownloadState::Done || e.state == DownloadState::Failed;
+	const char* actLabel = e.state == DownloadState::Done ? "Delete" : (e.state == DownloadState::Failed ? "Remove" : "Cancel");
+	SDL_Color actCol = removeStyle ? C_RED : C_ACCENT;
+	drawButton(x + w - 96, y + 16, 86, 30, actLabel, C_PANEL2, actCol, selected ? actCol : C_PANEL2, gFSmall,
+	           HA_DOWNLOAD_DELETE, idx);
+}
+
+static void drawDownloads()
+{
+	if (gKidsMode) return;
+	gHits.clear();
+	drawTopBar("Downloads", false);
+	syncDownloadList();
+	long long used = 0;
+	int doneCount = 0, activeCount = 0;
+	for (const auto& e : gDlItems)
+	{
+		if (e.state == DownloadState::Done) { used += e.bytes; doneCount++; }
+		else if (e.state != DownloadState::Failed) activeCount++;
+	}
+	std::string summary = std::to_string(doneCount) + (doneCount == 1 ? " video saved" : " videos saved");
+	if (activeCount > 0) summary += "  -  " + std::to_string(activeCount) + " active";
+	summary += "  -  " + formatBytes(used) + " used  -  " + formatBytes(gDl.freeBytes()) + " free";
+	drawText(gFSmall, fitHead(gFSmall, summary, 604), 14, 54, C_DIM);
+	if (gDlItems.empty())
+	{
+		drawListMessage("No downloads yet", "Open a video's Details page and press R or tap Download.", C_DIM, false,
+		                LIB_LIST_Y, LIB_VISIBLE);
+		drawHints({"D-pad: select   A/START: play offline   X: delete/cancel   B: back",
+		           "L3: settings   Touch: rows, Delete, dock   SELECT: quit"});
+		return;
+	}
+	gDownloadsSel = std::max(0, std::min((int)gDlItems.size() - 1, gDownloadsSel));
+	clampListTop(gDownloadsTop, gDownloadsSel, (int)gDlItems.size(), LIB_VISIBLE);
+	addHit(CARD_X, LIB_LIST_Y, CARD_W, LIB_VISIBLE * CARD_PITCH, HA_LIST_DRAG, 0);
+	long long now = btNowMs();
+	for (int row = 0; row < LIB_VISIBLE; row++)
+	{
+		int idx = gDownloadsTop + row;
+		if (idx < 0 || idx >= (int)gDlItems.size()) break;
+		int cy = LIB_LIST_Y + row * CARD_PITCH;
+		addHit(CARD_X, cy, CARD_W, CARD_H, HA_CARD, idx);
+		drawDownloadRow(gDlItems[idx], idx, CARD_X, cy, CARD_W, idx == gDownloadsSel, now);
+	}
+	const DownloadEntry& sel = gDlItems[gDownloadsSel];
+	std::string h1;
+	if (sel.state == DownloadState::Done) h1 = "D-pad: select   A/START: play offline   X: delete   B: back";
+	else if (sel.state == DownloadState::Failed) h1 = "D-pad: select   A/START: retry   X: remove   B: back";
+	else h1 = "D-pad: select   X: cancel download   B: back";
+	drawHints({h1, "L3: settings   Touch: rows, Delete, dock   SELECT: quit"});
+}
+
+static void drawImport()
+{
+	gHits.clear();
+	drawTopBar("Import from YouTube", false);
+	drawText(gFSmall, fitHead(gFSmall, "Import subscriptions & watch history without signing in.", 604), 14, 47, C_DIM);
+	std::string phase = gProfile.importPhase();
+	std::string url = gProfile.importUrl();
+	std::string msg = gProfile.importMessage();
+	long long now = btNowMs();
+	bool has = gProfile.hasData();
+	fillRoundBorder(12, 66, 616, 76, 14, url.empty() ? C_PANEL2 : C_ACCENT, C_PANEL);
+	if (url.empty())
+	{
+		std::string line = phase == "starting" ? "Starting local upload page..." : (msg.empty() ? "Preparing upload page..." : msg);
+		drawTextCentered(gFMed, fitHead(gFMed, line, 580), 320, 92, phase == "error" ? C_RED : C_ACCENT);
+	}
+	else
+	{
+		drawTextCentered(gFSmall, "On your phone or PC (same Wi-Fi), open:", 320, 73, C_DIM);
+		drawTextCentered(gFBig, fitHead(gFBig, url, 580), 320, 100, C_ACCENT);
+	}
+	drawText(gFSmall, fitHead(gFSmall, "1. takeout.google.com > YouTube and YouTube Music.", 604), 14, 152, C_TEXT);
+	drawText(gFSmall, fitHead(gFSmall, "2. All YouTube data included > Deselect all > tick History + Subscriptions.", 604), 14, 171, C_TEXT);
+	drawText(gFSmall, fitHead(gFSmall, "3. Next step > Multiple formats: History = JSON (or HTML) > Create export.", 604), 14, 190, C_TEXT);
+	drawText(gFSmall, fitHead(gFSmall, "4. Download ZIP and upload above (or subscriptions.csv / watch-history.json).", 604), 14, 209, C_DIM);
+	if (phase == "parsing")
+		drawTextCentered(gFMed, fitHead(gFMed, msg.empty() ? "Parsing uploaded file..." : msg, 600), 320, 240, C_ACCENT);
+	else if (phase == "error" && !url.empty())
+	{
+		auto el = wrapText(gFSmall, msg, 600);
+		for (size_t i = 0; i < el.size() && i < 2; i++)
+			drawTextCentered(gFSmall, el[i], 320, 232 + (int)i * 18, C_RED);
+	}
+	else if (!gProfile.lastImportMessage().empty())
+		drawTextCentered(gFMed, fitHead(gFMed, gProfile.lastImportMessage(), 600), 320, 240, C_ACCENT);
+	else
+		drawTextCentered(gFSmall, "Waiting for your Takeout upload...", 320, 240, C_DIM);
+	if (!gImportNotice.empty() && now < gImportNoticeUntil)
+		drawTextCentered(gFSmall, fitHead(gFSmall, gImportNotice, 600), 320, 262, C_ACCENT);
+	char buf[160];
+	snprintf(buf, sizeof buf, "Saved locally: %zu subscriptions, %zu history items", gProfile.subsCount(),
+	         gProfile.historyCount());
+	drawTextCentered(gFSmall, buf, 320, 282, C_TEXT);
+	std::string rline;
+	SDL_Color rc = C_DIM;
+	if (!has)
+		rline = "Import data to enable For You recommendations";
+	else if (gProfile.recBuilding())
+	{
+		rline = "Building For You recommendations...";
+		rc = C_ACCENT;
+	}
+	else if (!gProfile.recError().empty())
+	{
+		rline = "For You: " + gProfile.recError();
+		rc = C_RED;
+	}
+	else if (gProfile.recCount() > 0)
+	{
+		snprintf(buf, sizeof buf, "For You ready: %zu recommended videos", gProfile.recCount());
+		rline = buf;
+		rc = C_ACCENT;
+	}
+	else
+		rline = "For You not built yet - press Rebuild For You";
+	drawTextCentered(gFSmall, fitHead(gFSmall, rline, 600), 320, 302, rc);
+	bool confirmClear = gImportClearConfirmUntil && now < gImportClearConfirmUntil;
+	drawButton(12, 330, 196, 38, "Rebuild For You", has ? C_PANEL2 : C_PANEL, has ? C_TEXT : C_DIM,
+	           (has && !gProfile.recBuilding()) ? C_ACCENT : C_PANEL2, gFSmall, HA_IMPORT_REBUILD);
+	drawButton(218, 330, 196, 38, confirmClear ? "Tap again to clear" : "Clear imported data", C_PANEL2,
+	           has ? C_RED : C_DIM, confirmClear ? C_RED : C_PANEL2, gFSmall, HA_IMPORT_CLEAR);
+	drawButton(426, 330, 202, 38, "Back (B)", C_PANEL2, C_TEXT, C_PANEL2, gFMed, HA_IMPORT_BACK);
+	if (url.empty() && (phase == "error" || phase == "idle"))
+		drawButton(190, 376, 260, 34, "Retry upload page", C_ACCENT_BG, C_ACCENT, C_ACCENT, gFSmall, HA_IMPORT_RETRY);
+	drawHints({"B: back   Y: rebuild For You   Import is local to this device", "Touch: Rebuild, Clear, Back, dock   SELECT: quit"});
+}
+
 static void drawEnded()
 {
 	gHits.clear();
@@ -5230,8 +6361,11 @@ static void drawEnded()
 	drawTextCentered(gFBig, "Playback finished", 320, 126, C_ACCENT);
 	drawButton(74, 200, 230, 64, "Replay (A)", C_ACCENT_BG, C_ACCENT, C_ACCENT, gFMed, HA_REPLAY);
 	bool backToIdleUrl = gPlaybackReturn == ST_IDLE || gPlaybackReturn == ST_SB_SETTINGS;
-	drawButton(336, 200, 230, 64, backToIdleUrl ? "Edit URL (B)" : "Back (B)", C_PANEL2, C_TEXT, C_PANEL2, gFMed, HA_EDIT);
-	drawHints({backToIdleUrl ? "A: replay   B: edit URL   SELECT: quit" : "A: replay   B: back to browsing   SELECT: quit"});
+	std::string backLabel = gOfflinePlayback ? "Back to Downloads (B)" : (backToIdleUrl ? "Edit URL (B)" : "Back (B)");
+	drawButton(336, 200, 230, 64, backLabel, C_PANEL2, C_TEXT, C_PANEL2, gFMed, HA_EDIT);
+	if (gOfflinePlayback) drawHints({"A: replay   B: back to Downloads   SELECT: quit"});
+	else if (backToIdleUrl) drawHints({"A: replay   B: edit URL   SELECT: quit"});
+	else drawHints({"A: replay   B: back to browsing   SELECT: quit"});
 }
 
 static void drawError()
@@ -5246,18 +6380,25 @@ static void drawError()
 		drawText(gFMed, lines[i], 20, y, C_TEXT);
 		y += 21;
 	}
-	drawText(gFSmall, "URL: " + fitHead(gFSmall, gUrlText, 560), 20, 290, C_DIM);
+	if (gOfflinePlayback)
+		drawText(gFSmall, "Saved file: " + fitHead(gFSmall, gMedia.videoId, 540), 20, 290, C_DIM);
+	else
+		drawText(gFSmall, "URL: " + fitHead(gFSmall, gUrlText, 560), 20, 290, C_DIM);
 	drawButton(74, 324, 230, 58, "Retry (Y)", C_ACCENT_BG, C_ACCENT, C_ACCENT, gFMed, HA_RETRY);
 	bool editUrl = gPlaybackReturn == ST_IDLE || gPlaybackReturn == ST_SB_SETTINGS;
-	drawButton(336, 324, 230, 58, editUrl ? "Edit URL (B)" : "Back (B)", C_PANEL2, C_TEXT, C_PANEL2, gFMed, HA_EDIT);
-	drawHints({editUrl ? "Y / START: retry   B: edit URL   SELECT: quit" : "Y / START: retry   B: back to browsing   SELECT: quit"});
+	std::string backLabel = gOfflinePlayback ? "Back to Downloads (B)" : (editUrl ? "Edit URL (B)" : "Back (B)");
+	drawButton(336, 324, 230, 58, backLabel, C_PANEL2, C_TEXT, C_PANEL2, gFMed, HA_EDIT);
+	if (gOfflinePlayback) drawHints({"Y / START: retry   B: back to Downloads   SELECT: quit"});
+	else drawHints({editUrl ? "Y / START: retry   B: edit URL   SELECT: quit" : "Y / START: retry   B: back to browsing   SELECT: quit"});
 }
 
 static int dockActiveForState()
 {
 	if (gState == ST_HOME) return 0;
 	if (gState == ST_SUBS) return 2;
-	if (gState == ST_YOU || gState == ST_HISTORY || gState == ST_LIBRARY || gState == ST_PLAYLIST) return 3;
+	if (gState == ST_YOU || gState == ST_HISTORY || gState == ST_LIBRARY || gState == ST_PLAYLIST || gState == ST_DOWNLOADS ||
+	    gState == ST_IMPORT)
+		return 3;
 	return -1;
 }
 
@@ -5282,6 +6423,228 @@ static void shortsDrawTriangleDown(int cx, int cy, int size, SDL_Color c)
 		int w = (int)lround((double)(size - i) * half / size);
 		fillRect(cx - w, cy - half + i, std::max(1, 2 * w), 1, c);
 	}
+}
+
+// ---------- Shorts swapped screens: mpv FBO capture for the bottom video panel ----------
+namespace {
+typedef unsigned int SglUint;
+typedef int SglInt;
+typedef int SglSizei;
+typedef void (*PFN_SglGenTextures)(SglSizei, SglUint*);
+typedef void (*PFN_SglDeleteTextures)(SglSizei, const SglUint*);
+typedef void (*PFN_SglBindTexture)(SglUint, SglUint);
+typedef void (*PFN_SglTexParameteri)(SglUint, SglUint, SglInt);
+typedef void (*PFN_SglTexImage2D)(SglUint, SglInt, SglInt, SglSizei, SglSizei, SglInt, SglUint, SglUint, const void*);
+typedef void (*PFN_SglGenFramebuffers)(SglSizei, SglUint*);
+typedef void (*PFN_SglDeleteFramebuffers)(SglSizei, const SglUint*);
+typedef void (*PFN_SglBindFramebuffer)(SglUint, SglUint);
+typedef void (*PFN_SglFramebufferTexture2D)(SglUint, SglUint, SglUint, SglUint, SglInt);
+typedef SglUint (*PFN_SglCheckFramebufferStatus)(SglUint);
+typedef void (*PFN_SglReadPixels)(SglInt, SglInt, SglSizei, SglSizei, SglUint, SglUint, void*);
+static PFN_SglGenTextures p_sglGenTextures = nullptr;
+static PFN_SglDeleteTextures p_sglDeleteTextures = nullptr;
+static PFN_SglBindTexture p_sglBindTexture = nullptr;
+static PFN_SglTexParameteri p_sglTexParameteri = nullptr;
+static PFN_SglTexImage2D p_sglTexImage2D = nullptr;
+static PFN_SglGenFramebuffers p_sglGenFramebuffers = nullptr;
+static PFN_SglDeleteFramebuffers p_sglDeleteFramebuffers = nullptr;
+static PFN_SglBindFramebuffer p_sglBindFramebuffer = nullptr;
+static PFN_SglFramebufferTexture2D p_sglFramebufferTexture2D = nullptr;
+static PFN_SglCheckFramebufferStatus p_sglCheckFramebufferStatus = nullptr;
+static PFN_SglReadPixels p_sglReadPixels = nullptr;
+static bool gSglLoaded = false, gSglOk = false;
+const unsigned int SGL_TEXTURE_2D = 0x0DE1, SGL_RGBA = 0x1908, SGL_UNSIGNED_BYTE = 0x1401;
+const unsigned int SGL_TEXTURE_MIN_FILTER = 0x2801, SGL_TEXTURE_MAG_FILTER = 0x2800, SGL_LINEAR = 0x2601;
+const unsigned int SGL_TEXTURE_WRAP_S = 0x2802, SGL_TEXTURE_WRAP_T = 0x2803, SGL_CLAMP_TO_EDGE = 0x812F;
+const unsigned int SGL_FRAMEBUFFER = 0x8D40, SGL_COLOR_ATTACHMENT0 = 0x8CE0, SGL_FRAMEBUFFER_COMPLETE = 0x8CD5;
+
+template <typename T>
+bool loadSgl(T& fn, const char* name)
+{
+	fn = (T)SDL_GL_GetProcAddress(name);
+	if (!fn) btLog("shorts: missing GL symbol %s", name);
+	return fn != nullptr;
+}
+
+bool shortsGlLoad()
+{
+	if (gSglLoaded) return gSglOk;
+	gSglLoaded = true;
+	bool ok = true;
+	ok &= loadSgl(p_sglGenTextures, "glGenTextures");
+	ok &= loadSgl(p_sglDeleteTextures, "glDeleteTextures");
+	ok &= loadSgl(p_sglBindTexture, "glBindTexture");
+	ok &= loadSgl(p_sglTexParameteri, "glTexParameteri");
+	ok &= loadSgl(p_sglTexImage2D, "glTexImage2D");
+	ok &= loadSgl(p_sglGenFramebuffers, "glGenFramebuffers");
+	ok &= loadSgl(p_sglDeleteFramebuffers, "glDeleteFramebuffers");
+	ok &= loadSgl(p_sglBindFramebuffer, "glBindFramebuffer");
+	ok &= loadSgl(p_sglFramebufferTexture2D, "glFramebufferTexture2D");
+	ok &= loadSgl(p_sglCheckFramebufferStatus, "glCheckFramebufferStatus");
+	ok &= loadSgl(p_sglReadPixels, "glReadPixels");
+	gSglOk = ok;
+	return ok;
+}
+} // namespace
+
+static void shortsGlCleanup()
+{
+	if (!gSglOk) return;
+	if (!gTop || !gGl) return;
+	SDL_GL_MakeCurrent(gTop, gGl);
+	if (p_sglDeleteFramebuffers && gShortsVidFbo) p_sglDeleteFramebuffers(1, &gShortsVidFbo);
+	if (p_sglDeleteTextures && gShortsVidGlTex) p_sglDeleteTextures(1, &gShortsVidGlTex);
+	gShortsVidFbo = 0;
+	gShortsVidGlTex = 0;
+	gShortsVidW = gShortsVidH = 0;
+}
+
+static void shortsSwapCleanup()
+{
+	shortsGlCleanup();
+	if (gRen)
+	{
+		if (gShortsOverlayTarget) SDL_DestroyTexture(gShortsOverlayTarget);
+		if (gShortsTopUiTarget) SDL_DestroyTexture(gShortsTopUiTarget);
+		if (gShortsLandscapeTarget) SDL_DestroyTexture(gShortsLandscapeTarget);
+		if (gShortsVideoTex) SDL_DestroyTexture(gShortsVideoTex);
+	}
+	gShortsOverlayTarget = nullptr;
+	gShortsTopUiTarget = nullptr;
+	gShortsLandscapeTarget = nullptr;
+	gShortsVideoTex = nullptr;
+	gShortsOverlayW = gShortsOverlayH = 0;
+	gShortsTopUiW = gShortsTopUiH = 0;
+	gShortsLandscapeW = gShortsLandscapeH = 0;
+	gShortsVideoFrameValid = false;
+	gShortsTopUiDirty = true;
+	gShortsBottomOverlayDirty = true;
+}
+
+static bool shortsEnsureSwapTargets()
+{
+	if (!gRen) return false;
+	int portraitW = std::max(1, (int)lround(SHORTS_W * gUiScale));
+	int portraitH = std::max(1, (int)lround(SHORTS_H * gUiScale));
+	if (!gShortsOverlayTarget || gShortsOverlayW != portraitW || gShortsOverlayH != portraitH)
+	{
+		if (gShortsOverlayTarget) SDL_DestroyTexture(gShortsOverlayTarget);
+		gShortsOverlayTarget = SDL_CreateTexture(gRen, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, portraitW,
+		                                        portraitH);
+		if (!gShortsOverlayTarget)
+		{
+			btLog("shorts: overlay target failed: %s", SDL_GetError());
+			return false;
+		}
+		SDL_SetTextureBlendMode(gShortsOverlayTarget, SDL_BLENDMODE_BLEND);
+		gShortsOverlayW = portraitW;
+		gShortsOverlayH = portraitH;
+		gShortsBottomOverlayDirty = true;
+	}
+	if (!gShortsTopUiTarget || gShortsTopUiW != portraitW || gShortsTopUiH != portraitH)
+	{
+		if (gShortsTopUiTarget) SDL_DestroyTexture(gShortsTopUiTarget);
+		gShortsTopUiTarget = SDL_CreateTexture(gRen, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, portraitW, portraitH);
+		if (!gShortsTopUiTarget)
+		{
+			btLog("shorts: top UI target failed: %s", SDL_GetError());
+			return false;
+		}
+		SDL_SetTextureBlendMode(gShortsTopUiTarget, SDL_BLENDMODE_NONE);
+		gShortsTopUiW = portraitW;
+		gShortsTopUiH = portraitH;
+		gShortsTopUiDirty = true;
+	}
+	int dw = 0, dh = 0;
+	if (gTop) SDL_GL_GetDrawableSize(gTop, &dw, &dh);
+	if (dw <= 0 || dh <= 0) { dw = 1024; dh = 768; }
+	if (!gShortsLandscapeTarget || gShortsLandscapeW != dw || gShortsLandscapeH != dh)
+	{
+		if (gShortsLandscapeTarget) SDL_DestroyTexture(gShortsLandscapeTarget);
+		gShortsLandscapeTarget = SDL_CreateTexture(gRen, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, dw, dh);
+		if (!gShortsLandscapeTarget)
+		{
+			btLog("shorts: landscape target failed: %s", SDL_GetError());
+			return false;
+		}
+		SDL_SetTextureBlendMode(gShortsLandscapeTarget, SDL_BLENDMODE_NONE);
+		gShortsLandscapeW = dw;
+		gShortsLandscapeH = dh;
+	}
+	return true;
+}
+
+static bool shortsEnsureVideoTexture()
+{
+	if (!gRen) return false;
+	if (!gShortsVideoTex)
+	{
+		gShortsVideoTex = SDL_CreateTexture(gRen, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, SHORTS_W, SHORTS_H);
+		if (!gShortsVideoTex)
+		{
+			btLog("shorts: video texture failed: %s", SDL_GetError());
+			return false;
+		}
+		SDL_SetTextureBlendMode(gShortsVideoTex, SDL_BLENDMODE_NONE);
+	}
+	return true;
+}
+
+static bool shortsEnsureVideoFbo()
+{
+	if (gShortsVidFbo && gShortsVidGlTex && gShortsVidW == SHORTS_W && gShortsVidH == SHORTS_H) return true;
+	if (!gTop || !gGl || !shortsGlLoad()) return false;
+	SDL_GL_MakeCurrent(gTop, gGl);
+	shortsGlCleanup();
+	p_sglGenTextures(1, &gShortsVidGlTex);
+	p_sglBindTexture(SGL_TEXTURE_2D, gShortsVidGlTex);
+	p_sglTexParameteri(SGL_TEXTURE_2D, SGL_TEXTURE_MIN_FILTER, SGL_LINEAR);
+	p_sglTexParameteri(SGL_TEXTURE_2D, SGL_TEXTURE_MAG_FILTER, SGL_LINEAR);
+	p_sglTexParameteri(SGL_TEXTURE_2D, SGL_TEXTURE_WRAP_S, SGL_CLAMP_TO_EDGE);
+	p_sglTexParameteri(SGL_TEXTURE_2D, SGL_TEXTURE_WRAP_T, SGL_CLAMP_TO_EDGE);
+	p_sglTexImage2D(SGL_TEXTURE_2D, 0, SGL_RGBA, SHORTS_W, SHORTS_H, 0, SGL_RGBA, SGL_UNSIGNED_BYTE, nullptr);
+	p_sglGenFramebuffers(1, &gShortsVidFbo);
+	p_sglBindFramebuffer(SGL_FRAMEBUFFER, gShortsVidFbo);
+	p_sglFramebufferTexture2D(SGL_FRAMEBUFFER, SGL_COLOR_ATTACHMENT0, SGL_TEXTURE_2D, gShortsVidGlTex, 0);
+	SglUint status = p_sglCheckFramebufferStatus(SGL_FRAMEBUFFER);
+	p_sglBindFramebuffer(SGL_FRAMEBUFFER, 0);
+	if (status != SGL_FRAMEBUFFER_COMPLETE)
+	{
+		btLog("shorts: video FBO incomplete status=0x%x", status);
+		shortsGlCleanup();
+		return false;
+	}
+	gShortsVidW = SHORTS_W;
+	gShortsVidH = SHORTS_H;
+	gShortsVidPixels.assign((size_t)SHORTS_W * SHORTS_H * 4, 0);
+	return true;
+}
+
+static bool shortsCaptureVideoFrame(bool block)
+{
+	if (!gShortsMode || !gShortsVideoOnBottom || !gTop || !gGl) return false;
+	if (!shortsEnsureVideoFbo() || !shortsEnsureVideoTexture()) return false;
+	SDL_GL_MakeCurrent(gTop, gGl);
+	p_sglBindFramebuffer(SGL_FRAMEBUFFER, gShortsVidFbo);
+	int rc = gPlayer.renderFrameToFbo(gShortsVidFbo, SHORTS_W, SHORTS_H, block);
+	p_sglBindFramebuffer(SGL_FRAMEBUFFER, gShortsVidFbo);
+	if (rc >= 0)
+		p_sglReadPixels(0, 0, SHORTS_W, SHORTS_H, SGL_RGBA, SGL_UNSIGNED_BYTE, gShortsVidPixels.data());
+	p_sglBindFramebuffer(SGL_FRAMEBUFFER, 0);
+	if (rc < 0) return false;
+	size_t stride = (size_t)SHORTS_W * 4;
+	gShortsVidRows.resize(gShortsVidPixels.size());
+	for (int row = 0; row < SHORTS_H; row++)
+		memcpy(gShortsVidRows.data() + (size_t)row * stride,
+		       gShortsVidPixels.data() + (size_t)(SHORTS_H - 1 - row) * stride, stride);
+	if (SDL_UpdateTexture(gShortsVideoTex, nullptr, gShortsVidRows.data(), (int)stride) != 0)
+	{
+		btLog("shorts: video texture update failed: %s", SDL_GetError());
+		return false;
+	}
+	gShortsVideoFrameValid = true;
+	gPlayer.reportSwap();
+	return true;
 }
 
 static bool shortsEnsureTarget()
@@ -5326,6 +6689,13 @@ static void shortsDrawHomeButton()
 	fillRoundBorder(374, 10, 92, 38, 12, C_PANEL2, C_PANEL);
 	drawTextCentered(gFMed, "Home", 420, 10 + (38 - textHeight(gFMed)) / 2, C_TEXT);
 	addHit(374, 10, 92, 38, HA_SHORTS_HOME);
+}
+
+static void shortsDrawSwapButton(int x, int y, int w, int h)
+{
+	fillRoundBorder(x, y, w, h, 12, C_PANEL2, C_PANEL);
+	drawTextCentered(gFMed, "Screens", x + w / 2, y + (h - textHeight(gFMed)) / 2, C_TEXT);
+	addHit(x, y, w, h, HA_SHORTS_SWAP);
 }
 
 static void drawShortsCommentsView()
@@ -5467,6 +6837,7 @@ static void drawShortsUI()
 	if (gShortItems.empty())
 	{
 		shortsDrawHeader("Shorts", true);
+		shortsDrawSwapButton(268, 10, 92, 38);
 		shortsDrawHomeButton();
 		if (gShortFeedFailed)
 		{
@@ -5493,6 +6864,7 @@ static void drawShortsUI()
 	}
 	const ShortFeedItem& cur = gShortItems[gShortIndex];
 	shortsDrawHeader("Shorts", true);
+	shortsDrawSwapButton(268, 10, 92, 38);
 	shortsDrawHomeButton();
 	// Info block: title (2 lines), channel, meta, status
 	std::string title = (gShortMetaId == cur.videoId && !gShortTitle.empty()) ? gShortTitle : cur.title;
@@ -5613,8 +6985,24 @@ static void drawShortsUI()
 		drawButton(32, 528, 198, 42, "Volume -", C_PANEL2, C_TEXT, C_PANEL2, gFMed, HA_SHORTS_VOL_DOWN);
 		drawButton(250, 528, 198, 42, "Volume +", C_PANEL2, C_TEXT, C_PANEL2, gFMed, HA_SHORTS_VOL_UP);
 	}
-	drawTextCentered(gFSmall, "Swipe up/down to browse", SHORTS_W / 2, 592, C_DIM);
-	drawTextCentered(gFSmall, "D-pad: previous/next  -  A: pause  -  X: comments  -  B: exit", SHORTS_W / 2, 610, C_DIM);
+	drawTextCentered(gFSmall, gShortsVideoOnBottom ? "Swipe up/down on the video screen  -  tap video: pause"
+	                                               : "Swipe up/down to browse", SHORTS_W / 2, 592, C_DIM);
+	drawTextCentered(gFSmall, "D-pad: prev/next  -  A: pause  -  X: comments  -  B: exit  -  L3: screens", SHORTS_W / 2, 610, C_DIM);
+}
+
+static void shortsDrawBottomOverlayUI()
+{
+	// The video screen stays clean like the phone app: only the screen-swap and Home buttons remain.
+	gHits.clear();
+	shortsDrawSwapButton(268, 10, 92, 38);
+	shortsDrawHomeButton();
+	if (gShortItems.empty() && gShortFeedFailed)
+	{
+		drawTextCentered(gFMed, "Could not load Shorts", SHORTS_W / 2, 256, C_RED);
+		drawButton(130, 296, 220, 48, "Retry feed", C_ACCENT, C_DARK, C_ACCENT, gFMed, 0);
+		addHit(130, 296, 220, 48, HA_SHORTS_RETRY_FEED);
+		drawTextCentered(gFSmall, "Tap or swipe up to retry", SHORTS_W / 2, 360, C_DIM);
+	}
 }
 
 static void drawShortsVideoVolumeIndicator(long long nowMs)
@@ -5648,6 +7036,47 @@ static void drawShortsSysVolumeOverlay(int pct)
 	if (fw > 0) fillRoundRect(bx, by, std::max(bh, fw), bh, bh / 2, C_ACCENT);
 }
 
+static bool shortsRenderTopUi()
+{
+	if (!gShortsMode || !gTop || !gGl || !gTopGlOk || !gRen) return false;
+	if (!shortsEnsureSwapTargets()) return false;
+	// Render the full portrait controls page to an offscreen target, then rotate it into a
+	// landscape panel buffer and present it on the top screen through topgl's overlay texture.
+	SDL_SetRenderTarget(gRen, gShortsTopUiTarget);
+	SDL_RenderSetLogicalSize(gRen, SHORTS_W, SHORTS_H);
+	SDL_SetRenderDrawColor(gRen, C_BG.r, C_BG.g, C_BG.b, 255);
+	SDL_RenderClear(gRen);
+	std::vector<Hit> keepHits = gHits;
+	drawShortsUI();
+	long long nowMs = btNowMs();
+	drawShortsVideoVolumeIndicator(nowMs);
+	if (gSysVol >= 0 && gSysVolUntil > nowMs) drawShortsSysVolumeOverlay(gSysVol);
+	gHits.swap(keepHits);
+	SDL_SetRenderTarget(gRen, gShortsLandscapeTarget);
+	SDL_RenderSetLogicalSize(gRen, UI_W, UI_H);
+	SDL_SetRenderDrawColor(gRen, 0, 0, 0, 255);
+	SDL_RenderClear(gRen);
+	SDL_Rect dst{(UI_W - SHORTS_W) / 2, (UI_H - SHORTS_H) / 2, SHORTS_W, SHORTS_H};
+	SDL_RenderCopyEx(gRen, gShortsTopUiTarget, nullptr, &dst, (double)gShortsRot, nullptr, SDL_FLIP_NONE);
+	int w = gShortsLandscapeW, h = gShortsLandscapeH;
+	gShortsTopPixels.resize((size_t)w * (size_t)h * 4);
+	bool ok = SDL_RenderReadPixels(gRen, nullptr, SDL_PIXELFORMAT_RGBA32, gShortsTopPixels.data(), w * 4) == 0;
+	SDL_SetRenderTarget(gRen, nullptr);
+	SDL_RenderSetLogicalSize(gRen, UI_W, UI_H);
+	SDL_SetRenderDrawColor(gRen, C_BG.r, C_BG.g, C_BG.b, C_BG.a);
+	if (!ok)
+	{
+		btLog("shorts: top UI readback failed: %s", SDL_GetError());
+		return false;
+	}
+	SDL_GL_MakeCurrent(gTop, gGl);
+	topGlSetOverlay(gShortsTopPixels.data(), w, h);
+	topGlClear();
+	topGlDrawOverlay();
+	SDL_GL_SwapWindow(gTop);
+	return true;
+}
+
 static void drawShortsFrame()
 {
 	if (!gShortsMode) return;
@@ -5662,10 +7091,40 @@ static void drawShortsFrame()
 	}
 	// The top-screen mpv GL context is current after every video frame; SDL's GLES2 renderer binds render targets
 	// directly (without activating its context), so first flush a trivial window clear through the renderer to
-	// make its context current again before switching to the portrait render target.
+	// make its context current again before switching to an offscreen render target.
 	SDL_SetRenderDrawColor(gRen, 0, 0, 0, 255);
 	SDL_RenderClear(gRen);
 	SDL_RenderFlush(gRen);
+	if (gShortsVideoOnBottom)
+	{
+		if (!shortsEnsureSwapTargets())
+		{
+			SDL_RenderPresent(gRen);
+			gBottomDirty = false;
+			return;
+		}
+		if (gShortsBottomOverlayDirty)
+		{
+			SDL_SetRenderTarget(gRen, gShortsOverlayTarget);
+			SDL_RenderSetLogicalSize(gRen, SHORTS_W, SHORTS_H);
+			SDL_SetRenderDrawColor(gRen, 0, 0, 0, 0);
+			SDL_RenderClear(gRen);
+			shortsDrawBottomOverlayUI();
+			SDL_SetRenderTarget(gRen, nullptr);
+			SDL_RenderSetLogicalSize(gRen, UI_W, UI_H);
+			gShortsBottomOverlayDirty = false;
+		}
+		SDL_SetRenderDrawColor(gRen, 0, 0, 0, 255);
+		SDL_RenderClear(gRen);
+		SDL_Rect dst{(UI_W - SHORTS_W) / 2, (UI_H - SHORTS_H) / 2, SHORTS_W, SHORTS_H};
+		if (gShortsVideoTex && gShortsVideoFrameValid)
+			SDL_RenderCopyEx(gRen, gShortsVideoTex, nullptr, &dst, (double)gShortsRot, nullptr, SDL_FLIP_NONE);
+		if (gShortsOverlayTarget)
+			SDL_RenderCopyEx(gRen, gShortsOverlayTarget, nullptr, &dst, (double)gShortsRot, nullptr, SDL_FLIP_NONE);
+		SDL_RenderPresent(gRen);
+		gBottomDirty = false;
+		return;
+	}
 	SDL_SetRenderTarget(gRen, gShortsTarget);
 	SDL_RenderSetLogicalSize(gRen, SHORTS_W, SHORTS_H);
 	SDL_SetRenderDrawColor(gRen, C_BG.r, C_BG.g, C_BG.b, C_BG.a);
@@ -5712,6 +7171,8 @@ static void drawBottom()
 	case ST_HISTORY: drawHistory(); break;
 	case ST_LIBRARY: drawLibrary(); break;
 	case ST_PLAYLIST: drawPlaylist(); break;
+	case ST_DOWNLOADS: drawDownloads(); break;
+	case ST_IMPORT: drawImport(); break;
 	}
 	if (isBrowsingState(gState)) drawDock(dockActiveForState());
 	if (gState == ST_PLAYING) drawBottomPlayHints();
@@ -5802,7 +7263,7 @@ static void userSeekAbsolute(double target)
 	gSbToast.clear();
 	gSbToastUntil = 0;
 	gPlayer.seekAbsolute(target);
-	gWatch.seeked(target);
+	if (!gOfflinePlayback) gWatch.seeked(target);
 	gBottomDirty = true;
 }
 static void userSeekRelative(double delta)
@@ -5817,7 +7278,7 @@ static void userSeekRelative(double delta)
 	gSbToast.clear();
 	gSbToastUntil = 0;
 	gPlayer.seekRelative(delta);
-	gWatch.seeked(target);
+	if (!gOfflinePlayback) gWatch.seeked(target);
 	gBottomDirty = true;
 }
 
@@ -5827,6 +7288,10 @@ static void cancelResolve()
 	AppState ret = gPlaybackReturn;
 	if (!(ret == ST_IDLE || isBrowsingState(ret))) ret = ST_IDLE;
 	gState = ret;
+	gOfflinePlayback = false;
+	gOfflineQuality = 0;
+	gOfflineVideoPath.clear();
+	gOfflineAudioPath.clear();
 	gNotice = ret == ST_IDLE ? "Extraction cancelled" : "";
 	gMediaLoaded = false;
 	gErrorMsg.clear();
@@ -5881,10 +7346,29 @@ static void adjustVideoVolume(int delta)
 	btLog("player: video volume %d%%", (int)lround(gPlayer.volume()));
 }
 
+static void openQualityMenu()
+{
+	if (gState != ST_PLAYING) return;
+	if (gOfflinePlayback)
+	{
+		sbToastSet("Offline copy plays at " + std::to_string(gOfflineQuality) + "p", 2000);
+		return;
+	}
+	gQualityMenu = true;
+	gQualitySel = qualityIndex(gQuality);
+	gBottomDirty = true;
+	btLog("player: quality menu open");
+}
+
 static void applyQualityChoice(int q)
 {
 	gQualityMenu = false;
-	q = q >= 480 ? 480 : 360;
+	if (gOfflinePlayback)
+	{
+		gBottomDirty = true;
+		return;
+	}
+	q = qualityClamp(q);
 	bool changed = q != gQuality;
 	gQuality = q;
 	sbSaveSettings();
@@ -5906,6 +7390,49 @@ static void applyQualityChoice(int q)
 static void triggerPlay()
 {
 	gKbdLayer = 0;
+	if (gOfflinePlayback)
+	{
+		if (gState == ST_RESOLVING) return;
+		gNotice.clear();
+		gErrorMsg.clear();
+		gRetryUsed = false;
+		gQualityMenu = false;
+		gVideoVolUntil = 0;
+		gMediaLoaded = false;
+		gPendingSeek = 0;
+		gResumeSeconds = 0;
+		gSbToast.clear();
+		gSbToastUntil = 0;
+		gAutoLoadedAtMs = 0;
+		gStateStartMs = gResolveStartMs = btNowMs();
+		ResolvedMedia m = gMedia;
+		m.videoUrl = gOfflineVideoPath;
+		m.audioUrl = gOfflineAudioPath;
+		struct stat vs, as;
+		if (m.videoUrl.empty() || stat(m.videoUrl.c_str(), &vs) != 0 || !S_ISREG(vs.st_mode) || vs.st_size <= 0)
+		{
+			gState = ST_ERROR;
+			gErrorMsg = "Saved video file is missing. Go back and download it again.";
+			gBottomDirty = true;
+			btLog("offline: missing video file for %s", m.videoId.c_str());
+			return;
+		}
+		if (!m.audioUrl.empty() &&
+		    (stat(m.audioUrl.c_str(), &as) != 0 || !S_ISREG(as.st_mode) || as.st_size <= 0))
+		{
+			gState = ST_ERROR;
+			gErrorMsg = "Saved audio file is missing. Go back and download it again.";
+			gBottomDirty = true;
+			btLog("offline: missing audio file for %s", m.videoId.c_str());
+			return;
+		}
+		gSbSkip.clearVideo(true);
+		gSbSkip.setMaster(false);
+		gCurrentVideoId = m.videoId;
+		startPlayback(m, 0);
+		gBottomDirty = true;
+		return;
+	}
 	if (gState == ST_RESOLVING) return;
 	if (gState == ST_IDLE) gPlaybackReturn = ST_IDLE;
 	std::string canon, id, err;
@@ -5988,6 +7515,11 @@ static void startPlayback(const ResolvedMedia& m, double startPos)
 
 static void refreshStream(const std::string& why, bool markRetry)
 {
+	if (gOfflinePlayback)
+	{
+		btLog("offline: ignoring stream refresh (%s)", why.c_str());
+		return;
+	}
 	double pos = gPlayer.position();
 	if (pos < 0.5) pos = 0;
 	if (gShortsMode)
@@ -6029,7 +7561,8 @@ static void refreshStream(const std::string& why, bool markRetry)
 
 static void stopPlayback()
 {
-	gWatch.finish(gPlayer.position());
+	bool offline = gOfflinePlayback;
+	if (!offline) gWatch.finish(gPlayer.position());
 	gPlayer.stop();
 	clearTopScreen();
 	gTopArtShown.clear();
@@ -6042,6 +7575,10 @@ static void stopPlayback()
 	AppState ret = gPlaybackReturn;
 	if (!(ret == ST_IDLE || isBrowsingState(ret))) ret = ST_IDLE;
 	gState = ret;
+	gOfflinePlayback = false;
+	gOfflineQuality = 0;
+	gOfflineVideoPath.clear();
+	gOfflineAudioPath.clear();
 	if (ret == ST_IDLE) gNotice = "Stopped";
 	else if (ret == ST_HOME)
 	{
@@ -6058,7 +7595,7 @@ static void backToIdle()
 	if (gExtractor.status() == Extractor::Status::Running) gExtractor.cancel();
 	if (gState == ST_PLAYING)
 	{
-		gWatch.finish(gPlayer.position());
+		if (!gOfflinePlayback) gWatch.finish(gPlayer.position());
 		gPlayer.stop();
 	}
 	clearTopScreen();
@@ -6068,6 +7605,10 @@ static void backToIdle()
 	AppState ret = gPlaybackReturn;
 	if (!(ret == ST_IDLE || isBrowsingState(ret))) ret = ST_IDLE;
 	gState = ret;
+	gOfflinePlayback = false;
+	gOfflineQuality = 0;
+	gOfflineVideoPath.clear();
+	gOfflineAudioPath.clear();
 	gMediaLoaded = false;
 	gPendingSeek = 0;
 	gNotice.clear();
@@ -6138,6 +7679,7 @@ static void shortsSetPlaybackError(const std::string& msg)
 	gShortError = msg;
 	gMediaLoaded = false;
 	gShortsLocalPlayback = false;
+	gShortsVideoFrameValid = false;
 	gWatch.finish(gPlayer.position());
 	gPlayer.stop();
 	clearTopScreen();
@@ -6158,6 +7700,7 @@ static void shortsResolveCurrent()
 	gMediaLoaded = false;
 	gMedia = ResolvedMedia{};
 	gVideoNeedsRedraw = false;
+	gShortsVideoFrameValid = false;
 	gShortsLocalPlayback = false;
 	gShortError.clear();
 	gShortsResolving = true;
@@ -6205,6 +7748,7 @@ static void shortsStartLocalPlayback(const ShortMediaSnapshot& ms)
 static void shortsStartStreamPlayback(const ResolvedMedia& m)
 {
 	if (!gShortsMode) return;
+	if (gExtractor.status() == Extractor::Status::Running) gExtractor.cancel();
 	gShortsResolving = false;
 	gShortsLocalPlayback = false;
 	gShortError.clear();
@@ -6233,6 +7777,7 @@ static void shortsSelectIndex(int idx, const char* reason)
 	gShortsNavStartMs = btNowMs();
 	gWatch.finish(gPlayer.position());
 	gShortIndex = idx;
+	gShortsVideoFrameValid = false;
 	gShortPendingNext = false;
 	gRetryUsed = false;
 	gShortError.clear();
@@ -6281,9 +7826,27 @@ static void shortsSelectIndex(int idx, const char* reason)
 	gBottomDirty = true;
 }
 
+static void shortsRetryFeed()
+{
+	if (!gShortsMode) return;
+	gShortFeedFailed = false;
+	gShortFeedError.clear();
+	gShortFeedLoading = true;
+	gShortError.clear();
+	gShortsFeed.retry();
+	gBottomDirty = true;
+	gShortsTopUiDirty = true;
+	btLog("shorts: feed retry requested");
+}
+
 static void shortsNavigate(int dir)
 {
-	if (!gShortsMode || gShortItems.empty()) return;
+	if (!gShortsMode) return;
+	if (gShortItems.empty())
+	{
+		if (gShortFeedFailed) shortsRetryFeed();
+		return;
+	}
 	if (gShortsCommentsOpen)
 	{
 		gShortsCommentsOpen = false;
@@ -6340,6 +7903,42 @@ static void shortsSetCommentsOpen(bool open)
 	gBottomDirty = true;
 }
 
+static void shortsToggleScreens()
+{
+	if (!gShortsMode) return;
+	gShortsVideoOnBottom = !gShortsVideoOnBottom;
+	gPlayer.setVideoRotate(gShortsVideoOnBottom ? 0 : gShortsRot);
+	if (!gShortsVideoOnBottom && gTop && gGl && gTopGlOk)
+	{
+		SDL_GL_MakeCurrent(gTop, gGl);
+		topGlSetOverlay(nullptr, 0, 0);
+	}
+	gShortsTopUiDirty = true;
+	gShortsBottomOverlayDirty = true;
+	gShortsVideoFrameValid = false;
+	gVideoNeedsRedraw = true;
+	gBottomDirty = true;
+	btLog("shorts: screens swapped video=%s", gShortsVideoOnBottom ? "bottom" : "top");
+}
+
+static std::string signedOutShortsSeed()
+{
+	if (gAuth.signedIn() || gKidsMode) return "";
+	static uint64_t rotation = 0;
+	std::vector<std::string> seeds = gProfile.shortsSeedIds(16);
+	for (const auto& h : gHistory)
+	{
+		if (!btValidVideoId(h.videoId)) continue;
+		if (std::find(seeds.begin(), seeds.end(), h.videoId) == seeds.end())
+		{
+			if (seeds.size() >= 24) break;
+			seeds.push_back(h.videoId);
+		}
+	}
+	if (seeds.empty()) return "";
+	return seeds[(rotation++) % seeds.size()];
+}
+
 static void enterShortsMode(const std::string& seedVideoId)
 {
 	if (gKidsMode) { btLog("kids: blocked Shorts"); return; }
@@ -6349,7 +7948,8 @@ static void enterShortsMode(const std::string& seedVideoId)
 	gShortsReturnState = ret;
 	if (gExtractor.status() == Extractor::Status::Running) gExtractor.cancel();
 	gPlayer.stop();
-	gPlayer.setVideoRotate(gShortsRot);
+	shortsSwapCleanup();
+	gPlayer.setVideoRotate(gShortsVideoOnBottom ? 0 : gShortsRot);
 	gPlayer.setLoopFile(true);
 	gPlayer.setSpeed(1.0);
 	gPlayer.setPaused(false);
@@ -6395,6 +7995,9 @@ static void enterShortsMode(const std::string& seedVideoId)
 	gShortsSeenFeedVer = 0;
 	gShortsSeenPrefetchVer = 0;
 	gShortsSeenCommentsVer = 0;
+	gShortsTopUiDirty = true;
+	gShortsBottomOverlayDirty = true;
+	gShortsVideoFrameValid = false;
 	gQualityMenu = false;
 	gSbToast.clear();
 	gSbToastUntil = 0;
@@ -6405,8 +8008,10 @@ static void enterShortsMode(const std::string& seedVideoId)
 	gShortsActionsBaseMs = 0;
 	gShortsEnterMs = btNowMs();
 	gShortsPrefetch.start(gAppRoot, gStateDir, gQuality);
-	gShortsFeed.start(btValidVideoId(seedVideoId) ? seedVideoId : std::string());
-	btLog("shorts: enter rot=%d quality=%dp seed=%d", gShortsRot, gQuality, btValidVideoId(seedVideoId) ? 1 : 0);
+	std::string shortsSeed = btValidVideoId(seedVideoId) ? seedVideoId : signedOutShortsSeed();
+	gShortsFeed.start(shortsSeed, btValidVideoId(seedVideoId));
+	btLog("shorts: enter rot=%d quality=%dp video=%s seed=%d", gShortsRot, gQuality,
+	      gShortsVideoOnBottom ? "bottom" : "top", btValidVideoId(shortsSeed) ? 1 : 0);
 	gBottomDirty = true;
 }
 
@@ -6429,7 +8034,14 @@ static void exitShortsMode()
 		SDL_GL_MakeCurrent(gTop, gGl);
 		topGlSetOverlay(nullptr, 0, 0);
 	}
+	if (gRen)
+	{
+		SDL_SetRenderTarget(gRen, nullptr);
+		SDL_RenderSetLogicalSize(gRen, UI_W, UI_H);
+	}
+	shortsSwapCleanup();
 	gTopChromeKey.clear();
+	gHintKey.clear();
 	gTopArtShown.clear();
 	gTopOverlayDirty = false;
 	gVideoNeedsRedraw = false;
@@ -6442,11 +8054,6 @@ static void exitShortsMode()
 	gShortError.clear();
 	gShortNotice.clear();
 	gShortsPlayStarted = false;
-	if (gRen)
-	{
-		SDL_SetRenderTarget(gRen, nullptr);
-		SDL_RenderSetLogicalSize(gRen, UI_W, UI_H);
-	}
 	gState = isBrowsingState(gShortsReturnState) ? gShortsReturnState : ST_HOME;
 	if (gState == ST_HOME && (!gHomeLoaded || homeItems().empty()) && !gHomeLoading)
 	{
@@ -6629,23 +8236,47 @@ static void shortsHandleAction(int action, int value)
 		}
 		break;
 	case HA_SHORTS_RETRY_FEED:
-		gShortFeedFailed = false;
-		gShortFeedError.clear();
-		gShortFeedLoading = true;
-		gShortsFeed.retry();
-		gBottomDirty = true;
-		btLog("shorts: feed retry requested");
+		shortsRetryFeed();
 		break;
 	case HA_SHORTS_ENTER:
 		if (!gShortsMode && isBrowsingState(gState)) enterShortsMode();
+		break;
+	case HA_SHORTS_SWAP:
+		shortsToggleScreens();
 		break;
 	default: break;
 	}
 }
 
+static int shortsUiDirection(int b)
+{
+	if (b != LB_UP && b != LB_DOWN && b != LB_LEFT && b != LB_RIGHT) return b;
+	// Match the touch coordinate mapping for the rotated portrait Shorts UI: physical D-pad
+	// presses are converted into logical screen directions before handling.
+	if (gShortsRot == 90)
+	{
+		if (b == LB_UP) return LB_LEFT;
+		if (b == LB_DOWN) return LB_RIGHT;
+		if (b == LB_LEFT) return LB_DOWN;
+		return LB_UP; // LB_RIGHT
+	}
+	if (b == LB_UP) return LB_RIGHT;
+	if (b == LB_DOWN) return LB_LEFT;
+	if (b == LB_LEFT) return LB_UP;
+	return LB_DOWN; // LB_RIGHT
+}
+
 static void shortsPressButton(int b)
 {
 	if (!gShortsMode) return;
+	b = shortsUiDirection(b);
+	if (b == LB_L3) { shortsToggleScreens(); return; }
+	if (gShortItems.empty() && gShortFeedFailed &&
+	    (b == LB_A || b == LB_START || b == LB_Y || b == LB_DOWN || b == LB_RIGHT || b == LB_R || b == LB_R2))
+	{
+		shortsRetryFeed();
+		return;
+	}
 	if (gShortsCommentsOpen)
 	{
 		if (b == LB_B || b == LB_X) { shortsSetCommentsOpen(false); return; }
@@ -6744,13 +8375,20 @@ static void shortsTouchDown(int x, int y)
 		}
 		return;
 	}
-	if (gShortsCommentsOpen)
+	if (gShortsCommentsOpen && !gShortsVideoOnBottom)
 	{
 		if (x >= 8 && x <= 472 && y >= 62 && y <= 636)
 		{
 			gShortsTouchDrag = true;
 			gShortsTouchLastY = y;
 		}
+	}
+	else if (gShortsCommentsOpen && gShortsVideoOnBottom)
+	{
+		// Default layout: comments live on the non-touch top panel; drag on the video screen scrolls
+		// them and a tap closes comments (without showing any controls on the clean video screen).
+		gShortsTouchDrag = true;
+		gShortsTouchLastY = y;
 	}
 	else gShortsTouchSwipe = true;
 }
@@ -6804,6 +8442,15 @@ static void shortsTouchUp(int x, int y)
 	(void)y;
 	if (!gShortsMode) return;
 	if (gShortsTouchHasButton && !gShortsTouchMoved) shortsHandleAction(gShortsTouchAction, gShortsTouchValue);
+	else if (gShortsCommentsOpen && gShortsVideoOnBottom && gShortsTouchDrag && !gShortsTouchMoved)
+		shortsSetCommentsOpen(false);
+	else if (gShortsVideoOnBottom && gShortsTouchSwipe && !gShortsTouchMoved && !gShortsTouchSwipeUsed &&
+	         gState == ST_PLAYING && gMediaLoaded)
+	{
+		gPlayer.togglePause();
+		gVideoNeedsRedraw = true;
+		gBottomDirty = true;
+	}
 	gShortsTouchHasButton = false;
 	gShortsTouchDrag = false;
 	gShortsTouchSwipe = false;
@@ -6856,8 +8503,14 @@ static void processExtractor()
 	if (gState == ST_RESOLVING && gExtractor.status() == Extractor::Status::Done)
 	{
 		const ResolvedMedia& m = gExtractor.media();
-		HttpStreams::ProbeResult pr = gHttp.probeUrl(m.videoUrl);
-		if (pr == HttpStreams::ProbeOk && !m.audioUrl.empty()) pr = gHttp.probeUrl(m.audioUrl);
+		// The built-in fast resolver probes video and audio concurrently before returning; skip the
+		// duplicate sequential probe on the UI thread (fallback/yt-dlp results still get checked).
+		HttpStreams::ProbeResult pr = HttpStreams::ProbeOk;
+		if (!gExtractor.urlsVerified())
+		{
+			pr = gHttp.probeUrl(m.videoUrl);
+			if (pr == HttpStreams::ProbeOk && !m.audioUrl.empty()) pr = gHttp.probeUrl(m.audioUrl);
+		}
 		if (pr == HttpStreams::ProbeDenied)
 		{
 			if (gPreflightRetries < 2)
@@ -6906,6 +8559,21 @@ static void processExtractor()
 	}
 }
 
+static void failPlayback(const std::string& msg)
+{
+	if (!gOfflinePlayback) gWatch.finish(gPlayer.position());
+	gPlayer.stop();
+	clearTopScreen();
+	gTopArtShown.clear();
+	gQualityMenu = false;
+	gVideoNeedsRedraw = false;
+	gVideoVolUntil = 0;
+	gMediaLoaded = false;
+	gState = ST_ERROR;
+	gErrorMsg = msg;
+	gBottomDirty = true;
+}
+
 static void processPlayerEvents()
 {
 	for (;;)
@@ -6949,7 +8617,7 @@ static void processPlayerEvents()
 				gPlayer.seekAbsolute(gPendingSeek);
 				gPendingSeek = 0;
 			}
-			if (gPrefHistorySync && gAuth.signedIn() && !gKidsMode && btValidVideoId(gMedia.videoId))
+			if (!gOfflinePlayback && gPrefHistorySync && gAuth.signedIn() && !gKidsMode && btValidVideoId(gMedia.videoId))
 			{
 				double len = gMedia.duration > 0 ? gMedia.duration : gPlayer.duration();
 				gWatch.begin(gMedia.videoId, std::max(0.0, startPos), len);
@@ -6992,16 +8660,16 @@ static void processPlayerEvents()
 			}
 			double pos = gPlayer.position(), dur = gPlayer.duration();
 			bool early = (dur > 0 && pos > 1.0 && pos < dur - 5.0);
-			if (early && !gRetryUsed)
+			if (!gOfflinePlayback && early && !gRetryUsed)
 			{
 				refreshStream("Stream ended early - refreshing link");
 			}
 			else
 			{
-				gWatch.finish(pos);
+				if (!gOfflinePlayback) gWatch.finish(pos);
 				gState = ST_ENDED;
 				gBottomDirty = true;
-				btLog("app: playback finished pos=%.1f dur=%.1f", pos, dur);
+				btLog("%s: playback finished pos=%.1f dur=%.1f", gOfflinePlayback ? "offline" : "app", pos, dur);
 			}
 		}
 		else if (ev.kind == Player::Event::EndError)
@@ -7014,16 +8682,19 @@ static void processPlayerEvents()
 				else shortsSetPlaybackError("Playback failed: " + ev.error + (he.empty() ? "" : " (" + he + ")"));
 				continue;
 			}
+			if (gOfflinePlayback)
+			{
+				failPlayback("Could not play saved file: " + ev.error + (he.empty() ? "" : " (" + he + ")"));
+				btLog("offline: playback failed: %s %s", ev.error.c_str(), he.c_str());
+				continue;
+			}
 			if (!gRetryUsed)
 			{
 				refreshStream("Playback error - refreshing link");
 			}
 			else
 			{
-				gWatch.finish(gPlayer.position());
-				gState = ST_ERROR;
-				gErrorMsg = "Playback failed: " + ev.error + (he.empty() ? "" : " (" + he + ")");
-				gBottomDirty = true;
+				failPlayback("Playback failed: " + ev.error + (he.empty() ? "" : " (" + he + ")"));
 				btLog("app: playback failed: %s %s", ev.error.c_str(), he.c_str());
 			}
 		}
@@ -7042,10 +8713,10 @@ static void backspaceUrl()
 static void toggleQuality()
 {
 	if (gState != ST_IDLE) return;
-	gQuality = gQuality == 360 ? 480 : 360;
+	gQuality = qualityFromIndex((qualityIndex(gQuality) + 1) % 3);
 	sbSaveSettings();
-	gNotice = gQuality == 360 ? "Quality: 360p adaptive (H.264 + AAC, lower CPU)"
-	                          : "Quality: 480p adaptive (H.264 video + AAC audio)";
+	gNotice = "Quality: " + std::to_string(gQuality) + "p adaptive (H.264 video + AAC audio)" +
+	          (gQuality == 360 ? " - lower CPU" : (gQuality == 720 ? " - higher CPU/data" : ""));
 	gBottomDirty = true;
 	btLog("app: quality set to %dp", gQuality);
 }
@@ -7141,9 +8812,10 @@ static bool activeSelAtBottom()
 	case ST_CHANNEL: return gChannel.items.empty() || gChannelSel >= (int)gChannel.items.size() - 1;
 	case ST_SUBS: return gSubs.page.items.empty() || gSubsSel >= (int)gSubs.page.items.size() - 1;
 	case ST_HISTORY: return gHist.page.items.empty() || gHistSel >= (int)gHist.page.items.size() - 1;
-	case ST_YOU: { int n = gKidsMode ? 2 : (gAuth.signedIn() ? 3 : 2); return gYouSel >= n - 1; }
+	case ST_YOU: { int n = gKidsMode ? 2 : (gAuth.signedIn() ? 4 : 3); return gYouSel >= n - 1; }
 	case ST_LIBRARY: { const auto& v = activeLibrary(); return v.empty() || gLibSel >= (int)v.size() - 1; }
 	case ST_PLAYLIST: { const auto& v = gPlaylistItems.page.items; return v.empty() || gPlaylistSel >= (int)v.size() - 1; }
+	case ST_DOWNLOADS: return gDlItems.empty() || gDownloadsSel >= (int)gDlItems.size() - 1;
 	default: return false;
 	}
 }
@@ -7154,7 +8826,7 @@ static void moveDockFocus(int dir)
 	if (!gKidsMode)
 	{
 		ids[n++] = 1;
-		if (gAuth.signedIn()) ids[n++] = 2;
+		ids[n++] = 2;
 	}
 	ids[n++] = 3;
 	int cur = 0;
@@ -7177,9 +8849,13 @@ static void activateDockFocus()
 		if (!gKidsMode) enterShortsMode();
 		return;
 	}
-	else if (f == 2 && gAuth.signedIn() && !gKidsMode)
+	else if (f == 2 && !gKidsMode)
 	{
-		if (gState == ST_SUBS) fetchAccountTab(2, true);
+		if (gState == ST_SUBS)
+		{
+			if (gAuth.signedIn()) fetchAccountTab(2, true);
+			else refreshLocalSubsView();
+		}
 		else openSubscriptions();
 	}
 	else if (f == 3) openYou();
@@ -7239,9 +8915,9 @@ static void pressButton(int b)
 	{
 		if (gQualityMenu)
 		{
-			if (b == LB_UP) { gQualitySel = 0; gBottomDirty = true; }
-			else if (b == LB_DOWN) { gQualitySel = 1; gBottomDirty = true; }
-			else if (b == LB_A || b == LB_START) applyQualityChoice(gQualitySel == 0 ? 360 : 480);
+			if (b == LB_UP) { gQualitySel = std::max(0, gQualitySel - 1); gBottomDirty = true; }
+			else if (b == LB_DOWN) { gQualitySel = std::min(2, gQualitySel + 1); gBottomDirty = true; }
+			else if (b == LB_A || b == LB_START) applyQualityChoice(qualityFromIndex(gQualitySel));
 			else if (b == LB_B) { gQualityMenu = false; gBottomDirty = true; }
 			return;
 		}
@@ -7255,7 +8931,7 @@ static void pressButton(int b)
 			else if (b == LB_L2) userSeekRelative(-30);
 			else if (b == LB_R2) userSeekRelative(30);
 			else if (b == LB_X) sbDoUndo();
-			else if (b == LB_Y) { gQualityMenu = true; gQualitySel = gQuality >= 480 ? 1 : 0; gBottomDirty = true; btLog("player: quality menu open"); }
+			else if (b == LB_Y) openQualityMenu();
 			else if (b == LB_L3) sbOpenSettings();
 			else if (b == LB_R) playPageSet((gPlayPage + 1) % playPageCount());
 		}
@@ -7265,10 +8941,10 @@ static void pressButton(int b)
 			else if (b == LB_DOWN) moveActiveSel(1);
 			else if (b == LB_B) playPageSet(PP_CONTROLS);
 			else if (b == LB_LEFT) playPageSet(PP_CONTROLS);
-			else if (b == LB_RIGHT) playPageSet(gKidsMode ? PP_CONTROLS : PP_RELATED);
+			else if (b == LB_RIGHT) playPageSet((gKidsMode || gOfflinePlayback) ? PP_CONTROLS : PP_RELATED);
 			else if (b == LB_A || b == LB_START) { gPlayer.togglePause(); gVideoNeedsRedraw = true; gBottomDirty = true; }
 			else if (b == LB_L) toggleAudioOnly();
-			else if (b == LB_Y) { gQualityMenu = true; gQualitySel = gQuality >= 480 ? 1 : 0; gBottomDirty = true; btLog("player: quality menu open"); }
+			else if (b == LB_Y) openQualityMenu();
 			else if (b == LB_X) sbDoUndo();
 			else if (b == LB_L3) sbOpenSettings();
 			else if (b == LB_R) playPageSet((gPlayPage + 1) % playPageCount());
@@ -7282,7 +8958,7 @@ static void pressButton(int b)
 			else if (b == LB_LEFT) playPageSet(PP_CONTROLS);
 			else if (b == LB_RIGHT) playPageSet(PP_COMMENTS);
 			else if (b == LB_L) toggleAudioOnly();
-			else if (b == LB_Y) { gQualityMenu = true; gQualitySel = gQuality >= 480 ? 1 : 0; gBottomDirty = true; btLog("player: quality menu open"); }
+			else if (b == LB_Y) openQualityMenu();
 			else if (b == LB_X) sbDoUndo();
 			else if (b == LB_L3) sbOpenSettings();
 			else if (b == LB_R) playPageSet((gPlayPage + 1) % playPageCount());
@@ -7297,7 +8973,7 @@ static void pressButton(int b)
 			else if (b == LB_B || b == LB_RIGHT) playPageSet(PP_CONTROLS);
 			else if (b == LB_LEFT) playPageSet(PP_RELATED);
 			else if (b == LB_L) toggleAudioOnly();
-			else if (b == LB_Y) { gQualityMenu = true; gQualitySel = gQuality >= 480 ? 1 : 0; gBottomDirty = true; btLog("player: quality menu open"); }
+			else if (b == LB_Y) openQualityMenu();
 			else if (b == LB_X) sbDoUndo();
 			else if (b == LB_L3) sbOpenSettings();
 			else if (b == LB_R) playPageSet((gPlayPage + 1) % playPageCount());
@@ -7396,11 +9072,7 @@ static void pressButton(int b)
 		else if (b == LB_L) openLibrary();
 		else if (b == LB_R) enterShortsMode();
 		else if (b == LB_L3) sbOpenSettings();
-		else if (b == LB_Y)
-		{
-			if (gKidsMode || !gAuth.signedIn()) selectHomeTopic(gHomeTopic, true);
-			else reloadHomeFeed();
-		}
+		else if (b == LB_Y) reloadHomeFeed();
 	}
 	else if (gState == ST_SEARCH_INPUT)
 	{
@@ -7461,6 +9133,7 @@ static void pressButton(int b)
 			std::string cid = !gDetails.channelId.empty() ? gDetails.channelId : gDetailItem.channelId;
 			if (!cid.empty()) openChannel(cid, ST_DETAILS, gDetails.channel.empty() ? gDetailItem.channel : gDetails.channel);
 		}
+		else if (b == LB_R && !gKidsMode) downloadFromDetails();
 		else if (b == LB_Y) detailsReload();
 		else if (b == LB_L3) sbOpenSettings();
 		else if (b == LB_L2 && !gAuth.signedIn() && !gKidsMode) toggleLibraryFromDetails(true);
@@ -7481,6 +9154,7 @@ static void pressButton(int b)
 		else if (b == LB_Y) channelReload();
 		else if (b == LB_R) loadChannelMore();
 		else if (b == LB_L) openLibrary();
+		else if (b == LB_L2 && !gAuth.signedIn() && !gKidsMode) toggleLocalSubscription();
 		else if (b == LB_L3) sbOpenSettings();
 	}
 	else if (gState == ST_SUBS)
@@ -7491,13 +9165,28 @@ static void pressButton(int b)
 		else if (b == LB_START)
 		{
 			const auto& vec = gSubs.page.items;
-			if (!vec.empty() && gSubsSel >= 0 && gSubsSel < (int)vec.size() && !vec[gSubsSel].isPlaylist)
+			if (!gAuth.signedIn())
+			{
+				if (vec.empty()) openImport();
+				else if (gSubsSel >= 0 && gSubsSel < (int)vec.size() && vec[gSubsSel].isChannel)
+					openChannel(vec[gSubsSel].channelId, ST_SUBS, vec[gSubsSel].title);
+			}
+			else if (!vec.empty() && gSubsSel >= 0 && gSubsSel < (int)vec.size() && !vec[gSubsSel].isPlaylist)
 				playVideoById(vec[gSubsSel].videoId, ST_SUBS, vec[gSubsSel].resumeSeconds);
 		}
 		else if (b == LB_B) navBackOrHome();
 		else if (b == LB_X) openSearchInput();
-		else if (b == LB_Y) fetchAccountTab(2, true);
-		else if (b == LB_R) fetchAccountTabMore(2);
+		else if (b == LB_Y)
+		{
+			if (gAuth.signedIn()) fetchAccountTab(2, true);
+			else if (gSubs.page.items.empty()) openImport();
+			else refreshLocalSubsView();
+		}
+		else if (b == LB_R)
+		{
+			if (gAuth.signedIn()) fetchAccountTabMore(2);
+			else openImport();
+		}
 		else if (b == LB_L3) sbOpenSettings();
 	}
 	else if (gState == ST_YOU)
@@ -7507,6 +9196,7 @@ static void pressButton(int b)
 		else if (b == LB_A || b == LB_START) activateYouRow();
 		else if (b == LB_B) goHome();
 		else if (b == LB_X) openSearchInput();
+		else if (b == LB_Y && !gKidsMode && !gAuth.signedIn()) openImport();
 		else if (b == LB_L3) sbOpenSettings();
 	}
 	else if (gState == ST_HISTORY)
@@ -7522,8 +9212,16 @@ static void pressButton(int b)
 		}
 		else if (b == LB_B) navBackOrHome();
 		else if (b == LB_X) openSearchInput();
-		else if (b == LB_Y) fetchAccountTab(3, true);
-		else if (b == LB_R) fetchAccountTabMore(3);
+		else if (b == LB_Y)
+		{
+			if (gAuth.signedIn()) fetchAccountTab(3, true);
+			else reloadLocalHistoryView();
+		}
+		else if (b == LB_R)
+		{
+			if (gAuth.signedIn()) fetchAccountTabMore(3);
+			else openImport();
+		}
 		else if (b == LB_L3) sbOpenSettings();
 	}
 	else if (gState == ST_LIBRARY)
@@ -7562,6 +9260,27 @@ static void pressButton(int b)
 		else if (b == LB_X) openSearchInput();
 		else if (b == LB_Y) reloadPlaylist();
 		else if (b == LB_L3) sbOpenSettings();
+	}
+	else if (gState == ST_DOWNLOADS)
+	{
+		if (b == LB_UP) moveActiveSel(-1);
+		else if (b == LB_DOWN) moveActiveSel(1);
+		else if (b == LB_A || b == LB_START) activateDownloadItem();
+		else if (b == LB_X) deleteDownloadAt(gDownloadsSel);
+		else if (b == LB_B) navBackOrHome();
+		else if (b == LB_L3) sbOpenSettings();
+	}
+	else if (gState == ST_IMPORT)
+	{
+		if (b == LB_B) navBackOrHome();
+		else if (b == LB_Y && gProfile.hasData() && !gProfile.recBuilding())
+		{
+			gProfile.refreshRecommendations(true);
+			gImportNotice = "Rebuilding For You recommendations...";
+			gImportNoticeUntil = btNowMs() + 4000;
+			gBottomDirty = true;
+			btLog("profile: user requested recommendation rebuild");
+		}
 	}
 }
 
@@ -7698,6 +9417,12 @@ static void handleHit(const Hit& hit, int clickX)
 	case HA_DETAILS_SAVE:
 		if (gState == ST_DETAILS && !gAuth.signedIn() && !gKidsMode) toggleLibraryFromDetails(false);
 		break;
+	case HA_DETAILS_DOWNLOAD:
+		if (gState == ST_DETAILS && !gKidsMode) downloadFromDetails();
+		break;
+	case HA_DOWNLOAD_DELETE:
+		if (gState == ST_DOWNLOADS && !gKidsMode) deleteDownloadAt(hit.value);
+		break;
 	case HA_DOCK_HOME:
 		if (isBrowsingState(gState)) goHome();
 		break;
@@ -7705,9 +9430,13 @@ static void handleHit(const Hit& hit, int clickX)
 		if (isBrowsingState(gState) && !gKidsMode) enterShortsMode();
 		break;
 	case HA_DOCK_SUBS:
-		if (isBrowsingState(gState) && gAuth.signedIn() && !gKidsMode)
+		if (isBrowsingState(gState) && !gKidsMode)
 		{
-			if (gState == ST_SUBS) fetchAccountTab(2, true);
+			if (gState == ST_SUBS)
+			{
+				if (gAuth.signedIn()) fetchAccountTab(2, true);
+				else refreshLocalSubsView();
+			}
 			else openSubscriptions();
 		}
 		break;
@@ -7715,13 +9444,59 @@ static void handleHit(const Hit& hit, int clickX)
 		if (isBrowsingState(gState)) openYou();
 		break;
 	case HA_YOU_HISTORY:
-		if (gState == ST_YOU && gAuth.signedIn() && !gKidsMode) { gYouSel = 0; activateYouRow(); }
+		if (gState == ST_YOU && !gKidsMode) { gYouSel = 0; activateYouRow(); }
 		break;
 	case HA_YOU_LIBRARY:
-		if (gState == ST_YOU && !gKidsMode) { gYouSel = gAuth.signedIn() ? 1 : 0; activateYouRow(); }
+		if (gState == ST_YOU && !gKidsMode) { gYouSel = 1; activateYouRow(); }
+		break;
+	case HA_YOU_DOWNLOADS:
+		if (gState == ST_YOU && !gKidsMode) { gYouSel = 2; activateYouRow(); }
 		break;
 	case HA_YOU_SETTINGS:
-		if (gState == ST_YOU && !gKidsMode) { gYouSel = gAuth.signedIn() ? 2 : 1; sbOpenSettings(); }
+		if (gState == ST_YOU && !gKidsMode) { gYouSel = 3; sbOpenSettings(); }
+		break;
+	case HA_IMPORT_OPEN:
+		if (!gKidsMode) openImport();
+		break;
+	case HA_IMPORT_BACK:
+		if (gState == ST_IMPORT) navBackOrHome();
+		break;
+	case HA_IMPORT_REBUILD:
+		if (gState == ST_IMPORT && gProfile.hasData() && !gProfile.recBuilding())
+		{
+			gProfile.refreshRecommendations(true);
+			gImportNotice = "Rebuilding For You recommendations...";
+			gImportNoticeUntil = btNowMs() + 4000;
+			gBottomDirty = true;
+			btLog("profile: user requested recommendation rebuild");
+		}
+		break;
+	case HA_IMPORT_CLEAR:
+		if (gState == ST_IMPORT && gProfile.hasData())
+		{
+			long long now = btNowMs();
+			if (gImportClearConfirmUntil && now < gImportClearConfirmUntil)
+			{
+				gImportClearConfirmUntil = 0;
+				gProfile.clearImported();
+				gImportNotice = "Imported subscriptions and history removed";
+				gImportNoticeUntil = now + 4000;
+				btLog("profile: user cleared imported data");
+			}
+			else
+			{
+				gImportClearConfirmUntil = now + 4000;
+				gImportNotice = "Tap Clear again to remove imported subscriptions & history";
+				gImportNoticeUntil = now + 4000;
+			}
+			gBottomDirty = true;
+		}
+		break;
+	case HA_IMPORT_RETRY:
+		if (gState == ST_IMPORT) gProfile.startImportSession((int)getpid());
+		break;
+	case HA_CHANNEL_LOCAL_SUB:
+		if (gState == ST_CHANNEL) toggleLocalSubscription();
 		break;
 	case HA_YOU_SIGNIN:
 		if (gState == ST_YOU && !gAuth.signedIn() && !gKidsMode) { sbOpenSettings(); settingsTabSet(2); }
@@ -7763,18 +9538,12 @@ static void handleHit(const Hit& hit, int clickX)
 		if (gPinPurpose != PIN_NONE) { btLog("kids: pin prompt cancelled"); pinClose(); }
 		break;
 	case HA_QUALITY_OPEN:
-		if (gState == ST_PLAYING)
-		{
-			gQualityMenu = true;
-			gQualitySel = gQuality >= 480 ? 1 : 0;
-			gBottomDirty = true;
-			btLog("player: quality menu open");
-		}
+		if (gState == ST_PLAYING) openQualityMenu();
 		break;
 	case HA_QUALITY_OPT:
 		if (gState == ST_PLAYING && gQualityMenu)
 		{
-			gQualitySel = hit.value >= 480 ? 1 : 0;
+			gQualitySel = qualityIndex(hit.value);
 			applyQualityChoice(hit.value);
 		}
 		break;
@@ -7853,6 +9622,7 @@ static void handleHit(const Hit& hit, int clickX)
 		else if (gState == ST_HISTORY) { gHistSel = hit.value; activateActiveItem(); }
 		else if (gState == ST_LIBRARY) { gLibSel = hit.value; activateActiveItem(); }
 		else if (gState == ST_PLAYLIST) { gPlaylistSel = hit.value; activateActiveItem(); }
+		else if (gState == ST_DOWNLOADS) { gDownloadsSel = hit.value; activateDownloadItem(); }
 		else if (gState == ST_PLAYING && gPlayPage == PP_RELATED) { gPlayRelSel = hit.value; activateActiveItem(); }
 		break;
 	case HA_LIST_DRAG:
@@ -8153,6 +9923,8 @@ int main(int argc, char** argv)
 		if (rot && (strcmp(rot, "270") == 0 || strcmp(rot, "ccw") == 0)) gShortsRot = 270;
 		else gShortsRot = 90;
 	}
+	gLidGuard.configure(gStateDir);
+	gLidGuard.recover();
 	sbLoadSettings();
 	btLog("sb: prefs skip=%d categories=0x%02x", gSbPrefEnabled ? 1 : 0, gSbPrefMask);
 	pollBananaOsd(0); // remember the existing /run/banana/osd stamp so old levels are ignored
@@ -8162,6 +9934,13 @@ int main(int argc, char** argv)
 	gShortsFeed.setAuth(&gAuth);
 	gUpdater.init(gStateDir, BT_VERSION);
 	gUpdater.check(); // background check; silent on failure, result shown in Settings > Updates
+	gDl.init(gAppRoot, gStateDir);
+	syncDownloadList();
+	gDlSeenVersion = gDl.version();
+	gProfile.init(gAppRoot, gStateDir);
+	gProfileSeenVersion = gProfile.version();
+	gProfileRecSeenVersion = gProfile.recVersion();
+	gProfileUiSeenVersion = gProfile.uiVersion();
 	gAuthSeenVersion = gAuth.version();
 	gAuthWasSignedIn = gAuth.signedIn();
 	gShortsComments.start();
@@ -8327,7 +10106,7 @@ int main(int argc, char** argv)
 			btTrim(k);
 			btTrim(v);
 			if (k == "url") { gUrlText = v; autoUrlSet = true; }
-			else if (k == "quality") gQuality = atoi(v.c_str()) >= 480 ? 480 : 360;
+			else if (k == "quality") gQuality = qualityClamp(atoi(v.c_str()));
 			else if (k == "autoplay") gAutoPlayPending = (v == "1" || v == "yes" || v == "on" || v == "true");
 			else if (k == "bench") gBench = (v == "1" || v == "yes" || v == "on" || v == "true");
 			else if (k == "seek") gAutoSeek = atof(v.c_str());
@@ -8530,14 +10309,22 @@ int main(int argc, char** argv)
 		processExtractor();
 		gPlayer.pump();
 		processPlayerEvents();
-		if (gState == ST_PLAYING && gMediaLoaded && !gKidsMode)
+		if (gState == ST_PLAYING && gMediaLoaded && !gKidsMode && !gOfflinePlayback)
 			gWatch.progress(gPlayer.position(), !gPlayer.paused() && !gPlayer.buffering());
+		gProfile.poll(gState == ST_IMPORT);
 		if (!gShortsMode) refreshBrowsePoll();
 		shortsPollServices();
 		commentsPollNormal();
 		enforceKidsModeState();
 
 		long long now = btNowMs();
+		if (now - gLidTickMs >= 250)
+		{
+			gLidTickMs = now;
+			bool lidPlaying = (gState == ST_PLAYING || (gState == ST_SB_SETTINGS && gSbReturnState == ST_PLAYING)) &&
+			                  gMediaLoaded && !gPlayer.paused() && !gPlayer.eofReached();
+			gLidGuard.tick(now, lidPlaying, lidClosedNow());
+		}
 		if (!gAutoUiActions.empty())
 		{
 			long long rel = now - gAppStartMs;
@@ -8576,6 +10363,22 @@ int main(int argc, char** argv)
 				gBottomDirty = true;
 			}
 		}
+		if (gState == ST_DOWNLOADS)
+		{
+			bool dlActive = false;
+			for (const auto& e : gDlItems)
+				if (e.state == DownloadState::Queued || e.state == DownloadState::Resolving ||
+				    e.state == DownloadState::Downloading) { dlActive = true; break; }
+			if (dlActive)
+			{
+				static long long lastDlDraw = 0;
+				if (now - lastDlDraw >= 250)
+				{
+					lastDlDraw = now;
+					gBottomDirty = true;
+				}
+			}
+		}
 		if (gSysVolUntil && now >= gSysVolUntil)
 		{
 			gSysVolUntil = 0;
@@ -8587,9 +10390,21 @@ int main(int argc, char** argv)
 			gVideoVolUntil = 0;
 			gBottomDirty = true;
 		}
+		if (gImportNoticeUntil && now >= gImportNoticeUntil)
+		{
+			gImportNoticeUntil = 0;
+			gImportNotice.clear();
+			if (gState == ST_IMPORT) gBottomDirty = true;
+		}
+		if (gImportClearConfirmUntil && now >= gImportClearConfirmUntil)
+		{
+			gImportClearConfirmUntil = 0;
+			gImportNotice.clear();
+			if (gState == ST_IMPORT) gBottomDirty = true;
+		}
 		// HTTP 403/410 from googlevideo (expired/denied stream URL, or a rejected Range request): re-extract once
 		// immediately and resume at the current position, before mpv's silent read retries turn into a stall.
-		if (gState == ST_PLAYING && gMediaLoaded && gHttp.authErrorSeq() != gLoadAuthSeq && !gPlayer.paused())
+		if (gState == ST_PLAYING && gMediaLoaded && !gOfflinePlayback && gHttp.authErrorSeq() != gLoadAuthSeq && !gPlayer.paused())
 		{
 			gLoadAuthSeq = gHttp.authErrorSeq();
 			btLog("app: stream HTTP 403/410 at %.1f s", gPlayer.position());
@@ -8600,17 +10415,12 @@ int main(int argc, char** argv)
 			else
 			{
 				if (gShortsMode) shortsSetPlaybackError("Stream URL expired or denied (HTTP 403). Tap Retry.");
-				else
-				{
-					gState = ST_ERROR;
-					gErrorMsg = "Stream URL expired or denied (HTTP 403). Press Y to retry.";
-					gBottomDirty = true;
-				}
+				else failPlayback("Stream URL expired or denied (HTTP 403). Press Y to retry.");
 			}
 		}
 		// Stall watchdog: mpv silently retries failed reads; if the stream is returning errors (expired/denied URL,
 		// persistent 403, dropped Wi-Fi) re-extract once and resume at the current position instead of hanging.
-		if (gState == ST_PLAYING && gMediaLoaded)
+		if (gState == ST_PLAYING && gMediaLoaded && !gOfflinePlayback)
 		{
 			double pp = gPlayer.position();
 			if (gPlayer.paused())
@@ -8639,12 +10449,7 @@ int main(int argc, char** argv)
 					else
 					{
 						if (gShortsMode) shortsSetPlaybackError("Playback stalled: stream requests failed. Tap Retry.");
-						else
-						{
-							gState = ST_ERROR;
-							gErrorMsg = "Playback stalled: stream requests failed. Press Y to retry.";
-							gBottomDirty = true;
-						}
+						else failPlayback("Playback stalled: stream requests failed. Press Y to retry.");
 						btLog("app: playback stalled after retry at %.1f s", pp);
 					}
 				}
@@ -8659,12 +10464,7 @@ int main(int argc, char** argv)
 					else
 					{
 						if (gShortsMode) shortsSetPlaybackError("Playback stalled. Tap Retry.");
-						else
-						{
-							gState = ST_ERROR;
-							gErrorMsg = "Playback stalled. Press Y to retry.";
-							gBottomDirty = true;
-						}
+						else failPlayback("Playback stalled. Press Y to retry.");
 						btLog("app: playback stalled at %.1f s", pp);
 					}
 				}
@@ -8723,7 +10523,7 @@ int main(int argc, char** argv)
 					else if (a == "voldown") adjustVideoVolume(-5);
 					else if (a == "q360") applyQualityChoice(360);
 					else if (a == "q480") applyQualityChoice(480);
-					else if (a == "qualitymenu") { gQualityMenu = true; gQualitySel = gQuality >= 480 ? 1 : 0; gBottomDirty = true; }
+					else if (a == "qualitymenu") { gQualityMenu = true; gQualitySel = qualityIndex(gQuality); gBottomDirty = true; }
 					else if (a == "pause") { gPlayer.togglePause(); gVideoNeedsRedraw = true; gBottomDirty = true; }
 					else if (a == "audio") toggleAudioOnly();
 					else if (a == "like") toggleLikeCurrent();
@@ -8732,7 +10532,7 @@ int main(int argc, char** argv)
 					else if (a == "back") { stopPlayback(); }
 				}
 			}
-			if (gState == ST_PLAYING && gMediaLoaded)
+			if (gState == ST_PLAYING && gMediaLoaded && !gOfflinePlayback)
 			{
 				SbProposal p;
 				double dur = gPlayer.duration() > 0 ? gPlayer.duration() : gMedia.duration;
@@ -8784,12 +10584,32 @@ int main(int argc, char** argv)
 				else if (a == "tapvoldown") { shortsTouchDown(131, 549); shortsTouchUp(131, 549); }
 				else if (a == "tapback") { shortsTouchDown(314, 29); shortsTouchUp(314, 29); }
 				else if (a == "tapexit" || a == "taphome") { shortsTouchDown(420, 29); shortsTouchUp(420, 29); }
+				else if (a == "tapswap") { shortsTouchDown(314, 29); shortsTouchUp(314, 29); }
+				else if (a == "tappause2") { shortsTouchDown(129, 570); shortsTouchUp(129, 570); }
+				else if (a == "tapvideo") { shortsTouchDown(240, 220); shortsTouchUp(240, 220); }
+				else if (a == "tapcomments2") { shortsTouchDown(351, 570); shortsTouchUp(351, 570); }
+				else if (a == "tapback2") { shortsTouchDown(206, 29); shortsTouchUp(206, 29); }
+				else if (a == "swap") shortsToggleScreens();
 				else if (a == "home") { gShortsReturnState = ST_HOME; exitShortsMode(); }
 				else if (a == "scrollup") { if (gShortsCommentsOpen) { gShortsCommentScroll = std::max(0, gShortsCommentScroll - 240); gShortsCommentAutoMoreArmed = true; gBottomDirty = true; } }
 				else if (a == "scrolldown") { if (gShortsCommentsOpen) { gShortsCommentScroll = std::min(gShortsCommentMaxScroll, gShortsCommentScroll + 240); gShortsCommentAutoMoreArmed = true; gBottomDirty = true; } }
 			}
 		}
-		bool needDraw = gBottomDirty;
+		bool shortsVideoFrame = false;
+		if (gShortsMode && gShortsVideoOnBottom && gState == ST_PLAYING && !gPlayer.audioOnly())
+		{
+			bool force = gVideoNeedsRedraw;
+			if (force || gPlayer.frameDue())
+			{
+				if (shortsCaptureVideoFrame(!force))
+				{
+					gVideoNeedsRedraw = false;
+					shortsVideoFrame = true;
+					gTopOverlayDirty = false;
+				}
+			}
+		}
+		bool needDraw = gBottomDirty || shortsVideoFrame;
 		if (gState == ST_RESOLVING && now - gLastSpinMs > 120)
 		{
 			gLastSpinMs = now;
@@ -8832,14 +10652,30 @@ int main(int argc, char** argv)
 				}
 			}
 		}
-		if (needDraw) drawBottom();
+		if (needDraw)
+		{
+			if (gShortsMode && gShortsVideoOnBottom && gBottomDirty)
+			{
+				gShortsBottomOverlayDirty = true;
+				gShortsTopUiDirty = true;
+			}
+			drawBottom();
+		}
 
 		// top screen: video (or audio-only dark) with the instruction overlay, browsing artwork with overlay, or dark + overlay
 		if (gShortsMode)
 		{
+			if (gShortsVideoOnBottom)
+			{
+				if (gShortsTopUiDirty)
+				{
+					if (!shortsRenderTopUi()) gTopOverlayDirty = false;
+					gShortsTopUiDirty = false;
+				}
+			}
 			// Let mpv render while a Short is loading too: its VO waits for render calls before starting
 			// playback, and gating on gMediaLoaded delayed every swipe by the VO timeout (~0.6-0.8 s).
-			if (gState == ST_PLAYING && !gPlayer.audioOnly())
+			else if (gState == ST_PLAYING && !gPlayer.audioOnly())
 			{
 				bool force = gVideoNeedsRedraw;
 				gTopOverlayDirty = false;
@@ -8886,6 +10722,7 @@ int main(int argc, char** argv)
 		else if (gState == ST_PLAYING && gPlayPage == PP_COMMENTS) timeout = 60;
 		else if (gState == ST_PLAYING) timeout = 100;
 		if (gBottomDirty || needDraw) timeout = 0;
+		if (gShortsMode && gShortsVideoOnBottom && gShortsTopUiDirty) timeout = 0;
 
 		SDL_Event ev;
 		if (SDL_WaitEventTimeout(&ev, timeout))
@@ -8912,7 +10749,11 @@ int main(int argc, char** argv)
 							gBottomDirty = true;
 						else if (win == SDL_GetWindowID(gTop))
 						{
-							if (gShortsMode) { if (gMediaLoaded && !gPlayer.audioOnly()) renderVideo(true); }
+							if (gShortsMode)
+							{
+								if (gShortsVideoOnBottom) gShortsTopUiDirty = true;
+								else if (gMediaLoaded && !gPlayer.audioOnly()) renderVideo(true);
+							}
 							else if (gState == ST_PLAYING && !gPlayer.audioOnly()) renderVideo(true);
 							else if (isBrowsingState(gState)) syncTopArt(true);
 							else { gTopChromeKey.clear(); gTopOverlayDirty = true; drawTopBlank(); }
@@ -8978,7 +10819,12 @@ int main(int argc, char** argv)
 				else if (ev.type == EV_RENDER)
 				{
 					gRenderPending = false;
-					if (gState == ST_PLAYING && !gPlayer.audioOnly() && (!gShortsMode || gMediaLoaded)) renderVideo();
+					if (gShortsMode)
+					{
+						if (!gShortsVideoOnBottom && gState == ST_PLAYING && !gPlayer.audioOnly() && gMediaLoaded)
+							renderVideo();
+					}
+					else if (gState == ST_PLAYING && !gPlayer.audioOnly()) renderVideo();
 				}
 				else if (ev.type == EV_TOUCH)
 				{
@@ -9020,11 +10866,14 @@ int main(int argc, char** argv)
 		}
 	}
 
+	gLidGuard.release(lidClosedNow());
 	btLog("bananatube: shutting down");
 	int finalCode = gExitCode ? gExitCode : rc;
 	if (gShortsMode) exitShortsMode();
 	if (gState == ST_PLAYING || (gState == ST_SB_SETTINGS && gSbReturnState == ST_PLAYING))
-		if (!gKidsMode) gWatch.finish(gPlayer.position());
+		if (!gKidsMode && !gOfflinePlayback) gWatch.finish(gPlayer.position());
+	gProfile.shutdown();
+	gDl.shutdown();
 	gUpdater.shutdown();
 	gShortsComments.stop();
 	gSb.shutdown();
@@ -9049,6 +10898,7 @@ int main(int argc, char** argv)
 	touch.stop();
 	SDL_GL_MakeCurrent(gTop, gGl);
 	if (gTopGlOk) topGlShutdown();
+	shortsSwapCleanup();
 	if (gShortsTarget) { SDL_DestroyTexture(gShortsTarget); gShortsTarget = nullptr; }
 	if (gRen) SDL_DestroyRenderer(gRen);
 	if (gBottom) SDL_DestroyWindow(gBottom);

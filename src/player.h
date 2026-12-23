@@ -42,6 +42,7 @@ public:
 	Event takeEvent();
 	bool frameDue();
 	int renderFrame(int w, int h, bool block = true);
+	int renderFrameToFbo(unsigned int fbo, int w, int h, bool block = true);
 	void reportSwap();
 
 	double position() const { return pos; }

@@ -91,6 +91,7 @@ public:
 
 	uint64_t version() const { return version_.load(); }
 	uint64_t resultId() const { return resultId_.load(); }
+	uint64_t latestId() const { return latestId_.load(); }
 	Kind resultKind() const { return (Kind)resultKind_.load(); }
 	Status status() const { return (Status)status_.load(); }
 	std::string error() const;
@@ -120,6 +121,7 @@ private:
 	uint64_t nextId_ = 0;
 	uint64_t jobGen_ = 0;
 	std::atomic<uint64_t> cancelGen_{0};
+	std::atomic<uint64_t> latestId_{0};
 
 	std::string error_;
 	YtPage page_;
@@ -131,6 +133,7 @@ private:
 	std::atomic<uint64_t> version_{0};
 	std::atomic<bool> hideShorts_{true};
 	GoogleAuthService* auth_ = nullptr;
+	void* curl_ = nullptr;
 
 	friend struct YtParser;
 };

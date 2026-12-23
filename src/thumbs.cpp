@@ -67,6 +67,7 @@ struct WriteCtx
 	std::string data;
 	bool overflow = false;
 	Thumbs* owner = nullptr;
+	const std::atomic<bool>* cancel = nullptr;
 };
 
 size_t writeCb(char* p, size_t s, size_t n, void* ud)
@@ -80,8 +81,8 @@ size_t writeCb(char* p, size_t s, size_t n, void* ud)
 
 int xferCb(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
 {
-	(void)ud;
-	return 0;
+	auto* w = (WriteCtx*)ud;
+	return (w && w->cancel && w->cancel->load()) ? 1 : 0;
 }
 
 bool readFile(const std::string& path, std::string& out)
@@ -159,10 +160,22 @@ std::string Thumbs::bigPath(const std::string& id) const { return dir_ + "/" + i
 
 bool Thumbs::fetchUrl(const std::string& url, std::string& bytes, const char*& err)
 {
-	CURL* c = curl_easy_init();
+	struct CurlHolder
+	{
+		CURL* h = nullptr;
+		~CurlHolder()
+		{
+			if (h) curl_easy_cleanup(h);
+		}
+	};
+	thread_local CurlHolder holder;
+	if (!holder.h) holder.h = curl_easy_init();
+	CURL* c = holder.h;
 	if (!c) { err = "curl init"; return false; }
+	curl_easy_reset(c);
 	WriteCtx ctx;
 	ctx.owner = this;
+	ctx.cancel = &cancel_;
 	struct curl_slist* hs = nullptr;
 	hs = curl_slist_append(hs, "Accept: image/jpeg,image/*;q=0.8,*/*;q=0.5");
 	curl_easy_setopt(c, CURLOPT_URL, url.c_str());
@@ -185,7 +198,6 @@ bool Thumbs::fetchUrl(const std::string& url, std::string& bytes, const char*& e
 	CURLcode rc = curl_easy_perform(c);
 	long code = 0;
 	curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
-	curl_easy_cleanup(c);
 	curl_slist_free_all(hs);
 	if (rc != CURLE_OK) { err = curl_easy_strerror(rc); return false; }
 	if (ctx.overflow) { err = "too large"; return false; }
@@ -273,8 +285,10 @@ void Thumbs::workerLoop()
 			std::unique_lock<std::mutex> lk(m_);
 			cv_.wait(lk, [&] { return stop_ || !jobs_.empty(); });
 			if (stop_) break;
-			job = jobs_.front();
-			jobs_.erase(jobs_.begin());
+			auto it = std::find_if(jobs_.begin(), jobs_.end(), [](const Job& j) { return j.wantSmall; });
+			if (it == jobs_.end()) it = jobs_.begin();
+			job = *it;
+			jobs_.erase(it);
 		}
 		if (cancel_.load()) break;
 		Result r;
@@ -319,11 +333,11 @@ void Thumbs::ensureBig(const std::string& videoId)
 	auto it = entries_.find(videoId);
 	if (it != entries_.end() && it->second.big.ok()) return;
 	if (bigFailed_.count(videoId) || bigPending_.count(videoId)) return;
-	// one job can fetch both sizes for a brand-new item
-	bool needSmall = !(it != entries_.end() && it->second.small.ok()) && !smallFailed_.count(videoId) && !smallPending_.count(videoId);
-	if (needSmall) smallPending_.insert(videoId);
+	// Queue the small thumbnail immediately, then the large one as a lower-priority job so a
+	// 200 KB+ detail image never delays the small thumbnails visible in lists.
+	ensureSmall(videoId);
 	bigPending_.insert(videoId);
-	enqueue(videoId, needSmall, true);
+	enqueue(videoId, false, true);
 }
 
 void Thumbs::poll(SDL_Renderer* ren)

@@ -109,12 +109,30 @@ int httpXferCb(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
 	return 0;
 }
 
+CURL* threadCurl()
+{
+	// One persistent easy handle per worker thread: keeps the live HTTP/2 connection and DNS
+	// cache warm across Shorts feed/prefetch/comment requests instead of a TLS handshake per call.
+	struct Holder
+	{
+		CURL* h = nullptr;
+		~Holder()
+		{
+			if (h) curl_easy_cleanup(h);
+		}
+	};
+	thread_local Holder holder;
+	if (!holder.h) holder.h = curl_easy_init();
+	if (holder.h) curl_easy_reset(holder.h);
+	return holder.h;
+}
+
 bool httpPost(const std::string& url, const std::string& body, const std::vector<std::string>& headers, const std::string& ua,
               std::string& out, std::string& err, const HttpCancel& cancel, long timeoutSec = 12, bool allowRedirects = true)
 {
 	out.clear();
 	err.clear();
-	CURL* c = curl_easy_init();
+	CURL* c = threadCurl();
 	if (!c) { err = "curl init failed"; return false; }
 	struct curl_slist* sl = nullptr;
 	for (const auto& h : headers) sl = curl_slist_append(sl, h.c_str());
@@ -145,7 +163,6 @@ bool httpPost(const std::string& url, const std::string& body, const std::vector
 	CURLcode rc = curl_easy_perform(c);
 	long code = 0;
 	curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
-	curl_easy_cleanup(c);
 	if (sl) curl_slist_free_all(sl);
 	if (httpCancelled(cancel)) { err = "cancelled"; return false; }
 	if (rc != CURLE_OK) { err = curl_easy_strerror(rc); return false; }
@@ -161,7 +178,7 @@ bool httpGet(const std::string& url, const std::vector<std::string>& headers, co
 	out.clear();
 	err.clear();
 	if (url.compare(0, 8, "https://") != 0) { err = "non-https url"; return false; }
-	CURL* c = curl_easy_init();
+	CURL* c = threadCurl();
 	if (!c) { err = "curl init failed"; return false; }
 	struct curl_slist* sl = nullptr;
 	for (const auto& h : headers) sl = curl_slist_append(sl, h.c_str());
@@ -189,7 +206,6 @@ bool httpGet(const std::string& url, const std::vector<std::string>& headers, co
 	CURLcode rc = curl_easy_perform(c);
 	long code = 0;
 	curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
-	curl_easy_cleanup(c);
 	if (sl) curl_slist_free_all(sl);
 	if (httpCancelled(cancel)) { err = "cancelled"; return false; }
 	if (rc != CURLE_OK) { err = curl_easy_strerror(rc); return false; }
@@ -456,7 +472,7 @@ bool loadPrefetchVisitor(const std::string& stateDir, const std::string& videoId
 
 struct FastVfmt
 {
-	double area = 0, fps = 0, br = 0;
+	double area = 0, h = 0, fps = 0, br = 0;
 	int vert = 0;
 	std::string url;
 };
@@ -531,6 +547,7 @@ bool parseFastPortrait(const JsonValue& root, const std::string& videoId, int qu
 			if (br <= 0) br = fv.getNum("averageBitrate", 0);
 			FastVfmt c;
 			c.area = w * h;
+			c.h = h;
 			c.vert = h >= w ? 1 : 0;
 			c.fps = fps;
 			c.br = br;
@@ -556,11 +573,12 @@ bool parseFastPortrait(const JsonValue& root, const std::string& videoId, int qu
 		if (a.fps != b.fps) return a.fps < b.fps;
 		return a.br < b.br;
 	};
-	const double budget = quality >= 480 ? 450000.0 : 330000.0;
+	double budget = quality >= 480 ? 450000.0 : 330000.0;
+	double maxH = quality >= 480 ? 854.0 : 640.0;
 	std::vector<FastVfmt> within, vertWithin;
 	for (const auto& c : vs)
 	{
-		if (c.area <= budget)
+		if (c.area <= budget && c.h <= maxH)
 		{
 			within.push_back(c);
 			if (c.vert) vertWithin.push_back(c);
@@ -646,7 +664,7 @@ void ShortsFeed::wake()
 	cv_.notify_all();
 }
 
-void ShortsFeed::start(const std::string& seedVideoId)
+void ShortsFeed::start(const std::string& seedVideoId, bool includeSeedItem)
 {
 	stop();
 	{
@@ -661,6 +679,7 @@ void ShortsFeed::start(const std::string& seedVideoId)
 		retryRequested_ = false;
 		stop_ = false;
 		seed_ = btValidVideoId(seedVideoId) ? seedVideoId : std::string();
+		includeSeedItem_ = includeSeedItem;
 		usingSearch_ = false;
 		usingTv_ = false;
 		personal_ = false;
@@ -915,7 +934,13 @@ bool ShortsFeed::fetchTvInitial(bool personal, std::vector<ShortFeedItem>& out, 
 	if (!seed_.empty())
 	{
 		std::string extra = ",\"sequenceParams\":\"" + jsonEscape(reelSeedParams(seed_)) + "\"";
-		return fetchTvSequence(extra, bearer, out, next, err, gen);
+		bool ok = fetchTvSequence(extra, bearer, out, next, err, gen);
+		if (ok && out.empty())
+		{
+			err = "empty seeded feed";
+			return false;
+		}
+		return ok;
 	}
 	std::string firstId, seq;
 	if (!fetchItemWatch(bearer, firstId, seq, err, gen)) return false;
@@ -1047,6 +1072,25 @@ void ShortsFeed::worker()
 					got.clear();
 					next.clear();
 					err.clear();
+					if (btValidVideoId(seed_))
+					{
+						seed_.clear();
+						btLog("shorts: seeded anonymous feed failed (%s); using generic anonymous feed", tvErr.c_str());
+						if (fetchTvInitial(false, got, next, err, gen, publishFirst))
+						{
+							ok = true;
+							usingTv_ = true;
+							personal_ = false;
+							usingSearch_ = false;
+						}
+						else if (gen_.load() == gen)
+						{
+							tvErr = err;
+							got.clear();
+							next.clear();
+							err.clear();
+						}
+					}
 				}
 			}
 			if (!ok && gen_.load() == gen)
@@ -1109,7 +1153,8 @@ void ShortsFeed::worker()
 			{
 				size_t added = 0;
 				if (doInitial && earlyFirstPublished) added++;
-				if (doInitial && btValidVideoId(seed_) && seen_.insert(seed_).second && items_.size() < MAX_FEED_ITEMS)
+				if (doInitial && includeSeedItem_ && btValidVideoId(seed_) && seen_.insert(seed_).second &&
+				    items_.size() < MAX_FEED_ITEMS)
 				{
 					items_.push_back(ShortFeedItem{seed_, "", ""});
 					added++;
@@ -1536,25 +1581,23 @@ bool ShortsPrefetcher::downloadTo(const std::string& id, const std::string& url,
 		if (code != 206) { lerr = "media HTTP " + std::to_string(code); break; }
 		if (ctx.chunkGot <= 0)
 		{
-			ok = ctx.totalGot > 0;
+			lerr = "empty media range";
 			break;
 		}
-		long long requested = end - offset + 1;
 		offset += ctx.chunkGot;
-		if (ctx.rangeTotal > 0)
-		{
-			if (offset >= ctx.rangeTotal) { ok = true; break; }
-		}
-		else if (ctx.chunkGot < requested)
-		{
-			ok = true;
-			break;
-		}
+		if (ctx.rangeTotal > 0 && offset >= ctx.rangeTotal) { ok = true; break; }
 	}
 	curl_easy_cleanup(c);
 	curl_slist_free_all(hdrs);
-	fflush(f);
-	fclose(f);
+	bool writeOk = fflush(f) == 0;
+	if (writeOk && fsync(fileno(f)) != 0) writeOk = false;
+	if (fclose(f) != 0) writeOk = false;
+	if (!writeOk)
+	{
+		unlink(part.c_str());
+		err = "could not write cache file";
+		return false;
+	}
 	if (!ok)
 	{
 		unlink(part.c_str());

@@ -13,7 +13,8 @@
 #include <unistd.h>
 
 namespace {
-constexpr int64_t CHUNK = 256 * 1024; // 256 KiB per Range request: faster first audio/video chunks on weak Wi-Fi
+constexpr int64_t FIRST_CHUNK = 64 * 1024; // small first Range request: gets audio/video started sooner
+constexpr int64_t CHUNK = 256 * 1024;      // subsequent chunks: good throughput without large buffers
 constexpr const char* SCHEME_PREFIX = "bthttps://";
 const char* UA = "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 bool debugOn()
@@ -228,6 +229,7 @@ int HttpStreams::openCb(void* self, char* uri, mpv_stream_cb_info* info)
 		return MPV_ERROR_LOADING_FAILED;
 	}
 	s->headers = curl_slist_append(s->headers, "Accept-Encoding: identity");
+	s->buf.reserve((size_t)CHUNK);
 	info->cookie = s;
 	info->read_fn = &HttpStreams::readCb;
 	info->seek_fn = &HttpStreams::seekCb;
@@ -241,8 +243,9 @@ int HttpStreams::openCb(void* self, char* uri, mpv_stream_cb_info* info)
 bool HttpStreams::fetchChunk(Stream* s, int64_t offset)
 {
 	if (s->cancelled.load()) return false;
+	const int64_t chunk = offset == 0 ? FIRST_CHUNK : CHUNK;
 	char range[96];
-	snprintf(range, sizeof range, "%lld-%lld", (long long)offset, (long long)(offset + CHUNK - 1));
+	snprintf(range, sizeof range, "%lld-%lld", (long long)offset, (long long)(offset + chunk - 1));
 	const int maxAttempts = 3;
 	CURLcode rc = CURLE_OK;
 	long code = 0;
@@ -297,7 +300,8 @@ bool HttpStreams::fetchChunk(Stream* s, int64_t offset)
 			if (code == 206)
 			{
 				if (s->buf.empty()) { s->eof = true; return true; }
-				if (s->total < 0 && s->contentLength > 0 && offset == 0) s->total = s->contentLength;
+				// Content-Range's total is the only reliable file size; Content-Length on a 206 is
+				// just this chunk's length and must not overwrite the unknown stream total.
 				s->bufStart = offset;
 				if (s->total > 0 && offset + (int64_t)s->buf.size() >= s->total) s->eof = false;
 				if (debugOn())

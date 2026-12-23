@@ -895,6 +895,11 @@ void YouTubeService::shutdown()
 	}
 	cv_.notify_all();
 	if (worker_.joinable()) worker_.join();
+	if (curl_)
+	{
+		curl_easy_cleanup((CURL*)curl_);
+		curl_ = nullptr;
+	}
 }
 
 uint64_t YouTubeService::enqueue(Kind kind, const std::string& key, const std::string& extra)
@@ -905,6 +910,7 @@ uint64_t YouTubeService::enqueue(Kind kind, const std::string& key, const std::s
 	jobGen_ = id;
 	hasJob_ = true;
 	cancelGen_.store(id);
+	latestId_.store(id);
 	error_.clear();
 	status_.store(Fetching);
 	cv_.notify_all();
@@ -962,8 +968,16 @@ YtChannel YouTubeService::channelInfo() const
 
 bool YouTubeService::perform(const Job& job, std::string& err)
 {
-	CURL* c = curl_easy_init();
-	if (!c) { err = "curl init failed"; return false; }
+	CURL* c = (CURL*)curl_;
+	if (!c)
+	{
+		c = curl_easy_init();
+		if (!c) { err = "curl init failed"; return false; }
+		curl_ = c;
+	}
+	// Reuse the handle (and its live HTTP/2 connection + DNS cache) between feed/details/search
+	// requests so each metadata fetch skips a fresh TLS handshake. Options are reset per request.
+	curl_easy_reset(c);
 	bool isHome = job.kind == HomeFeed || job.kind == AccountBrowse;
 	std::string bearer;
 	if (isHome)
@@ -1024,7 +1038,6 @@ bool YouTubeService::perform(const Job& job, std::string& err)
 	CURLcode rc = curl_easy_perform(c);
 	long code = 0;
 	curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
-	curl_easy_cleanup(c);
 	curl_slist_free_all(hdrs);
 	if (cancelGen_.load() != job.id) { err = "cancelled"; return false; }
 	if (rc != CURLE_OK) { err = std::string("network: ") + curl_easy_strerror(rc); return false; }

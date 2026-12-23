@@ -366,13 +366,18 @@ bool Player::frameDue()
 
 int Player::renderFrame(int w, int h, bool block)
 {
+	return renderFrameToFbo(0, w, h, block);
+}
+
+int Player::renderFrameToFbo(unsigned int fbo, int w, int h, bool block)
+{
 	if (!rc) return -1;
-	mpv_opengl_fbo fbo{0, w, h, 0};
+	mpv_opengl_fbo fboParam{(int)fbo, w, h, 0};
 	int flip = 1;
 	int skipping = 0;
 	int blockMode = block ? 1 : 0;
 	mpv_render_param params[] = {
-		{MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
+		{MPV_RENDER_PARAM_OPENGL_FBO, &fboParam},
 		{MPV_RENDER_PARAM_FLIP_Y, &flip},
 		{MPV_RENDER_PARAM_SKIP_RENDERING, &skipping},
 		{MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockMode},

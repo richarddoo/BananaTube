@@ -26,8 +26,9 @@ New here? Start with [INSTALL.md](INSTALL.md). Updating is covered in [UPDATES.m
 ```
 
 The dock has **Home**, **Shorts**, **Subscriptions** and **You**. Shorts sits between Home and
-Subscriptions. Subscriptions only appears while signed in; signed out the dock has **Home**, **Shorts**
-and **You**. Press **Down** when you reach the end of a list (or scroll to the bottom) to move focus into
+Subscriptions. When signed in, Subscriptions shows your YouTube channels; signed out it lists your
+imported channels and any channels you subscribed to locally. In **Kids mode** the dock is reduced to
+**Home** and **You**. Press **Down** when you reach the end of a list (or scroll to the bottom) to move focus into
 the dock; **Left/Right** move between dock items, **A** activates one, and **Up** or **B** returns to the
 list. On Home you can also press **R** to open Shorts directly. In **Kids mode** the dock is reduced to
 **Home** and **You**.
@@ -47,20 +48,62 @@ list. On Home you can also press **R** to open Shorts directly. In **Kids mode**
 
 ### Home, Subscriptions, You and History
 
-- **Home (signed out)** starts on *All* with a trending feed, plus topic tabs (All, Music, Gaming, Tech,
-  Science, Comedy, Movies, News, Sports, Learning, Recent). *Recent* shows videos played on this device.
+- **Home (signed out)** starts on **For You** when you have imported history/subscriptions (up to 60
+  local recommendations built from your profile); otherwise on *All* with a trending feed. Topic tabs
+  (All, Music, Gaming, Tech, Science, Comedy, Movies, News, Sports, Learning, Recent) are always
+  available; *Recent* combines local device history with imported history.
 - **Home (signed in)** shows **All** — your personalised YouTube TV home feed — and one tab per shelf the
   feed returned (for example *Recommended*, *Recently uploaded*, *Continue watching*, *Movies & TV for you*),
   up to 20 items per shelf.
-- **Subscriptions** (signed in only) lists your subscriptions channels; open one to browse its videos.
-- **You** shows your account card when signed in (with History, Library and Settings), or the sign-in prompt,
-  Library and Settings when signed out. History and Subscriptions stay hidden until you sign in.
-- **History** (signed in) is your YouTube watch history (latest 30 videos). Signed out, *Recent* on Home
-  keeps up to 50 videos played on this handheld.
+- **Subscriptions** lists your YouTube channels when signed in, or your imported/local channels when signed
+  out (sorted alphabetically). Open a channel to browse its videos; signed out, **L2** subscribes or
+  unsubscribes locally.
+- **You** shows your account card when signed in (with History, Library and Settings). Signed out it shows
+  the sign-in prompt with **Import YouTube**, plus History, Library and Settings rows. Imported Subscriptions
+  and local/imported History are available without signing in.
+- **History** (signed in) is your YouTube watch history (latest 30 videos). Signed out, **History**
+  combines up to 50 videos played on this handheld with up to 5,000 imported watch-history entries;
+  **Y** reloads it and *Recent* on Home shows the same local + imported list.
 - **Library**:
   - signed in → your YouTube playlists; **A** opens one, **Y** refreshes.
   - signed out → local **Liked** and **Saved** videos. **Left/Right** or the tabs switch between them; items are
     stored only on the device and capped at 200 each.
+
+## Importing YouTube data without signing in
+
+BananaTube can build a local profile from a Google Takeout export instead of a Google account.
+
+1. On the signed-out **You** screen choose **Import YouTube** (or press **Y**).
+2. On a phone or computer on the same Wi-Fi, open the address shown on screen (`http://<device-ip>:8765/`).
+3. At **takeout.google.com** choose **YouTube and YouTube Music**. Open **All YouTube data included**
+   (the button showing how many types are selected), choose **Deselect all**, tick **History** and
+   **Subscriptions**, then **Next step**. Under **Multiple formats** set **History** to **JSON** (HTML also
+   works). Create the export and download the ZIP. Leave playlists, music, comments, videos and the other
+   types unchecked to keep the archive small.
+4. On the upload page choose the `.zip` and press **Import on BananaTube**. You can also upload
+   `subscriptions.csv`, `watch-history.json` or `watch-history.html` separately.
+
+What happens:
+
+- **Subscriptions** are stored locally, sorted alphabetically, and listed in the signed-out **Subscriptions**
+  tab. Open a channel and press **L2** to subscribe or unsubscribe locally.
+- **History**: up to 5,000 newest watch-history entries are imported (large HTML histories are streamed).
+  The signed-out **History** screen and **Recent** Home topic combine these with local `history.tsv`.
+- **For You**: when subscriptions or history exist, Home's first tab becomes **For You** with up to 60
+  local recommendations built from recent history seeds plus latest uploads from subscribed channels.
+  Press **Y** on Home or **Rebuild For You** on the Import screen to refresh it. New picks
+  replace the old list after a few seconds; previous picks stay visible while it rebuilds.
+- **Shorts** (signed out) uses a rotating video from your imported history/subscriptions (then local
+  history or For You picks) only as an anonymous seed for the Shorts feed; the seed itself is not shown.
+  If seeding fails, it falls back to the generic anonymous Shorts feed.
+- **Clear imported data** (tap twice within four seconds) removes imported subscriptions, history and
+  recommendations. Videos you played on this handheld stay in `history.tsv`.
+- The upload page is temporary: it stops when you leave Import or quit the app, allows one upload at a
+  time and is capped at 48 MB. If you reopen Import, reload the page from the new address — an old page
+  shows **This upload page expired**. Keep the Import screen open while uploading and use trusted Wi-Fi;
+  while open, the page is reachable by other devices on the same network.
+- Imported data stays on the handheld. Building For You sends anonymous HTTPS requests to YouTube using
+  watched video IDs and subscribed channel IDs; no account token is used.
 
 ## Kids mode
 
@@ -196,9 +239,10 @@ fetched for comments you never open, keeping data use light.
 
 BananaTube decodes with software libmpv tuned for the RG DS Plus (no hardware video decoding is exposed by
 BananaOS): `profile=fast`, `vd-lavc-fast`, `vd-lavc-skiploopfilter=nonref`, `framedrop=decoder+vo`, and small
-demuxer caches. 360p uses the least CPU and data; 480p is sharper. Audio-only uses even less CPU. Very high
-bitrate video, stutters or long buffering on weak Wi-Fi can be improved by switching to 360p, using
-Audio-only, or moving closer to the router.
+demuxer caches. 360p uses the least CPU and data; 480p is sharper; 720p gives the sharpest image but uses
+the most CPU, decoder memory and data. Audio-only uses even less CPU. Very high bitrate video, stutters
+or long buffering on weak Wi-Fi can be improved by switching to 360p, using Audio-only, or moving closer
+to the router.
 
 If a stream URL expires or errors (HTTP 403/stall), BananaTube automatically re-extracts the stream and
 resumes at the current position (once). If it still cannot continue, press **Y** to retry.
@@ -223,8 +267,9 @@ panel shows the current Short upright; the right panel becomes a 480×640 portra
 ```
 
 When you're signed in, the feed uses your YouTube account's Shorts recommendations (the same account as
-Home); signed out, or if the personal feed is unavailable, it falls back to YouTube's anonymous Shorts
-sequence. With **Save watch history** on and signed in, Shorts you watch use the same watch-history
+Home). Signed out, it seeds YouTube's anonymous Shorts sequence with a rotating video from your local
+profile (recent subscribed-channel/history videos, then For You picks) and falls back to the generic
+anonymous sequence if the seed fails or there is no local profile. With **Save watch history** on and signed in, Shorts you watch use the same watch-history
 reporting as normal videos so your recommendations keep learning. The first clip starts as soon as the
 feed returns it while the rest of the feed loads in the background. Stream links for up to the next three
 Shorts are resolved in parallel right away, their small audio tracks are fetched first, and once you've
@@ -244,7 +289,7 @@ just like the normal player.
 
 | Where | Control |
 |---|---|
-| Browse Shorts | Swipe **up** for next, **down** for previous on the right touchscreen; or tap **Next Short / Previous Short**. Buttons: **D-pad Down/Right** or **R** next; **Up/Left** or **L** previous; **L2/R2** also step |
+| Browse Shorts | Swipe **up** for next, **down** for previous on the right touchscreen; or tap **Next Short / Previous Short**. Buttons: D-pad directions are mapped to the rotated screen (screen **Up/Left** previous, **Down/Right** next); **R** next, **L** previous, **L2/R2** also step |
 | Pause / resume | Tap **Pause/Play**, or **A / START** |
 | Volume | Tap **Volume - / Volume +** on the Shorts panel (with a temporary video-volume indicator), or use the handheld's physical volume buttons to change and show **Device volume** |
 | Comments | Tap **Comments**, or **X**: read-only, scrollable comments for the current Short (same 20-per-page loader as the player). Drag the list or **Up/Down** to scroll; tap **Load more comments**; **A/Y** loads more; **Back** / **B** / **X** closes comments; **Home** exits to Home; **L/R** leave comments and change Short |
@@ -252,7 +297,7 @@ just like the normal player.
 | Home | Tap **Home** (top right, on both the Shorts panel and the comments view) to jump straight back to Home. Pressing **B** exits Shorts to the screen you came from; if Home was still loading it loads now |
 | Pause / quit | **SELECT** quits BananaTube |
 
-Shorts quality uses the same **Quality 360p / 480p** preference as normal videos as a portrait tier:
+Shorts quality uses the same **Quality** preference as normal videos as a portrait tier (360p or 480p; 720p uses the 480p portrait tier):
 360p targets about 360×640 (lighter on CPU/data), 480p targets about 480×854. Cached Shorts are decoded
 with the single libmpv instance; the top panel uses mpv rotation so the portrait video is upright when
 the handheld is held sideways. If the right panel says **Next short: streams on swipe** (for example a
@@ -296,7 +341,7 @@ URL, one-time code, Cancel, Back), or the signed-in account card with **Sign out
 
 See [UPDATES.md](UPDATES.md). The tab shows:
 
-- **Installed: v0.9.5** and **Latest: vX.Y.Z** (once a check finishes).
+- **Installed: v0.9.6** and **Latest: vX.Y.Z** (once a check finishes).
 - Status line: checking / update available / downloading progress / update downloaded and verified / up to
   date / error.
 - **Check for updates** and a primary button that changes with state: **Download & install** → **Restart &
@@ -359,9 +404,10 @@ the pings from earlier in the session. **Kids mode** suspends watch-history repo
 recording while it is on; a signed-in account stays signed in but its feeds and account features are hidden
 until Kids mode is turned off.
 
-**What works signed out:** browsing topics, search, details, channels, playback, quality, SponsorBlock,
-RYD/DeArrow, audio-only, local **Liked/Saved** library, on-screen keyboard, and in-app updates. Subscriptions
-and YouTube History are hidden; You shows Library and Settings.
+**What works signed out:** browsing topics, For You after a Takeout import, local imported Subscriptions,
+local + imported History, search, details, channels, playback, quality, SponsorBlock, RYD/DeArrow,
+audio-only, local **Liked/Saved** library, on-screen keyboard, and in-app updates. Signing in is optional;
+You shows History, Library, Settings and the Import button.
 
 ## On-screen messages and overlays
 
@@ -370,7 +416,10 @@ and YouTube History are hidden; You shows Library and Settings.
   player or a dialog (e.g. **Resolving…**, **Stream URL expired or denied** with **Y** retry).
 - Pressing the handheld's volume keys shows the **Device volume** card; changing video volume shows the
   compact **Video volume** card. They are independent.
-- When the lid closes or the device sleeps, BananaTube pauses on wake instead of continuing unexpectedly.
+- While a video or Short is playing, closing the lid turns off the panels but audio continues; BananaTube
+  temporarily disables BananaOS lid sleep and restores it when playback stops or the app exits. When the
+  device actually sleeps (for example with nothing playing), BananaTube pauses on wake instead of
+  continuing unexpectedly.
 
 ## Files and data locations
 
@@ -380,7 +429,10 @@ and YouTube History are hidden; You shows Library and Settings.
 | `/data/roms/ports/BananaTube/` | App, libraries, tools, fonts and licences |
 | `/data/roms/ports/media/box/BananaTube.png` | Shelf picture (256×256) |
 | `/data/home/.config/bananatube/settings.conf` | SponsorBlock/feature/quality/Kids preferences, content level, Search switch and salted+hashed parent PIN |
-| `/data/home/.config/bananatube/history.tsv` | Local Recently played list (video ID/title/channel/duration); not written during Kids mode |
+| `/data/home/.config/bananatube/history.tsv` | Local Recently played list (video ID/title/channel/duration); not written during Kids mode; kept when imported data is cleared |
+| `/data/home/.config/bananatube/imported_subs.tsv` | Imported Takeout subscriptions (removed by Clear imported data) |
+| `/data/home/.config/bananatube/imported_history.tsv` | Imported Takeout watch history, up to 5,000 entries (removed by Clear imported data) |
+| `/data/home/.config/bananatube/recommended.tsv` | Local For You recommendations and build timestamp (removed by Clear imported data) |
 | `/data/home/.config/bananatube/library.tsv` | Local Liked/Saved library (signed out; unavailable in Kids mode) |
 | `/data/home/.config/bananatube/account.conf` | Optional Google refresh token + display name |
 | `/data/home/.config/bananatube/cache/` | Thumbnails, SponsorBlock segments, RYD/DeArrow metadata, anonymous resolver visitor ID |
@@ -405,6 +457,8 @@ and YouTube History are hidden; You shows Library and Settings.
 | Forgot the parent PIN / Kids mode is locked | The PIN cannot be recovered (only a salted hash is stored). With SSH or file access, back up `settings.conf`, then remove the `kids_mode`, `parent_pin_salt` and `parent_pin_hash` lines from `/data/home/.config/bananatube/settings.conf`. Kids mode is off on the next launch; the rest of your settings, history and account are kept. |
 | Kids Search shows "No Kids results" | Kids search only shows videos from the trusted channels for the active content level. Try a show or topic name (for example Bluey, science or drawing), switch topics on Kids Home, or ask a parent to change the content level. |
 | A video I expect is missing in Kids mode | Only curated topics and trusted channels for the selected level are shown; Shorts, live streams and other channels are filtered out. A parent can choose a different content level in **Settings › Kids**. |
+| Import upload shows connection reset or **upload page expired** | Reopen Import on BananaTube, reload the page from the address shown there (tokens change when Import restarts), keep the handheld awake, and upload again. Leave playlists/music/videos unchecked so the ZIP stays under 48 MB. |
+| For You is missing or slow to refresh | Import history or subscriptions first, or press **Y** on Home / **Rebuild For You** on Import. A refresh takes a few seconds and keeps the previous list visible while it runs. |
 | Report a bug | Open an issue at <https://github.com/richarddoo/BananaTube/issues> with version, steps, and relevant `log.txt` lines (remove personal data). |
 
 ### Logs and privacy

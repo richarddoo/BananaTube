@@ -34,14 +34,17 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 
 | Path | Purpose |
 |---|---|
-| `src/main.cpp` | App states, dual-screen UI (Home, Search, Details, Channel, Subscriptions, You, History, Library, Playlist, player, Settings, Updates), input, drawing, local history/library, autotest hooks |
+| `src/main.cpp` | App states, dual-screen UI (Home, Search, Details, Channel, Subscriptions, You, History, Library, Playlist, Downloads, Import, player, Settings, Updates), input, drawing, local history/library/profile views, autotest hooks |
 | `src/youtube.{h,cpp}` | InnerTube metadata client (WEB for search/details/channels; TVHTML5 Bearer for Home/account feeds), continuation paging, parsing, limits |
 | `src/auth.{h,cpp}` | Opt-in Google TV device-code OAuth, token storage/refresh/revoke (`account.conf`) |
-| `src/watchtrack.{h,cpp}` | Signed-in watch-history reporting via TVHTML5 playbackTracking URLs |
+| `src/watchtrack.{h,cpp}` | Signed-in watch-history reporting via TVHTML5 playbackTracking URLs (strict `*.youtube.com` validation on stats hosts) |
+| `src/downloads.{h,cpp}` | Local offline downloads: separate video/audio files in the state folder, HTTPS Range chunks with size/free-space caps, atomic `.part` files, progress/cancel/delete, `downloads.tsv` index |
+| `src/lidsleep.{h,cpp}` | Lid-sleep guard while playing: writes `lid-restore` note and edits `/data/banana/bananad.conf` only, restores on stop/crash/exit, pokes bananad |
+| `src/localprofile.{h,cpp}` | Local Takeout profile: `imported_subs.tsv` (sorted), `imported_history.tsv`, `recommended.tsv`; upload-helper process lifecycle, status polling, merge/clear, For You worker |
 | `src/extractor.{h,cpp}` | Fast resolver subprocess + yt-dlp fallback (`posix_spawn`, no shell), output parsing, timeouts; optional portrait/Shorts format tier |
 | `src/http_stream.{h,cpp}` | mpv custom stream callback `bthttps://` (256 KiB curl Range requests, HTTPS only) |
 | `src/player.{h,cpp}` | libmpv wrapper, hardened options, render API (video rotation/local paths/loop for Shorts); external audio attached per-file via `loadfile` options so sound and video start together |
-| `src/shorts.{h,cpp}` | Shorts mode services: signed-in TVHTML5 Shorts feed with anonymous fallback + early first-item publish, in-process fast prefetch resolver plus three parallel prefetch workers, audio-first prefetch + bounded video download (1 MiB HTTPS Range chunks, priority order, downloads paused during swipes, cancel/evict/cleanup), read-only comments + on-demand reply threads (bounded in-memory cache) |
+| `src/shorts.{h,cpp}` | Shorts mode services: signed-in TVHTML5 Shorts feed with anonymous fallback + early first-item publish, signed-out seed from local profile (not inserted as an item; generic fallback), rotated-UI D-pad mapping, in-process fast prefetch resolver plus three parallel prefetch workers, audio-first prefetch + bounded video download (1 MiB HTTPS Range chunks, priority order, downloads paused during swipes, cancel/evict/cleanup), read-only comments + on-demand reply threads (bounded in-memory cache) |
 | `src/thumbs.{h,cpp}` | Background thumbnail download/decode/cache |
 | `src/sponsorblock.{h,cpp}`, `src/extras.{h,cpp}` | SponsorBlock skip engine + RYD/DeArrow read-only clients |
 | `src/updater.{h,cpp}` | In-app update check/download/SHA-256 verification/staging; sets exit code 42 for restart |
@@ -49,9 +52,10 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 | `src/icons.{h,cpp}` | Supersampled vector icons/logo badge + anti-aliased rounded rect/circle/texture primitives |
 | `src/topgl.{h,cpp}` | GLES2 renderer for top-screen artwork + hint overlay |
 | `src/touch.{h,cpp}`, `src/common.h`, `src/json_min.h` | Evdev touch reader, helpers, DFSR JSON parser |
-| `packaging/launch.sh` | Ports launcher; applies staged updates via `/tmp` helper copy; panel/backlight setup |
+| `packaging/launch.sh` | Ports launcher; applies staged updates via a `mktemp` helper copy; panel/backlight setup; crash-safe `lid_restore` restricted to `/data/banana/bananad.conf` |
 | `packaging/apply-update.py` | Validates/extracts/swaps a staged update ZIP, logs to `update.log`, restarts `launch.sh` |
-| `packaging/extract_fast.py` | Fast anonymous InnerTube resolver (Python stdlib, cached visitor ID): visionOS player client, with anonymous iOS producer fallback for made-for-kids videos; validates stream URLs |
+| `packaging/extract_fast.py` | Fast anonymous InnerTube resolver (Python stdlib, cached visitor ID): visionOS player client, with anonymous iOS producer fallback for made-for-kids videos; validates stream URLs, HTTPS-only redirects, bounded gzip/response caps |
+| `packaging/import_tool.py` | Local profile helper (Python stdlib): temporary Wi-Fi Takeout upload page/parser (token+Host/Origin checks, ZIP/CSV/JSON/streamed-HTML limits), anonymous For You builder (concurrent Next/RSS requests, gzip, no account token) |
 | `packaging/BananaTube.sh`, `packaging/BananaTube-icon.png` | Ports entry script and 256×256 BananaOS shelf icon |
 | `tools/build/*.py` | Cross-compile (`build_app.py`), package (`assemble.py`), fetch tools/headers/dev libs |
 
@@ -117,7 +121,7 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
 
 ### Build dependencies on the handheld
 
-- `/usr/bin/python3` (BananaOS provides it; used by `extract_fast.py`, `yt-dlp` fallback and `apply-update.py`)
+- `/usr/bin/python3` (BananaOS provides it; used by `extract_fast.py`, `yt-dlp` fallback, `import_tool.py` and `apply-update.py`)
 - System SDL2 / SDL2_ttf / SDL2_image (with BananaOS's `SDL_KMSDRM_FIRST` patch), ALSA, OpenSSL, libcurl,
   FreeType, Mesa/EGL/GLES
 
@@ -133,16 +137,19 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
   - `update=install` — download, stage, and exit with code 42 so `launch.sh` applies it and restarts.
 - `BT_DEBUG=1` adds verbose logs (including `http_stream` range diagnostics; account tokens are never
   logged). `BT_MPV_LOG=info` raises mpv's log level.
-- Screenshots in `docs/img/` were captured from the device framebuffer with `startpage=...` autotest pages
+- Screenshots in `docs/img/` are limited to the screens shown in README (`home.png`, `home-signedin.png`,
+  `search.png`, `details.png`, `player.png`, `comments.png`, `you.png`, `shorts.png`, `kids-home.png`,
+  `kids-pin.png`). They were captured from the device framebuffer with `startpage=...` autotest pages
   plus a normal signed-in Home capture; the Search screenshot uses “BananaOS RG DS Plus” results. Details,
   Now playing and Comments use the public **“BananaOS makes the RG DS Plus AMAZING”** video
-  (`X4aR10E5akY`) by ChipsActually, and Shorts screenshots use the public **“Unboxing | Anbernic RG DS
-  Plus | New Super Mario Bros.”** Short (`Q4G1nqnG2Qw`). Kids mode screenshots (`kids-home.png`,
-  `kids-settings.png`, `kids-pin.png`, `kids-you.png`) use public videos from trusted kids channels
-  (Super Simple Songs/CoComelon) captured with a temporary signed-out state folder. Because raw DRM
-  framebuffer reads (`drmpeek`) during live GL video swaps pick up scanline/tearing artifacts, the
-  top-screen video frame for video and Shorts screenshots is captured while the player is paused (the bottom
-  UI frame is captured while playing).
+  (`X4aR10E5akY`) by ChipsActually, and Shorts uses the public **“Unboxing | Anbernic RG DS Plus | New
+  Super Mario Bros.”** Short (`Q4G1nqnG2Qw`). Kids mode screenshots (`kids-home.png`, `kids-pin.png`) use
+  public videos from trusted kids channels (Super Simple Songs/CoComelon) captured with a temporary
+  signed-out state folder. Because raw DRM framebuffer reads (`drmpeek`) during live GL video swaps pick up
+  scanline/tearing artifacts, the top-screen video frame for video and Shorts screenshots is captured
+  while the player is paused (the bottom UI frame is captured while playing). The signed-out `you.png`
+  and `details.png` screenshots (showing Import YouTube and Download controls) were refreshed for the
+  0.9.6 layout; screens that did not visibly change were left as-is.
   Landscape screenshots are composed vertically (top screen above bottom screen, 640×960); Shorts
   screenshots are composed in the rotated orientation side by side (left = top panel, right = bottom panel,
   each 480×640, canvas 960×640), showing the **Home** header button on the touchscreen. Signed-out

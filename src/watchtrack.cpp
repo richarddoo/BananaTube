@@ -8,6 +8,7 @@
 #include "json_min.h"
 #include <curl/curl.h>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -110,11 +111,16 @@ std::string wwwStatsUrl(const std::string& url)
 
 bool isYouTubeHttpsUrl(const std::string& url)
 {
-	if (url.compare(0, 8, "https://") != 0) return false;
+	if (url.size() > 4096 || url.compare(0, 8, "https://") != 0) return false;
+	for (unsigned char c : url)
+		if (c <= 32 || c >= 127 || c == '\\') return false;
 	std::string rest = url.substr(8);
 	size_t slash = rest.find_first_of("/?#");
 	std::string host = slash == std::string::npos ? rest : rest.substr(0, slash);
-	for (char& c : host) c = (char)tolower((unsigned char)c);
+	if (host.empty() || host.size() > 253) return false;
+	for (unsigned char c : host)
+		if (!(std::isalnum(c) || c == '.' || c == '-')) return false;
+	for (char& c : host) c = (char)std::tolower((unsigned char)c);
 	if (host == "youtube.com") return true;
 	const std::string suffix = ".youtube.com";
 	return host.size() > suffix.size() && host.compare(host.size() - suffix.size(), suffix.size(), suffix) == 0;
@@ -401,6 +407,11 @@ bool WatchTrackService::httpPostJson(const std::string& url, const std::string& 
 {
 	code = 0;
 	response.clear();
+	if (!isYouTubeHttpsUrl(url))
+	{
+		err = "refusing request to non-YouTube URL";
+		return false;
+	}
 	CURL* c = curl_easy_init();
 	if (!c) { err = "curl init"; return false; }
 	WriteCtx wc;
@@ -440,6 +451,7 @@ bool WatchTrackService::httpPostJson(const std::string& url, const std::string& 
 
 int WatchTrackService::httpGet(const std::string& url, const std::string& bearer, const std::string& referer)
 {
+	if (!bearer.empty() && !isYouTubeHttpsUrl(url)) return -1;
 	CURL* c = curl_easy_init();
 	if (!c) return -1;
 	WriteCtx wc;

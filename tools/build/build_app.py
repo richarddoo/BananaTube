@@ -5,7 +5,7 @@ zig = os.path.join(base, 'zig', 'zig.exe')
 sysroot = os.path.join(base, 'sysroot')
 bp = os.path.join(base, 'bp-release', 'BananaPlayer')
 outdir = os.path.join(base, 'out'); os.makedirs(outdir, exist_ok=True)
-srcs = [os.path.join(proj,'src',f) for f in ('main.cpp','player.cpp','extractor.cpp','http_stream.cpp','touch.cpp','sponsorblock.cpp','extras.cpp','auth.cpp','watchtrack.cpp','youtube.cpp','thumbs.cpp','topgl.cpp','icons.cpp','updater.cpp','shorts.cpp')]
+srcs = [os.path.join(proj,'src',f) for f in ('main.cpp','player.cpp','extractor.cpp','http_stream.cpp','touch.cpp','sponsorblock.cpp','extras.cpp','auth.cpp','watchtrack.cpp','youtube.cpp','thumbs.cpp','topgl.cpp','icons.cpp','updater.cpp','shorts.cpp','downloads.cpp','lidsleep.cpp','localprofile.cpp')]
 out = os.path.join(outdir, 'bananatube')
 cmd = [zig, 'c++', '-target', 'aarch64-linux-gnu.2.38', '-O2', '-s', '-std=c++17', '-Wall', '-Wextra', '-Wno-unused-parameter',
        '-I'+os.path.join(sysroot,'usr','include'),
