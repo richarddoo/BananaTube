@@ -40,7 +40,7 @@
 #include "watchtrack.h"
 #include "youtube.h"
 
-#define BT_VERSION "0.9.6"
+#define BT_VERSION "0.9.7"
 
 // ---------- globals / constants ----------
 static HttpStreams gHttp;
@@ -55,6 +55,7 @@ static YouTubeService gYt;
 static UpdateService gUpdater;
 static LidGuard gLidGuard;
 static long long gLidTickMs = 0;
+static bool gLidWasClosed = false;
 static LocalProfileService gProfile;
 static uint64_t gProfileSeenVersion = 0, gProfileRecSeenVersion = 0, gProfileUiSeenVersion = 0;
 static bool gHomeForYouLoaded = false;
@@ -9888,6 +9889,22 @@ static void autoUiRun(const std::string& a)
 static void onSigTerm(int) { gSigTerm = 1; }
 static void onSigCont(int) { gSigCont = 1; }
 
+// Redraw both screens after a lid-open or a real wake: KMSDRM can drop a presented frame across a
+// sleep, and a panel backlight may be left dark. Called from the main loop only.
+static void refreshScreensAfterLid(bool relight)
+{
+	gBottomDirty = true;
+	gTopOverlayDirty = true;
+	gTopChromeKey.clear();
+	if (gState == ST_PLAYING) gVideoNeedsRedraw = true;
+	if (gShortsMode)
+	{
+		gShortsTopUiDirty = true;
+		gShortsBottomOverlayDirty = true;
+	}
+	if (relight) lidBacklightsOn();
+}
+
 // ---------- main ----------
 int main(int argc, char** argv)
 {
@@ -10304,6 +10321,10 @@ int main(int argc, char** argv)
 				gBottomDirty = true;
 				btLog("app: paused after SIGCONT");
 			}
+			bool lidClosed = lidClosedNow();
+			refreshScreensAfterLid(!lidClosed);
+			gLidWasClosed = lidClosed;
+			btLog("app: refreshed after wake (lid %s)", lidClosed ? "closed" : "open");
 		}
 		gExtractor.poll();
 		processExtractor();
@@ -10321,9 +10342,16 @@ int main(int argc, char** argv)
 		if (now - gLidTickMs >= 250)
 		{
 			gLidTickMs = now;
+			bool lidClosed = lidClosedNow();
 			bool lidPlaying = (gState == ST_PLAYING || (gState == ST_SB_SETTINGS && gSbReturnState == ST_PLAYING)) &&
 			                  gMediaLoaded && !gPlayer.paused() && !gPlayer.eofReached();
-			gLidGuard.tick(now, lidPlaying, lidClosedNow());
+			gLidGuard.tick(now, lidPlaying, lidClosed);
+			if (gLidWasClosed && !lidClosed)
+			{
+				btLog("lid: opened; relighting panels and refreshing screens");
+				refreshScreensAfterLid(true);
+			}
+			gLidWasClosed = lidClosed;
 		}
 		if (!gAutoUiActions.empty())
 		{

@@ -341,7 +341,7 @@ URL, one-time code, Cancel, Back), or the signed-in account card with **Sign out
 
 See [UPDATES.md](UPDATES.md). The tab shows:
 
-- **Installed: v0.9.6** and **Latest: vX.Y.Z** (once a check finishes).
+- **Installed: v0.9.7** and **Latest: vX.Y.Z** (once a check finishes).
 - Status line: checking / update available / downloading progress / update downloaded and verified / up to
   date / error.
 - **Check for updates** and a primary button that changes with state: **Download & install** → **Restart &
@@ -417,9 +417,9 @@ You shows History, Library, Settings and the Import button.
 - Pressing the handheld's volume keys shows the **Device volume** card; changing video volume shows the
   compact **Video volume** card. They are independent.
 - While a video or Short is playing, closing the lid turns off the panels but audio continues; BananaTube
-  temporarily disables BananaOS lid sleep and restores it when playback stops or the app exits. When the
-  device actually sleeps (for example with nothing playing), BananaTube pauses on wake instead of
-  continuing unexpectedly.
+  temporarily disables BananaOS lid sleep and restores it when playback stops or the app exits. Opening
+  the lid again relights both panels and redraws the video and controls. When the device actually sleeps
+  (for example with nothing playing), BananaTube pauses on wake instead of continuing unexpectedly.
 
 ## Files and data locations
 

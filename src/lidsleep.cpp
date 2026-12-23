@@ -304,6 +304,23 @@ bool lidClosedNow()
 #endif
 }
 
+void lidBacklightsOn()
+{
+	if (lidFakeMode()) return;
+	DIR* d = opendir("/sys/class/backlight");
+	if (!d) return;
+	while (dirent* e = readdir(d))
+	{
+		if (e->d_name[0] == '.') continue;
+		std::string p = std::string("/sys/class/backlight/") + e->d_name + "/bl_power";
+		int fd = open(p.c_str(), O_WRONLY | O_CLOEXEC);
+		if (fd < 0) continue;
+		if (write(fd, "0", 1) != 1) {}
+		close(fd);
+	}
+	closedir(d);
+}
+
 void LidGuard::hold()
 {
 	struct stat st;

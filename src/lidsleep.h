@@ -29,3 +29,6 @@ private:
 
 // True when the lid switch (SW_LID) currently reports closed. Cached input fd; false off-device.
 bool lidClosedNow();
+
+// Turn both panels' backlights on (bl_power 0, brightness untouched). Used after a lid-open or wake redraw.
+void lidBacklightsOn();

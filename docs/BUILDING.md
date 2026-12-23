@@ -39,7 +39,7 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 | `src/auth.{h,cpp}` | Opt-in Google TV device-code OAuth, token storage/refresh/revoke (`account.conf`) |
 | `src/watchtrack.{h,cpp}` | Signed-in watch-history reporting via TVHTML5 playbackTracking URLs (strict `*.youtube.com` validation on stats hosts) |
 | `src/downloads.{h,cpp}` | Local offline downloads: separate video/audio files in the state folder, HTTPS Range chunks with size/free-space caps, atomic `.part` files, progress/cancel/delete, `downloads.tsv` index |
-| `src/lidsleep.{h,cpp}` | Lid-sleep guard while playing: writes `lid-restore` note and edits `/data/banana/bananad.conf` only, restores on stop/crash/exit, pokes bananad |
+| `src/lidsleep.{h,cpp}` | Lid-sleep guard while playing: writes `lid-restore` note and edits `/data/banana/bananad.conf` only, restores on stop/crash/exit, pokes bananad; lid-switch polling and backlight relight helper |
 | `src/localprofile.{h,cpp}` | Local Takeout profile: `imported_subs.tsv` (sorted), `imported_history.tsv`, `recommended.tsv`; upload-helper process lifecycle, status polling, merge/clear, For You worker |
 | `src/extractor.{h,cpp}` | Fast resolver subprocess + yt-dlp fallback (`posix_spawn`, no shell), output parsing, timeouts; optional portrait/Shorts format tier |
 | `src/http_stream.{h,cpp}` | mpv custom stream callback `bthttps://` (256 KiB curl Range requests, HTTPS only) |
@@ -52,7 +52,7 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 | `src/icons.{h,cpp}` | Supersampled vector icons/logo badge + anti-aliased rounded rect/circle/texture primitives |
 | `src/topgl.{h,cpp}` | GLES2 renderer for top-screen artwork + hint overlay |
 | `src/touch.{h,cpp}`, `src/common.h`, `src/json_min.h` | Evdev touch reader, helpers, DFSR JSON parser |
-| `packaging/launch.sh` | Ports launcher; applies staged updates via a `mktemp` helper copy; panel/backlight setup; crash-safe `lid_restore` restricted to `/data/banana/bananad.conf` |
+| `packaging/launch.sh` | Ports launcher; applies staged updates via a `mktemp` helper copy; lights the bottom backlight and removes `/run/banana/panel-off` so bananad cannot darken it on wake/lid-open; crash-safe `lid_restore` restricted to `/data/banana/bananad.conf` |
 | `packaging/apply-update.py` | Validates/extracts/swaps a staged update ZIP, logs to `update.log`, restarts `launch.sh` |
 | `packaging/extract_fast.py` | Fast anonymous InnerTube resolver (Python stdlib, cached visitor ID): visionOS player client, with anonymous iOS producer fallback for made-for-kids videos; validates stream URLs, HTTPS-only redirects, bounded gzip/response caps |
 | `packaging/import_tool.py` | Local profile helper (Python stdlib): temporary Wi-Fi Takeout upload page/parser (token+Host/Origin checks, ZIP/CSV/JSON/streamed-HTML limits), anonymous For You builder (concurrent Next/RSS requests, gzip, no account token) |

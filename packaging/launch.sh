@@ -1,13 +1,15 @@
 #!/bin/bash
 # BananaTube launcher (Ports). Sets up the bundled libs and state/log dir, then runs the app and waits.
-# Both panels are ours: run-port's one_panel_dark top follow leaves the bottom panel dark and names its backlight
-# and connector (two lines) in /run/banana/panel-off. Keep that file in place so bananad keeps following DSI-1,
-# and light the bottom backlight now so the controls appear immediately (no wait for bananad's race-prone poll).
+# Both panels are ours: run-port's one_panel_dark top follow leaves the bottom panel dark and names its
+# backlight (and connector, two lines) in /run/banana/panel-off. Light the bottom backlight now and remove
+# that marker so bananad does not keep the bottom panel dark after a wake or the lid opening (older BananaOS
+# has no DSI-1 follow check to relight it). run-port's one_panel_restore still lights it on exit.
 D="$(cd "$(dirname "$0")" && pwd)"
 umask 077
 
 if [ -r /run/banana/panel-off ]; then
 	BL=$(head -n 1 /run/banana/panel-off 2>/dev/null)
+	rm -f /run/banana/panel-off
 	case "$BL" in
 		/sys/class/backlight/*) [ -w "$BL/bl_power" ] && echo 0 > "$BL/bl_power" ;;
 	esac
