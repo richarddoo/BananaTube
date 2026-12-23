@@ -35,7 +35,7 @@
 #include "watchtrack.h"
 #include "youtube.h"
 
-#define BT_VERSION "0.9.1"
+#define BT_VERSION "0.9.2"
 
 // ---------- globals / constants ----------
 static HttpStreams gHttp;
@@ -323,7 +323,7 @@ enum HitAction {
 	HA_QUALITY_OPEN, HA_QUALITY_OPT, HA_QUALITY_CLOSE,
 	HA_UPDATE_CHECK, HA_UPDATE_INSTALL, HA_UPDATE_RESTART,
 	HA_LIST_MORE,
-	HA_SHORTS_ENTER, HA_SHORTS_EXIT, HA_SHORTS_PREV, HA_SHORTS_NEXT, HA_SHORTS_PAUSE, HA_SHORTS_COMMENTS,
+	HA_SHORTS_ENTER, HA_SHORTS_EXIT, HA_SHORTS_HOME, HA_SHORTS_PREV, HA_SHORTS_NEXT, HA_SHORTS_PAUSE, HA_SHORTS_COMMENTS,
 	HA_SHORTS_CLOSE_COMMENTS, HA_SHORTS_MORE, HA_SHORTS_COMMENTS_RETRY, HA_SHORTS_RETRY, HA_SHORTS_RETRY_FEED,
 	HA_SHORTS_DRAG, HA_PLAY_COMMENTS_MORE, HA_PLAY_COMMENTS_RETRY, HA_PLAY_COMMENT_REPLIES
 };
@@ -4102,6 +4102,13 @@ static void shortsDrawHeader(const char* title, bool withLogo)
 	fillRect(0, 56, SHORTS_W, 1, C_PANEL2);
 }
 
+static void shortsDrawHomeButton()
+{
+	fillRoundBorder(374, 10, 92, 38, 12, C_PANEL2, C_PANEL);
+	drawTextCentered(gFMed, "Home", 420, 10 + (38 - textHeight(gFMed)) / 2, C_TEXT);
+	addHit(374, 10, 92, 38, HA_SHORTS_HOME);
+}
+
 static void drawShortsCommentsView()
 {
 	if (gShortItems.empty() || gShortIndex < 0 || gShortIndex >= (int)gShortItems.size()) return;
@@ -4111,11 +4118,12 @@ static void drawShortsCommentsView()
 	if (!cs.comments.empty())
 	{
 		std::string cnt = std::to_string(cs.comments.size()) + (cs.hasMore ? "+" : "");
-		drawTextRight(gFSmall, cnt, 346, 20, C_DIM);
+		drawTextRight(gFSmall, cnt, 256, 20, C_DIM);
 	}
-	fillRoundBorder(362, 10, 102, 38, 12, C_PANEL2, C_PANEL);
-	drawTextCentered(gFMed, "Back", 413, 10 + (38 - textHeight(gFMed)) / 2, C_TEXT);
-	addHit(362, 10, 102, 38, HA_SHORTS_CLOSE_COMMENTS);
+	fillRoundBorder(268, 10, 92, 38, 12, C_PANEL2, C_PANEL);
+	drawTextCentered(gFMed, "Back", 314, 10 + (38 - textHeight(gFMed)) / 2, C_TEXT);
+	addHit(268, 10, 92, 38, HA_SHORTS_CLOSE_COMMENTS);
+	shortsDrawHomeButton();
 	const int listX = 8, listY = 62, listW = 464, listH = 574;
 	addHit(listX, listY, listW, listH, HA_SHORTS_DRAG);
 	if (cs.state == ShortCommentsState::None || (cs.state == ShortCommentsState::Loading && cs.comments.empty()))
@@ -4240,6 +4248,7 @@ static void drawShortsUI()
 	if (gShortItems.empty())
 	{
 		shortsDrawHeader("Shorts", true);
+		shortsDrawHomeButton();
 		if (gShortFeedFailed)
 		{
 			drawTextCentered(gFBig, "Could not load Shorts", SHORTS_W / 2, 240, C_RED);
@@ -4265,6 +4274,7 @@ static void drawShortsUI()
 	}
 	const ShortFeedItem& cur = gShortItems[gShortIndex];
 	shortsDrawHeader("Shorts", true);
+	shortsDrawHomeButton();
 	// Info block: title (2 lines), channel, meta, status
 	std::string title = (gShortMetaId == cur.videoId && !gShortTitle.empty()) ? gShortTitle : cur.title;
 	if (title.empty()) title = "Short";
@@ -4717,6 +4727,7 @@ static void refreshStream(const std::string& why, bool markRetry)
 	if (gShortsMode)
 	{
 		btLog("shorts: refreshing stream at %.1f s (%s)", pos, why.c_str());
+		gWatch.finish(pos);
 		gShortError.clear();
 		gShortsResolving = false;
 		gShortsLocalPlayback = false;
@@ -4861,6 +4872,7 @@ static void shortsSetPlaybackError(const std::string& msg)
 	gShortError = msg;
 	gMediaLoaded = false;
 	gShortsLocalPlayback = false;
+	gWatch.finish(gPlayer.position());
 	gPlayer.stop();
 	clearTopScreen();
 	gBottomDirty = true;
@@ -4873,6 +4885,7 @@ static void shortsResolveCurrent()
 	if (gShortIndex < 0 || gShortIndex >= (int)gShortItems.size()) return;
 	const std::string id = gShortItems[gShortIndex].videoId;
 	if (gExtractor.status() == Extractor::Status::Running) gExtractor.cancel();
+	gWatch.finish(gPlayer.position());
 	gPlayer.stop();
 	gPlayer.setPaused(false);
 	clearTopScreen();
@@ -4953,6 +4966,7 @@ static void shortsSelectIndex(int idx, const char* reason)
 {
 	if (!gShortsMode || gShortItems.empty()) return;
 	if (idx < 0 || idx >= (int)gShortItems.size()) return;
+	gWatch.finish(gPlayer.position());
 	gShortIndex = idx;
 	gShortPendingNext = false;
 	gRetryUsed = false;
@@ -5122,6 +5136,7 @@ static void exitShortsMode()
 {
 	if (!gShortsMode) return;
 	btLog("shorts: exit elapsed=%lld ms items=%zu idx=%d", btNowMs() - gShortsEnterMs, gShortItems.size(), gShortIndex);
+	gWatch.finish(gPlayer.position());
 	gShortsMode = false;
 	gShortsFeed.stop();
 	gShortsPrefetch.stop();
@@ -5290,6 +5305,10 @@ static void shortsHandleAction(int action, int value)
 	switch (action)
 	{
 	case HA_SHORTS_EXIT: exitShortsMode(); break;
+	case HA_SHORTS_HOME:
+		gShortsReturnState = ST_HOME;
+		exitShortsMode();
+		break;
 	case HA_SHORTS_PREV: shortsNavigate(-1); break;
 	case HA_SHORTS_NEXT: shortsNavigate(1); break;
 	case HA_SHORTS_PAUSE:
@@ -5619,6 +5638,11 @@ static void processPlayerEvents()
 				gBottomDirty = true;
 				btLog("shorts: file loaded in %lld ms (local=%d duration=%.1f pos=%.1f)", nowMs - gShortsNavStartMs,
 				      gShortsLocalPlayback ? 1 : 0, gPlayer.duration(), gPlayer.position());
+				if (gPrefHistorySync && gAuth.signedIn() && btValidVideoId(gMedia.videoId))
+				{
+					double len = gMedia.duration > 0 ? gMedia.duration : gPlayer.duration();
+					gWatch.begin(gMedia.videoId, std::max(0.0, gPlayer.position()), len);
+				}
 				if (gBench) logBench("loaded");
 				continue;
 			}
@@ -5650,6 +5674,7 @@ static void processPlayerEvents()
 			if (gShortsMode)
 			{
 				btLog("shorts: reversing to start after eof (pos=%.1f dur=%.1f)", gPlayer.position(), gPlayer.duration());
+				gWatch.finish(gPlayer.position());
 				bool reloaded = false;
 				if (gShortsLocalPlayback && !gShortItems.empty() && gShortIndex >= 0 && gShortIndex < (int)gShortItems.size())
 				{
@@ -6560,7 +6585,8 @@ static void handleHit(const Hit& hit, int clickX)
 				gShortsComments.requestReplies(gMedia.videoId, cs.comments[hit.value].id);
 		}
 		break;
-	case HA_SHORTS_EXIT: case HA_SHORTS_PREV: case HA_SHORTS_NEXT: case HA_SHORTS_PAUSE: case HA_SHORTS_COMMENTS:
+	case HA_SHORTS_EXIT: case HA_SHORTS_HOME: case HA_SHORTS_PREV: case HA_SHORTS_NEXT: case HA_SHORTS_PAUSE:
+	case HA_SHORTS_COMMENTS:
 	case HA_SHORTS_CLOSE_COMMENTS: case HA_SHORTS_MORE: case HA_SHORTS_COMMENTS_RETRY: case HA_SHORTS_RETRY:
 	case HA_SHORTS_RETRY_FEED:
 		if (gShortsMode) shortsHandleAction(hit.action, hit.value);
@@ -6741,6 +6767,7 @@ int main(int argc, char** argv)
 	gYt.setAuth(&gAuth);
 	gAuth.init(gStateDir);
 	gWatch.init(&gAuth);
+	gShortsFeed.setAuth(&gAuth);
 	gUpdater.init(gStateDir, BT_VERSION);
 	gUpdater.check(); // background check; silent on failure, result shown in Settings > Updates
 	gAuthSeenVersion = gAuth.version();
@@ -7086,7 +7113,7 @@ int main(int argc, char** argv)
 		processExtractor();
 		gPlayer.pump();
 		processPlayerEvents();
-		if (gState == ST_PLAYING && gMediaLoaded && !gShortsMode)
+		if (gState == ST_PLAYING && gMediaLoaded)
 			gWatch.progress(gPlayer.position(), !gPlayer.paused() && !gPlayer.buffering());
 		if (!gShortsMode) refreshBrowsePoll();
 		shortsPollServices();
@@ -7305,8 +7332,9 @@ int main(int argc, char** argv)
 				else if (a == "tapnext") { shortsTouchDown(240, 300); shortsTouchUp(240, 300); }
 				else if (a == "tapprev") { shortsTouchDown(240, 214); shortsTouchUp(240, 214); }
 				else if (a == "tapcomments") { shortsTouchDown(357, 385); shortsTouchUp(357, 385); }
-				else if (a == "tapback") { shortsTouchDown(413, 29); shortsTouchUp(413, 29); }
-				else if (a == "tapexit") { shortsTouchDown(418, 29); shortsTouchUp(418, 29); }
+				else if (a == "tapback") { shortsTouchDown(314, 29); shortsTouchUp(314, 29); }
+				else if (a == "tapexit" || a == "taphome") { shortsTouchDown(420, 29); shortsTouchUp(420, 29); }
+				else if (a == "home") { gShortsReturnState = ST_HOME; exitShortsMode(); }
 				else if (a == "scrollup") { if (gShortsCommentsOpen) { gShortsCommentScroll = std::max(0, gShortsCommentScroll - 240); gShortsCommentAutoMoreArmed = true; gBottomDirty = true; } }
 				else if (a == "scrolldown") { if (gShortsCommentsOpen) { gShortsCommentScroll = std::min(gShortsCommentMaxScroll, gShortsCommentScroll + 240); gShortsCommentAutoMoreArmed = true; gBottomDirty = true; } }
 			}

@@ -41,7 +41,7 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 | `src/extractor.{h,cpp}` | Fast resolver subprocess + yt-dlp fallback (`posix_spawn`, no shell), output parsing, timeouts; optional portrait/Shorts format tier |
 | `src/http_stream.{h,cpp}` | mpv custom stream callback `bthttps://` (curl Range requests, HTTPS only) |
 | `src/player.{h,cpp}` | libmpv wrapper, hardened options, render API (video rotation/local paths/loop for Shorts) |
-| `src/shorts.{h,cpp}` | Shorts mode services: anonymous Shorts feed + continuation, bounded background prefetch/download (1 MiB HTTPS Range chunks, cancel/evict/cleanup), read-only comments + on-demand reply threads (bounded in-memory cache) |
+| `src/shorts.{h,cpp}` | Shorts mode services: signed-in TVHTML5 Shorts feed with anonymous fallback + continuation, bounded background prefetch/download (1 MiB HTTPS Range chunks, cancel/evict/cleanup), read-only comments + on-demand reply threads (bounded in-memory cache) |
 | `src/thumbs.{h,cpp}` | Background thumbnail download/decode/cache |
 | `src/sponsorblock.{h,cpp}`, `src/extras.{h,cpp}` | SponsorBlock skip engine + RYD/DeArrow read-only clients |
 | `src/updater.{h,cpp}` | In-app update check/download/SHA-256 verification/staging; sets exit code 42 for restart |
@@ -140,8 +140,9 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
   Shorts screenshots is captured while the player is paused (the bottom UI frame is captured while playing).
   Landscape screenshots are composed vertically (top screen above bottom screen, 640×960); Shorts
   screenshots are composed in the rotated orientation side by side (left = top panel, right = bottom panel,
-  each 480×640, canvas 960×640). Signed-out screenshots are captured with a temporary `XDG_CONFIG_HOME`
-  state folder so the real account token is never moved or read.
+  each 480×640, canvas 960×640), showing the **Home** header button on the touchscreen. Signed-out
+  screenshots are captured with a temporary `XDG_CONFIG_HOME` state folder so the real account token is
+  never moved or read.
 
 ## Release checklist
 

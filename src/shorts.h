@@ -31,9 +31,12 @@ struct ShortFeedSnapshot
 	uint64_t version = 0;
 };
 
+class GoogleAuthService;
+
 class ShortsFeed
 {
 public:
+	void setAuth(GoogleAuthService* auth) { auth_ = auth; }
 	void start(const std::string& seedVideoId);
 	void stop();
 	void requestMore();
@@ -46,7 +49,16 @@ private:
 	                    uint64_t gen);
 	bool fetchSearch(const std::string& continuation, std::vector<ShortFeedItem>& out, std::string& next, std::string& err,
 	                 uint64_t gen);
+	bool fetchTvInitial(bool personal, std::vector<ShortFeedItem>& out, std::string& next, std::string& err, uint64_t gen);
+	bool fetchTvMore(const std::string& continuation, std::vector<ShortFeedItem>& out, std::string& next, std::string& err,
+	                 uint64_t gen);
+	bool fetchItemWatch(const std::string& bearer, std::string& firstId, std::string& sequenceContinuation, std::string& err,
+	                    uint64_t gen);
+	bool fetchTvSequence(const std::string& bodyExtra, const std::string& bearer, std::vector<ShortFeedItem>& out,
+	                     std::string& next, std::string& err, uint64_t gen);
 	void wake();
+
+	GoogleAuthService* auth_ = nullptr;
 
 	std::thread thread_;
 	mutable std::mutex m_;
@@ -68,6 +80,8 @@ private:
 	// worker-only state
 	std::string seed_;
 	bool usingSearch_ = false;
+	bool usingTv_ = false;
+	bool personal_ = false;
 	std::string continuation_;
 	long long failedAt_ = 0;
 };

@@ -1,5 +1,6 @@
 // BananaTube 0.9 - Shorts mode background services: feed + prefetch/download + read-only comments.
 #include "shorts.h"
+#include "auth.h"
 #include "common.h"
 #include "json_min.h"
 #include <curl/curl.h>
@@ -20,8 +21,10 @@ namespace {
 
 constexpr const char* UA_WEB = "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 constexpr const char* UA_IOS = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+constexpr const char* UA_TV = "Mozilla/5.0 (SMART-TV; Linux; Tizen 8.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/7.0 Chrome/108.0.5359.1 TV Safari/537.36";
 constexpr const char* WEB_VERSION = "2.20261215.00.00";
 constexpr const char* IOS_VERSION = "21.26.4";
+constexpr const char* TV_VERSION = "7.20260707.07.00";
 constexpr size_t MAX_RESPONSE = 6 * 1024 * 1024;
 constexpr size_t MAX_FEED_ITEMS = 200;
 constexpr size_t MAX_COMMENTS = 100;
@@ -40,6 +43,8 @@ const char* const IOS_CTX =
 	"\"hl\":\"en\",\"gl\":\"US\"}}";
 const char* const WEB_CTX =
 	"\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261215.00.00\",\"hl\":\"en\",\"gl\":\"US\"}}";
+const char* const TV_CTX =
+	"\"context\":{\"client\":{\"clientName\":\"TVHTML5\",\"clientVersion\":\"7.20260707.07.00\",\"hl\":\"en\",\"gl\":\"US\"}}";
 
 std::string jsonEscape(const std::string& s)
 {
@@ -92,7 +97,7 @@ int httpXferCb(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
 }
 
 bool httpPost(const std::string& url, const std::string& body, const std::vector<std::string>& headers, const std::string& ua,
-              std::string& out, std::string& err, const HttpCancel& cancel, long timeoutSec = 12)
+              std::string& out, std::string& err, const HttpCancel& cancel, long timeoutSec = 12, bool allowRedirects = true)
 {
 	out.clear();
 	err.clear();
@@ -113,7 +118,8 @@ bool httpPost(const std::string& url, const std::string& body, const std::vector
 	curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https");
 	curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);
 	curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L);
-	curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+	// Authenticated feed requests carry the account Bearer token, so they must never follow redirects.
+	curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, allowRedirects ? 1L : 0L);
 	curl_easy_setopt(c, CURLOPT_MAXREDIRS, 3L);
 	curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 4L);
 	curl_easy_setopt(c, CURLOPT_TIMEOUT, timeoutSec);
@@ -159,6 +165,83 @@ std::string jtext(const JsonValue* v, int depth = 0)
 		}
 	}
 	return "";
+}
+
+bool validToken(const std::string& t);
+
+std::string b64UrlNoPad(const std::string& in)
+{
+	static const char* tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+	std::string out;
+	out.reserve((in.size() * 4 + 2) / 3);
+	size_t i = 0;
+	while (i + 3 <= in.size())
+	{
+		unsigned v = ((unsigned char)in[i] << 16) | ((unsigned char)in[i + 1] << 8) | (unsigned char)in[i + 2];
+		out += tbl[(v >> 18) & 63]; out += tbl[(v >> 12) & 63]; out += tbl[(v >> 6) & 63]; out += tbl[v & 63];
+		i += 3;
+	}
+	size_t rem = in.size() - i;
+	if (rem == 1)
+	{
+		unsigned v = (unsigned char)in[i] << 16;
+		out += tbl[(v >> 18) & 63]; out += tbl[(v >> 12) & 63];
+	}
+	else if (rem == 2)
+	{
+		unsigned v = ((unsigned char)in[i] << 16) | ((unsigned char)in[i + 1] << 8);
+		out += tbl[(v >> 18) & 63]; out += tbl[(v >> 12) & 63]; out += tbl[(v >> 6) & 63];
+	}
+	return out;
+}
+
+// Protobuf ReelSequence{ shortId = 1 }: field 1 (string) = video id, base64url-encoded like YouTube clients send.
+std::string reelSeedParams(const std::string& videoId)
+{
+	std::string pb;
+	pb.push_back('\x0a');
+	pb.push_back((char)videoId.size());
+	pb += videoId;
+	return b64UrlNoPad(pb);
+}
+
+bool parseSequenceRoot(const JsonValue& root, std::vector<ShortFeedItem>& out, std::string& next, bool allowEmpty,
+                       std::string& err)
+{
+	const JsonValue* entries = root.get("entries");
+	if (!entries || entries->type != JsonValue::Array) { err = "unexpected reel feed response"; return false; }
+	out.clear();
+	for (const auto& e : entries->arr)
+	{
+		const JsonValue* cmd = e.get("command");
+		if (!cmd) continue;
+		const JsonValue* rw = cmd->get("reelWatchEndpoint");
+		if (!rw) continue;
+		const std::string* vid = rw->getStr("videoId");
+		if (!vid || !btValidVideoId(*vid)) continue;
+		bool dup = false;
+		for (const auto& x : out) if (x.videoId == *vid) { dup = true; break; }
+		if (!dup) out.push_back(ShortFeedItem{*vid, "", ""});
+	}
+	next.clear();
+	if (const std::string* c = root.getStr("continuation"))
+	{
+		if (validToken(*c)) next = *c;
+	}
+	if (next.empty())
+	{
+		if (const JsonValue* ce = root.get("continuationEndpoint"))
+		{
+			if (const JsonValue* cc = ce->get("continuationCommand"))
+			{
+				if (const std::string* t = cc->getStr("token"))
+					if (validToken(*t)) next = *t;
+			}
+		}
+	}
+	if (out.empty() && !allowEmpty) { err = "empty reel feed"; return false; }
+	err.clear();
+	return true;
 }
 
 bool validToken(const std::string& t)
@@ -245,6 +328,8 @@ void ShortsFeed::start(const std::string& seedVideoId)
 		stop_ = false;
 		seed_ = btValidVideoId(seedVideoId) ? seedVideoId : std::string();
 		usingSearch_ = false;
+		usingTv_ = false;
+		personal_ = false;
 		continuation_.clear();
 		failedAt_ = 0;
 		version_++;
@@ -422,6 +507,112 @@ bool ShortsFeed::fetchSearch(const std::string& continuation, std::vector<ShortF
 	return true;
 }
 
+bool ShortsFeed::fetchItemWatch(const std::string& bearer, std::string& firstId, std::string& sequenceContinuation,
+                                std::string& err, uint64_t gen)
+{
+	firstId.clear();
+	sequenceContinuation.clear();
+	const bool personal = !bearer.empty();
+	const std::string host = personal ? "https://youtubei.googleapis.com" : "https://www.youtube.com";
+	std::string body = std::string("{") + TV_CTX +
+	                   ",\"params\":\"CA8%3D\",\"disablePlayerResponse\":true,\"inputType\":\"REEL_WATCH_INPUT_TYPE_SEEDLESS\"}";
+	std::vector<std::string> headers = {
+		"Content-Type: application/json", "Accept: application/json", "Origin: https://www.youtube.com",
+		"X-YouTube-Client-Name: 7", std::string("X-YouTube-Client-Version: ") + TV_VERSION,
+		"Accept-Language: en-US,en;q=0.9"};
+	if (personal) headers.push_back("Authorization: Bearer " + bearer);
+	HttpCancel cancel{&gen_, gen};
+	std::string resp;
+	if (!httpPost(host + "/youtubei/v1/reel/reel_item_watch?prettyPrint=false", body, headers, UA_TV, resp, err, cancel, 12,
+	              !personal))
+		return false;
+	JsonValue root;
+	std::string perr;
+	if (!btParseJson(resp, root, perr)) { err = "invalid JSON: " + perr; return false; }
+	if (const JsonValue* re = root.get("replacementEndpoint"))
+	{
+		if (const JsonValue* rw = re->get("reelWatchEndpoint"))
+		{
+			if (const std::string* v = rw->getStr("videoId"))
+				if (btValidVideoId(*v)) firstId = *v;
+		}
+	}
+	if (const std::string* sc = root.getStr("sequenceContinuation"))
+		if (validToken(*sc)) sequenceContinuation = *sc;
+	if (sequenceContinuation.empty()) { err = "no Shorts sequence token"; return false; }
+	err.clear();
+	return true;
+}
+
+bool ShortsFeed::fetchTvSequence(const std::string& bodyExtra, const std::string& bearer, std::vector<ShortFeedItem>& out,
+                                 std::string& next, std::string& err, uint64_t gen)
+{
+	const bool personal = !bearer.empty();
+	const std::string host = personal ? "https://youtubei.googleapis.com" : "https://www.youtube.com";
+	std::string body = std::string("{") + TV_CTX + bodyExtra + "}";
+	std::vector<std::string> headers = {
+		"Content-Type: application/json", "Accept: application/json", "Origin: https://www.youtube.com",
+		"X-YouTube-Client-Name: 7", std::string("X-YouTube-Client-Version: ") + TV_VERSION,
+		"Accept-Language: en-US,en;q=0.9"};
+	if (personal) headers.push_back("Authorization: Bearer " + bearer);
+	HttpCancel cancel{&gen_, gen};
+	std::string resp;
+	if (!httpPost(host + "/youtubei/v1/reel/reel_watch_sequence?prettyPrint=false", body, headers, UA_TV, resp, err, cancel,
+	              12, !personal))
+		return false;
+	JsonValue root;
+	std::string perr;
+	if (!btParseJson(resp, root, perr)) { err = "invalid JSON: " + perr; return false; }
+	return parseSequenceRoot(root, out, next, true, err);
+}
+
+bool ShortsFeed::fetchTvInitial(bool personal, std::vector<ShortFeedItem>& out, std::string& next, std::string& err,
+                                uint64_t gen)
+{
+	std::string bearer;
+	if (personal)
+	{
+		if (!auth_) { err = "sign-in unavailable"; return false; }
+		bearer = auth_->accessToken();
+		if (bearer.empty()) { err = "sign-in token unavailable"; return false; }
+	}
+	out.clear();
+	next.clear();
+	if (!seed_.empty())
+	{
+		std::string extra = ",\"sequenceParams\":\"" + jsonEscape(reelSeedParams(seed_)) + "\"";
+		return fetchTvSequence(extra, bearer, out, next, err, gen);
+	}
+	std::string firstId, seq;
+	if (!fetchItemWatch(bearer, firstId, seq, err, gen)) return false;
+	std::vector<ShortFeedItem> got;
+	std::string more;
+	if (!fetchTvSequence(",\"sequenceParams\":\"" + jsonEscape(seq) + "\"", bearer, got, more, err, gen)) return false;
+	if (btValidVideoId(firstId))
+	{
+		bool present = false;
+		for (const auto& it : got) if (it.videoId == firstId) { present = true; break; }
+		if (!present) out.push_back(ShortFeedItem{firstId, "", ""});
+	}
+	out.insert(out.end(), got.begin(), got.end());
+	next = more;
+	err.clear();
+	return true;
+}
+
+bool ShortsFeed::fetchTvMore(const std::string& continuation, std::vector<ShortFeedItem>& out, std::string& next,
+                             std::string& err, uint64_t gen)
+{
+	std::string bearer;
+	if (personal_)
+	{
+		if (!auth_) { err = "sign-in unavailable"; return false; }
+		bearer = auth_->accessToken();
+		if (bearer.empty()) { err = "sign-in token unavailable"; return false; }
+	}
+	return fetchTvSequence(",\"continuation\":\"" + jsonEscape(continuation) + "\"", bearer, out, next, err, gen);
+}
+
 void ShortsFeed::worker()
 {
 	bool needInitial = true;
@@ -474,39 +665,92 @@ void ShortsFeed::worker()
 		bool ok = false;
 		if (doInitial)
 		{
-			if (fetchSequence("", got, next, err, gen)) ok = true;
-			else if (gen_.load() != gen)
+			bool personal = auth_ && auth_->signedIn();
+			std::string tvErr;
+			if (personal)
 			{
-				std::lock_guard<std::mutex> g(m_);
-				if (stop_) break;
-				loading_ = false;
-				needInitial = true;
-				version_++;
-				continue;
-			}
-			else
-			{
-				std::string serr;
-				std::vector<ShortFeedItem> sop;
-				std::string snext;
-				btLog("shorts: feed sequence failed (%s); trying search fallback", err.c_str());
-				if (fetchSearch("", sop, snext, serr, gen))
+				if (fetchTvInitial(true, got, next, err, gen))
 				{
-					usingSearch_ = true;
-					got = std::move(sop);
-					next = snext;
 					ok = true;
+					usingTv_ = true;
+					personal_ = true;
+					usingSearch_ = false;
+				}
+				else if (gen_.load() == gen)
+				{
+					btLog("shorts: personalized feed failed (%s); trying anonymous feed", err.c_str());
+					got.clear();
+					next.clear();
 					err.clear();
 				}
-				else
+			}
+			if (!ok && gen_.load() == gen)
+			{
+				if (fetchTvInitial(false, got, next, err, gen))
 				{
-					err = err + "; fallback: " + serr;
+					ok = true;
+					usingTv_ = true;
+					personal_ = false;
+					usingSearch_ = false;
+				}
+				else if (gen_.load() == gen)
+				{
+					tvErr = err;
+					got.clear();
+					next.clear();
+					err.clear();
+				}
+			}
+			if (!ok && gen_.load() == gen)
+			{
+				std::string iosErr;
+				if (fetchSequence("", got, next, iosErr, gen))
+				{
+					ok = true;
+					usingTv_ = false;
+					personal_ = false;
+					usingSearch_ = false;
+					err.clear();
+					btLog("shorts: tv feed failed (%s); using ios sequence fallback", tvErr.c_str());
+				}
+				else if (gen_.load() == gen)
+				{
+					btLog("shorts: feed sequence failed (%s; %s); trying search fallback", tvErr.c_str(), iosErr.c_str());
+					std::string serr;
+					std::vector<ShortFeedItem> sop;
+					std::string snext;
+					if (fetchSearch("", sop, snext, serr, gen))
+					{
+						ok = true;
+						usingSearch_ = true;
+						usingTv_ = false;
+						personal_ = false;
+						got = std::move(sop);
+						next = snext;
+						err.clear();
+					}
+					else if (gen_.load() == gen)
+					{
+						err = tvErr + "; " + iosErr + "; fallback: " + serr;
+					}
 				}
 			}
 		}
 		else if (doMore)
 		{
-			ok = usingSearch_ ? fetchSearch(cont, got, next, err, gen) : fetchSequence(cont, got, next, err, gen);
+			if (usingSearch_) ok = fetchSearch(cont, got, next, err, gen);
+			else if (usingTv_) ok = fetchTvMore(cont, got, next, err, gen);
+			else ok = fetchSequence(cont, got, next, err, gen);
+		}
+		if ((doInitial || doMore) && gen_.load() != gen)
+		{
+			std::lock_guard<std::mutex> g(m_);
+			if (stop_) break;
+			loading_ = false;
+			if (doInitial) needInitial = true;
+			else wantMore_ = false;
+			version_++;
+			continue;
 		}
 		long long dt = btNowMs() - t0;
 		{
@@ -548,8 +792,9 @@ void ShortsFeed::worker()
 					wantMore_ = !ended_ && !continuation_.empty();
 					retryRequested_ = false;
 					version_++;
-					btLog("shorts: feed initial in %lld ms items+%zu total=%zu cont=%d ended=%d search=%d", dt, added,
-					      items_.size(), continuation_.empty() ? 0 : 1, ended_ ? 1 : 0, usingSearch_ ? 1 : 0);
+					btLog("shorts: feed initial in %lld ms items+%zu total=%zu cont=%d ended=%d search=%d tv=%d personal=%d", dt, added,
+					      items_.size(), continuation_.empty() ? 0 : 1, ended_ ? 1 : 0, usingSearch_ ? 1 : 0, usingTv_ ? 1 : 0,
+					      personal_ ? 1 : 0);
 				}
 				else
 				{

@@ -168,7 +168,7 @@ panel shows the current Short upright; the right panel becomes a 480×640 portra
 ```
    Left panel (top screen)       Right panel (bottom touchscreen)
    ┌───────────────┐             ┌────────────────────┐
-   │               │             │ Shorts    [Exit]   │
+   │               │             │ Shorts    [Home]   │
    │   Short video │             │ Title / channel    │
    │   (portrait)  │             │ [ Previous Short ] │
    │               │             │ [ Next Short     ] │
@@ -177,10 +177,13 @@ panel shows the current Short upright; the right panel becomes a 480×640 portra
    └───────────────┘             └────────────────────┘
 ```
 
-The feed uses YouTube Shorts' vertical sequence anonymously (no account token, and Shorts are not added to
-your history). The first clip streams immediately while the next Shorts are prepared in the background.
-After the current video has buffered, up to two upcoming Shorts are resolved and downloaded in 1 MiB
-HTTPS Range chunks into `cache/shorts/` (skipping clips over 120 s or too large, capped at 72 MiB total).
+When you're signed in, the feed uses your YouTube account's Shorts recommendations (the same account as
+Home); signed out, or if the personal feed is unavailable, it falls back to YouTube's anonymous Shorts
+sequence. With **Save watch history** on and signed in, Shorts you watch use the same watch-history
+reporting as normal videos so your recommendations keep learning. The first clip streams immediately
+while the next Shorts are prepared in the background. After the current video has buffered, up to two
+upcoming Shorts are resolved and downloaded in 1 MiB HTTPS Range chunks into `cache/shorts/` (skipping
+clips over 120 s or too large, capped at 72 MiB total).
 This lets the next swipe play from local storage instantly (~1.2 s to start on the RG DS Plus, versus
 several seconds for streaming on weak Wi-Fi). Rapid swipes cancel stale resolves/downloads, remove partial
 files, and stream the selected Short right away if its prefetch is not ready. Leaving Shorts mode deletes
@@ -190,9 +193,9 @@ the prefetch cache.
 |---|---|
 | Browse Shorts | Swipe **up** for next, **down** for previous on the right touchscreen; or tap **Next Short / Previous Short**. Buttons: **D-pad Down/Right** or **R** next; **Up/Left** or **L** previous; **L2/R2** also step |
 | Pause / resume | Tap **Pause/Play**, or **A / START** |
-| Comments | Tap **Comments**, or **X**: read-only, scrollable comments for the current Short (same 20-per-page loader as the player). Drag the list or **Up/Down** to scroll; tap **Load more comments**; **A/Y** loads more; **Back** / **B** / **X** closes comments; **L/R** leave comments and change Short |
+| Comments | Tap **Comments**, or **X**: read-only, scrollable comments for the current Short (same 20-per-page loader as the player). Drag the list or **Up/Down** to scroll; tap **Load more comments**; **A/Y** loads more; **Back** / **B** / **X** closes comments; **Home** exits to Home; **L/R** leave comments and change Short |
 | Retry errors | Tap **Retry** or press **Y** if the current Short fails to resolve/play; if the feed fails, tap **Retry feed** or press **Next** at the end to retry |
-| Exit Shorts | Tap **Exit** (top right), or press **B** from the controls view. You return to the Home/browsing screen you came from; if Home was still loading it loads now |
+| Home | Tap **Home** (top right, on both the Shorts panel and the comments view) to jump straight back to Home. Pressing **B** exits Shorts to the screen you came from; if Home was still loading it loads now |
 | Pause / quit | **SELECT** quits BananaTube |
 
 Shorts quality uses the same **Quality 360p / 480p** preference as normal videos as a portrait tier:
@@ -237,7 +240,7 @@ URL, one-time code, Cancel, Back), or the signed-in account card with **Sign out
 
 See [UPDATES.md](UPDATES.md). The tab shows:
 
-- **Installed: v0.9.1** and **Latest: vX.Y.Z** (once a check finishes).
+- **Installed: v0.9.2** and **Latest: vX.Y.Z** (once a check finishes).
 - Status line: checking / update available / downloading progress / update downloaded and verified / up to
   date / error.
 - **Check for updates** and a primary button that changes with state: **Download & install** → **Restart &
