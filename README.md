@@ -35,7 +35,7 @@
 
 ## Screenshots
 
-In every screenshot, the **top screen is on the left** and the **bottom touchscreen is on the right**.
+Screenshots are stacked **top screen above bottom screen**. Shorts mode screenshots are shown in the rotated handheld orientation, side by side: **left = top screen**, **right = bottom touchscreen** (each a 480×640 portrait panel).
 
 | | |
 |---|---|

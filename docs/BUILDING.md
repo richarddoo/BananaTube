@@ -134,8 +134,9 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
 - Screenshots in `docs/img/` were captured from the device framebuffer with `startpage=...` autotest pages
   plus a normal signed-in Home capture; the Search screenshot uses “BananaOS RG DS Plus” results and
   Details / Now playing / Comments use the public **Big Buck Bunny (2008)** video (`aqz-KE-bpKQ`) by
-  Blender Foundation. Shorts screenshots are captured with `startpage=shorts` and composed in the rotated
-  orientation (left = top panel, right = bottom panel, each 480×640). Signed-out screenshots are captured
+  Blender Foundation. Landscape screenshots are composed vertically (top screen above bottom screen,
+  640×960); Shorts screenshots are composed in the rotated orientation side by side (left = top panel,
+  right = bottom panel, each 480×640, canvas 960×640). Signed-out screenshots are captured
   with a temporary `XDG_CONFIG_HOME` state folder so the real account token is never moved or read.
 
 ## Release checklist
