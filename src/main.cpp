@@ -35,7 +35,7 @@
 #include "watchtrack.h"
 #include "youtube.h"
 
-#define BT_VERSION "0.9.0"
+#define BT_VERSION "0.9.1"
 
 // ---------- globals / constants ----------
 static HttpStreams gHttp;
@@ -4196,25 +4196,7 @@ static void drawShortsCommentsView()
 			drawText(gFMed, ln, 26, ty, C_TEXT);
 			ty += 21;
 		}
-		std::string meta;
-		if (!c.published.empty()) meta += c.published;
-		auto hasDigit = [](const std::string& s) {
-			for (unsigned char ch : s)
-				if (ch >= '0' && ch <= '9') return true;
-			return false;
-		};
-		std::string lk = c.likes.size() <= 16 ? c.likes : std::string();
-		std::string rp = c.replies.size() <= 16 ? c.replies : std::string();
-		if (lk != "0" && hasDigit(lk))
-		{
-			if (!meta.empty()) meta += "  -  ";
-			meta += lk + (lk == "1" ? " like" : " likes");
-		}
-		if (rp != "0" && hasDigit(rp))
-		{
-			if (!meta.empty()) meta += "  -  ";
-			meta += rp + (rp == "1" ? " reply" : " replies");
-		}
+		std::string meta = ncommMetaText(c);
 		if (!meta.empty()) drawText(gFSmall, fitHead(gFSmall, meta, 420), 26, y + 34 + (int)lines.size() * 21, C_DIM);
 		y += h + 8;
 	}

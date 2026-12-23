@@ -1,4 +1,4 @@
-# BananaTube user guide
+﻿# BananaTube user guide
 
 BananaTube is a dual-screen YouTube client for the **Anbernic RG DS Plus** on **BananaOS**. The top panel is
 for artwork and video; the bottom touchscreen holds the controls. Every screen works with both the buttons
@@ -237,7 +237,7 @@ URL, one-time code, Cancel, Back), or the signed-in account card with **Sign out
 
 See [UPDATES.md](UPDATES.md). The tab shows:
 
-- **Installed: v0.9.0** and **Latest: vX.Y.Z** (once a check finishes).
+- **Installed: v0.9.1** and **Latest: vX.Y.Z** (once a check finishes).
 - Status line: checking / update available / downloading progress / update downloaded and verified / up to
   date / error.
 - **Check for updates** and a primary button that changes with state: **Download & install** → **Restart &

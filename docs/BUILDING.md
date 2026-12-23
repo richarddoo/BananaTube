@@ -132,12 +132,16 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
 - `BT_DEBUG=1` adds verbose logs (including `http_stream` range diagnostics; account tokens are never
   logged). `BT_MPV_LOG=info` raises mpv's log level.
 - Screenshots in `docs/img/` were captured from the device framebuffer with `startpage=...` autotest pages
-  plus a normal signed-in Home capture; the Search screenshot uses “BananaOS RG DS Plus” results and
-  Details / Now playing / Comments use the public **Big Buck Bunny (2008)** video (`aqz-KE-bpKQ`) by
-  Blender Foundation. Landscape screenshots are composed vertically (top screen above bottom screen,
-  640×960); Shorts screenshots are composed in the rotated orientation side by side (left = top panel,
-  right = bottom panel, each 480×640, canvas 960×640). Signed-out screenshots are captured
-  with a temporary `XDG_CONFIG_HOME` state folder so the real account token is never moved or read.
+  plus a normal signed-in Home capture; the Search screenshot uses “BananaOS RG DS Plus” results. Details,
+  Now playing and Comments use the public **“BananaOS makes the RG DS Plus AMAZING”** video
+  (`X4aR10E5akY`) by ChipsActually, and Shorts screenshots use the public **“Unboxing | Anbernic RG DS
+  Plus | New Super Mario Bros.”** Short (`Q4G1nqnG2Qw`). Because raw DRM framebuffer reads (`drmpeek`)
+  during live GL video swaps pick up scanline/tearing artifacts, the top-screen video frame for video and
+  Shorts screenshots is captured while the player is paused (the bottom UI frame is captured while playing).
+  Landscape screenshots are composed vertically (top screen above bottom screen, 640×960); Shorts
+  screenshots are composed in the rotated orientation side by side (left = top panel, right = bottom panel,
+  each 480×640, canvas 960×640). Signed-out screenshots are captured with a temporary `XDG_CONFIG_HOME`
+  state folder so the real account token is never moved or read.
 
 ## Release checklist
 
