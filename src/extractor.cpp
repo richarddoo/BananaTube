@@ -20,8 +20,18 @@ constexpr size_t MAX_OUT = 8 * 1024 * 1024;
 constexpr size_t MAX_ERR = 8 * 1024;
 constexpr long long TIMEOUT_MS = 120000;
 
-std::string formatSelector(int quality)
+std::string formatSelector(int quality, bool portrait = false)
 {
+	if (portrait)
+	{
+		// Vertical Shorts: cap height at the lightweight portrait tiers (360p ~640, 480p ~854) so the software
+		// decoder never ends up with 720p/1080p vertical renditions on fallback extraction.
+		const char* maxH = quality >= 480 ? "854" : "640";
+		return std::string("bv*[vcodec^=avc1][ext=mp4][protocol^=https][height<=") + maxH + "]+ba[ext=m4a][protocol^=https]/" +
+		       "b[ext=mp4][vcodec^=avc1][acodec!=none][protocol^=https][height<=" + maxH + "]/" +
+		       "b[ext=mp4][protocol^=https][height<=" + maxH + "]+ba[ext=m4a][protocol^=https]/" +
+		       "b[ext=mp4][protocol^=https]";
+	}
 	// visionos-only adaptive streams avoid the slow QuickJS JS-challenge solve on the A55; muxed format 18 is only
 	// a fallback if adaptive is unavailable. Android VR streams are not used (googlevideo 403s them).
 	if (quality >= 480)
@@ -139,6 +149,7 @@ bool Extractor::spawnFast(std::string& err)
 	std::vector<std::string> args = {
 		"/usr/bin/python3", "-B", script, vid, std::to_string(currentQuality), currentStateDir
 	};
+	if (currentPortrait) args.push_back("portrait");
 	Spawned sp;
 	if (!spawnProcess(args, sp, err)) return false;
 	pid = sp.pid;
@@ -164,7 +175,7 @@ bool Extractor::spawnYtDlp(std::string& err)
 		"--socket-timeout", "15", "--retries", "2", "--extractor-retries", "1",
 		"--js-runtimes", jsArg,
 		"--extractor-args", clientArg,
-		"-f", formatSelector(currentQuality),
+		"-f", formatSelector(currentQuality, currentPortrait),
 		// Print only the fields we use as JSON values. A full "-J" dump includes automatic_captions, which can be
 		// >10 MB for some videos; this fixed 9-line output is ~5 KB and keeps the parser/memory tiny.
 		"--print", "%(id)j",
@@ -188,7 +199,7 @@ bool Extractor::spawnYtDlp(std::string& err)
 }
 
 bool Extractor::start(const std::string& canonicalUrl, const std::string& appRoot, int quality, std::string& err, int clientMode,
-                      const std::string& stateDir)
+                      const std::string& stateDir, bool portrait)
 {
 	if (st == Status::Running && pid > 0)
 	{
@@ -207,6 +218,7 @@ bool Extractor::start(const std::string& canonicalUrl, const std::string& appRoo
 	currentStateDir = stateDir;
 	currentQuality = quality;
 	currentClientMode = clientMode;
+	currentPortrait = portrait;
 	usingFast = false;
 	cancelled = false;
 	killSent = false;

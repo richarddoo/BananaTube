@@ -1,4 +1,4 @@
-# Installing BananaTube
+﻿# Installing BananaTube
 
 BananaTube is a **Ports** app for **BananaOS 0.8.1** on the **Anbernic RG DS Plus**. Until it is available in the
 BananaOS Store, install it by extracting the release ZIP onto the handheld's SD card.
@@ -27,18 +27,18 @@ Open the [**Releases**](https://github.com/richarddoo/BananaTube/releases) page 
 
 Compare the ZIP's SHA-256 with the `.sha256` file (and the release page).
 
-**Windows (PowerShell):** (replace `0.8.3` with the version you downloaded)
+**Windows (PowerShell):** (replace `0.9.0` with the version you downloaded)
 
 ```powershell
-Get-FileHash .\BananaTube-0.8.3-aarch64.zip -Algorithm SHA256
-Get-Content .\BananaTube-0.8.3-aarch64.zip.sha256
+Get-FileHash .\BananaTube-0.9.0-aarch64.zip -Algorithm SHA256
+Get-Content .\BananaTube-0.9.0-aarch64.zip.sha256
 ```
 
 **macOS / Linux:**
 
 ```sh
-sha256sum -c BananaTube-0.8.3-aarch64.zip.sha256
-# or: shasum -a 256 BananaTube-0.8.3-aarch64.zip
+sha256sum -c BananaTube-0.9.0-aarch64.zip.sha256
+# or: shasum -a 256 BananaTube-0.9.0-aarch64.zip
 ```
 
 The hash in the file must match. Do not install a ZIP that does not match or came from somewhere other than

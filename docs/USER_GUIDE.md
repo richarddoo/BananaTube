@@ -21,19 +21,21 @@ New here? Start with [INSTALL.md](INSTALL.md). Updating is covered in [UPDATES.m
 ┌───────────────────────────────────────────────┐
 │  Bottom touchscreen:                           │
 │  header + Search, tabs, lists, player controls │
-│  bottom dock: Home · Subscriptions · You       │
+│  bottom dock: Home · Shorts · Subscriptions · You │
 └───────────────────────────────────────────────┘
 ```
 
-The dock has **Home**, **Subscriptions** and **You**. Subscriptions only appears while signed in; signed out
-the dock has **Home** and **You**. Press **Down** when you reach the end of a list (or scroll to the bottom)
-to move focus into the dock; **Up** or **B** returns to the list.
+The dock has **Home**, **Shorts**, **Subscriptions** and **You**. Shorts sits between Home and
+Subscriptions. Subscriptions only appears while signed in; signed out the dock has **Home**, **Shorts**
+and **You**. Press **Down** when you reach the end of a list (or scroll to the bottom) to move focus into
+the dock; **Left/Right** move between dock items, **A** activates one, and **Up** or **B** returns to the
+list. On Home you can also press **R** to open Shorts directly.
 
 ## Browsing
 
 | Where | Controls |
 |---|---|
-| Home / Search / lists | **D-pad / left stick** move selection; **A** open Details; **START** play the selected video immediately; **Y** refresh (Home and lists; new search on Search); **X** open Search on Home/Search; **L** open Library from Home; **L3** Settings; **B** back / go Home; **SELECT** quit |
+| Home / Search / lists | **D-pad / left stick** move selection; **A** open Details; **START** play the selected video immediately; **Y** refresh (Home and lists; new search on Search); **X** open Search on Home/Search; **L** open Library from Home; **R** open Shorts from Home (or use the Shorts dock button); **L3** Settings; **B** back / go Home; **SELECT** quit |
 | Home tabs | **Left / Right** switch between **All** and the other tabs (signed in: your account shelves such as *Recommended*, *Recently uploaded*; signed out: topic chips such as *All*, *Music*, *Gaming*, *Tech*…). Touch a tab directly. |
 | Channels and playlists | In lists, **A** opens Details for a video, or opens a channel/playlist card. In a channel or playlist, **B** returns to the previous page. |
 | Touch | Tap cards to open, tap the dock, tabs and Search box. Drag lists and the Details description to scroll; swipe through pages. |
@@ -79,8 +81,9 @@ Search uses BananaTube's yellow rounded keyboard with the same layout as BananaO
 
 ## Player
 
-The player has three bottom-screen tabs: **Controls**, **Info** and **Related**. Press **R** to cycle
-Controls → Info → Related, tap the tabs on screen, or use **Left/Right** on the Info/Related pages.
+The player has four bottom-screen tabs: **Controls**, **Info**, **Related** and **Comments**. Press **R** to
+cycle Controls → Info → Related → Comments, tap the tabs on screen, or use **Left/Right** on the
+Info/Related/Comments pages.
 
 ### Controls tab
 
@@ -96,7 +99,7 @@ Controls → Info → Related, tap the tabs on screen, or use **Left/Right** on 
 | Quality | **Y** or the Quality button opens the menu: **360p** (faster, saves data/CPU) or **480p** (sharper). Choosing reloads the stream at the current position. |
 | Audio-only | **L** during playback, or the Audio-only/Video button: disables the video decoder and shows a clean dark top screen while audio keeps playing |
 | Undo a SponsorBlock skip | **X** jumps back to the start of the most recently skipped segment |
-| Switch player tab | **R** cycles Controls / Info / Related, or touch the tabs |
+| Switch player tab | **R** cycles Controls / Info / Related / Comments, or touch the tabs |
 | Settings | **L3** or the Settings button |
 
 While playing, the hint bar at the bottom of the lower screen lists the main player controls. The top
@@ -113,8 +116,30 @@ Controls; **Right** opens Related; **R** cycles to the next tab; **B** returns t
 ### Related tab
 
 A list of related videos from the same video's page. **Up/Down** selects, **A** opens the related video's
-**Details** page (leaving playback), **B** returns to Controls, **Left/Right** switch to Controls/Info, **R**
-cycles to the next tab, **Y** opens Quality, **L** toggles audio-only, **X** undoes a skip.
+**Details** page (leaving playback), **B** returns to Controls, **Left/Right** switch to Controls/Comments,
+**R** cycles to the next tab, **Y** opens Quality, **L** toggles audio-only, **X** undoes a skip.
+
+### Comments tab
+
+A read-only view of the video's comments that keeps playing underneath, so you can scroll through them
+while watching. The first page (about 20 top-level comments) loads when you open the tab; **Load more
+comments** at the bottom fetches the next page, and scrolling to the bottom also loads the next page once.
+Each comment shows author, text, age, likes and reply count. If a comment has replies, a **View N replies**
+button appears under it — **replies are only downloaded when you tap that button**, just like YouTube, one
+thread at a time. After loading, replies appear indented under the comment (up to 30 per thread; if there
+are more, a **Load more replies** button appears). A failed reply load shows **Retry replies**. Nothing is
+fetched for comments you never open, keeping data use light.
+
+| Control | Action |
+|---|---|
+| Touch drag / **Up/Down** | Scroll comments |
+| **L2 / R2** | Scroll one page |
+| **Tap View N replies** | Fetch and show replies for that comment (tap again for more replies) |
+| **Tap Load more comments** / auto at bottom | Fetch the next page of top-level comments |
+| **A / START** | Pause / resume the video |
+| **Left / Right / R** | Related / Controls / next tab |
+| **B** | Back to Controls |
+| **Y / X / L / L3** | Quality menu / undo SponsorBlock skip / audio-only / Settings |
 
 ### Volume indicators
 
@@ -132,6 +157,49 @@ Audio-only, or moving closer to the router.
 
 If a stream URL expires or errors (HTTP 403/stall), BananaTube automatically re-extracts the stream and
 resumes at the current position (once). If it still cannot continue, press **Y** to retry.
+
+## Shorts mode
+
+Open **Shorts** from the bottom dock (between Home and Subscriptions) or press **R** on Home. Then rotate
+the RG DS Plus **90° counter-clockwise** so the top screen becomes the **left** panel and the bottom
+touchscreen becomes the **right** panel (the device has no accelerometer, so rotation is manual). The left
+panel shows the current Short upright; the right panel becomes a 480×640 portrait touch UI.
+
+```
+   Left panel (top screen)       Right panel (bottom touchscreen)
+   ┌───────────────┐             ┌────────────────────┐
+   │               │             │ Shorts    [Exit]   │
+   │   Short video │             │ Title / channel    │
+   │   (portrait)  │             │ [ Previous Short ] │
+   │               │             │ [ Next Short     ] │
+   │               │             │ [ Pause ] Comments │
+   │               │             │ status / prefetch  │
+   └───────────────┘             └────────────────────┘
+```
+
+The feed uses YouTube Shorts' vertical sequence anonymously (no account token, and Shorts are not added to
+your history). The first clip streams immediately while the next Shorts are prepared in the background.
+After the current video has buffered, up to two upcoming Shorts are resolved and downloaded in 1 MiB
+HTTPS Range chunks into `cache/shorts/` (skipping clips over 120 s or too large, capped at 72 MiB total).
+This lets the next swipe play from local storage instantly (~1.2 s to start on the RG DS Plus, versus
+several seconds for streaming on weak Wi-Fi). Rapid swipes cancel stale resolves/downloads, remove partial
+files, and stream the selected Short right away if its prefetch is not ready. Leaving Shorts mode deletes
+the prefetch cache.
+
+| Where | Control |
+|---|---|
+| Browse Shorts | Swipe **up** for next, **down** for previous on the right touchscreen; or tap **Next Short / Previous Short**. Buttons: **D-pad Down/Right** or **R** next; **Up/Left** or **L** previous; **L2/R2** also step |
+| Pause / resume | Tap **Pause/Play**, or **A / START** |
+| Comments | Tap **Comments**, or **X**: read-only, scrollable comments for the current Short (same 20-per-page loader as the player). Drag the list or **Up/Down** to scroll; tap **Load more comments**; **A/Y** loads more; **Back** / **B** / **X** closes comments; **L/R** leave comments and change Short |
+| Retry errors | Tap **Retry** or press **Y** if the current Short fails to resolve/play; if the feed fails, tap **Retry feed** or press **Next** at the end to retry |
+| Exit Shorts | Tap **Exit** (top right), or press **B** from the controls view. You return to the Home/browsing screen you came from; if Home was still loading it loads now |
+| Pause / quit | **SELECT** quits BananaTube |
+
+Shorts quality uses the same **Quality 360p / 480p** preference as normal videos as a portrait tier:
+360p targets about 360×640 (lighter on CPU/data), 480p targets about 480×854. Cached Shorts are decoded
+with the single libmpv instance; the top panel uses mpv rotation so the portrait video is upright when
+the handheld is held sideways. If the right panel says **Next short: streams on swipe** (for example a
+clip over two minutes or weak Wi-Fi), swiping still works immediately and streams that Short normally.
 
 ## Settings
 
@@ -169,7 +237,7 @@ URL, one-time code, Cancel, Back), or the signed-in account card with **Sign out
 
 See [UPDATES.md](UPDATES.md). The tab shows:
 
-- **Installed: v0.8.3** and **Latest: vX.Y.Z** (once a check finishes).
+- **Installed: v0.9.0** and **Latest: vX.Y.Z** (once a check finishes).
 - Status line: checking / update available / downloading progress / update downloaded and verified / up to
   date / error.
 - **Check for updates** and a primary button that changes with state: **Download & install** → **Restart &

@@ -34,6 +34,9 @@ public:
 	double volume() const { return volumeVal; }
 	bool setAudioOnly(bool on);
 	bool audioOnly() const { return audioOnlyVal; }
+	// Shorts mode helpers: rotate the rendered video clockwise and loop the current file.
+	bool setVideoRotate(int deg);
+	bool setLoopFile(bool on);
 
 	void pump();
 	Event takeEvent();

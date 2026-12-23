@@ -38,9 +38,10 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 | `src/youtube.{h,cpp}` | InnerTube metadata client (WEB for search/details/channels; TVHTML5 Bearer for Home/account feeds), continuation paging, parsing, limits |
 | `src/auth.{h,cpp}` | Opt-in Google TV device-code OAuth, token storage/refresh/revoke (`account.conf`) |
 | `src/watchtrack.{h,cpp}` | Signed-in watch-history reporting via TVHTML5 playbackTracking URLs |
-| `src/extractor.{h,cpp}` | Fast resolver subprocess + yt-dlp fallback (`posix_spawn`, no shell), output parsing, timeouts |
+| `src/extractor.{h,cpp}` | Fast resolver subprocess + yt-dlp fallback (`posix_spawn`, no shell), output parsing, timeouts; optional portrait/Shorts format tier |
 | `src/http_stream.{h,cpp}` | mpv custom stream callback `bthttps://` (curl Range requests, HTTPS only) |
-| `src/player.{h,cpp}` | libmpv wrapper, hardened options, render API |
+| `src/player.{h,cpp}` | libmpv wrapper, hardened options, render API (video rotation/local paths/loop for Shorts) |
+| `src/shorts.{h,cpp}` | Shorts mode services: anonymous Shorts feed + continuation, bounded background prefetch/download (1 MiB HTTPS Range chunks, cancel/evict/cleanup), read-only comments + on-demand reply threads (bounded in-memory cache) |
 | `src/thumbs.{h,cpp}` | Background thumbnail download/decode/cache |
 | `src/sponsorblock.{h,cpp}`, `src/extras.{h,cpp}` | SponsorBlock skip engine + RYD/DeArrow read-only clients |
 | `src/updater.{h,cpp}` | In-app update check/download/SHA-256 verification/staging; sets exit code 42 for restart |
@@ -131,8 +132,11 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
 - `BT_DEBUG=1` adds verbose logs (including `http_stream` range diagnostics; account tokens are never
   logged). `BT_MPV_LOG=info` raises mpv's log level.
 - Screenshots in `docs/img/` were captured from the device framebuffer with `startpage=...` autotest pages
-  plus a normal signed-in Home capture; the Search/Details/Now playing screenshots use the public video
-  "BananaOS makes the RG DS Plus AMAZING" by ChipsActually for demonstration.
+  plus a normal signed-in Home capture; the Search screenshot uses “BananaOS RG DS Plus” results and
+  Details / Now playing / Comments use the public **Big Buck Bunny (2008)** video (`aqz-KE-bpKQ`) by
+  Blender Foundation. Shorts screenshots are captured with `startpage=shorts` and composed in the rotated
+  orientation (left = top panel, right = bottom panel, each 480×640). Signed-out screenshots are captured
+  with a temporary `XDG_CONFIG_HOME` state folder so the real account token is never moved or read.
 
 ## Release checklist
 

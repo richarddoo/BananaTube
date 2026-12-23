@@ -122,6 +122,25 @@ bool Player::setAudioOnly(bool on)
 	return true;
 }
 
+bool Player::setVideoRotate(int deg)
+{
+	if (!mpv) return false;
+	int d = ((deg % 360) + 360) % 360;
+	if (d != 0 && d != 90 && d != 180 && d != 270) d = 0;
+	std::string v = std::to_string(d);
+	int r = mpv_set_property_string(mpv, "video-rotate", v.c_str());
+	if (r < 0) btLog("mpv: video-rotate %d failed: %s", d, mpv_error_string(r));
+	return r >= 0;
+}
+
+bool Player::setLoopFile(bool on)
+{
+	if (!mpv) return false;
+	int r = mpv_set_property_string(mpv, "loop-file", on ? "inf" : "no");
+	if (r < 0) btLog("mpv: loop-file failed: %s", mpv_error_string(r));
+	return r >= 0;
+}
+
 std::string Player::mpvVersion() const
 {
 	if (!mpv) return "none";
@@ -168,8 +187,10 @@ void Player::shutdown()
 bool Player::load(const std::string& videoUrl, const std::string& audioUrl)
 {
 	if (!mpv) return false;
-	std::string wrappedVideo = HttpStreams::wrap(videoUrl);
-	pendingAudioUrl = audioUrl.empty() ? "" : HttpStreams::wrap(audioUrl);
+	// Local prefetched Shorts files are absolute paths; URLs still use the bthttps Range wrapper.
+	auto localPath = [](const std::string& u) { return !u.empty() && u[0] == '/'; };
+	std::string wrappedVideo = localPath(videoUrl) ? videoUrl : HttpStreams::wrap(videoUrl);
+	pendingAudioUrl = audioUrl.empty() ? "" : (localPath(audioUrl) ? audioUrl : HttpStreams::wrap(audioUrl));
 	// drop any previous queued events
 	events.clear();
 	pos = 0;

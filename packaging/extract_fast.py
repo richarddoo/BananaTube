@@ -159,7 +159,7 @@ def probe_url(url, clen):
     except Exception:
         return False
 
-def candidate_urls(data, quality):
+def candidate_urls(data, quality, portrait=False):
     ps = data.get('playabilityStatus') or {}
     if ps.get('status') != 'OK':
         raise Fallback('playability %s' % ps.get('status'))
@@ -167,7 +167,8 @@ def candidate_urls(data, quality):
     adaptive = sd.get('adaptiveFormats')
     if not isinstance(adaptive, list) or not adaptive:
         raise Fallback('no adaptive formats')
-    max_h = 480 if int(quality) >= 480 else 360
+    quality = int(quality)
+    max_h = 480 if quality >= 480 else 360
     vcands = []
     acands = []
     for f in adaptive:
@@ -181,15 +182,18 @@ def candidate_urls(data, quality):
             continue
         if mt.startswith('video/mp4') and 'avc1' in mt:
             h = parse_int(f.get('height'))
-            if h is None or h <= 0 or h > max_h:
+            w = parse_int(f.get('width'))
+            if h is None or h <= 0 or w is None or w <= 0:
                 continue
-            vcands.append((
-                h,
-                parse_int(f.get('fps')) or 0,
-                parse_int(f.get('bitrate')) or parse_int(f.get('averageBitrate')) or 0,
-                u,
-                parse_int(f.get('contentLength')),
-            ))
+            fps = parse_int(f.get('fps')) or 0
+            br = parse_int(f.get('bitrate')) or parse_int(f.get('averageBitrate')) or 0
+            if portrait:
+                # Vertical Shorts: cap the pixel budget (about 360x640 / 480x854) instead of a raw height,
+                # so 9:16 and 3:4 videos both pick the same lightweight tier (software H.264 decode).
+                area = w * h
+                vcands.append((area, 1 if h >= w else 0, fps, br, u, parse_int(f.get('contentLength'))))
+            elif h <= max_h:
+                vcands.append((h, 0, fps, br, u, parse_int(f.get('contentLength'))))
         elif mt.startswith('audio/mp4') and 'mp4a' in mt:
             at = f.get('audioTrack') if isinstance(f.get('audioTrack'), dict) else {}
             default = 1 if at.get('audioIsDefault') is True else 0
@@ -204,11 +208,25 @@ def candidate_urls(data, quality):
             ))
     if not vcands or not acands:
         raise Fallback('no avc1/mp4a format')
-    vcands.sort(reverse=True)
+    if portrait:
+        budget = 450000 if quality >= 480 else 330000
+        within = [c for c in vcands if c[0] <= budget]
+        if within:
+            vert = [c for c in within if c[1]]
+            pool = vert or within
+            pool.sort(key=lambda c: (c[0], c[2], c[3]), reverse=True)
+        else:
+            vert = [c for c in vcands if c[1]]
+            pool = vert or vcands
+            pool.sort(key=lambda c: (c[0], c[2], c[3]))
+        v = pool[0]
+        vcands = [(v[0], v[1], v[2], v[3], v[4], v[5])]
+    else:
+        vcands.sort(reverse=True)
     acands.sort(reverse=True)
-    return vcands[0][3], vcands[0][4], acands[0][4], acands[0][5]
+    return vcands[0][4], vcands[0][5], acands[0][4], acands[0][5]
 
-def build_fields(video_id, data, quality):
+def build_fields(video_id, data, quality, portrait=False):
     vd = data.get('videoDetails') or {}
     if not isinstance(vd, dict):
         vd = {}
@@ -217,7 +235,7 @@ def build_fields(video_id, data, quality):
     micro_live = (((data.get('microformat') or {}).get('playerMicroformatRenderer') or {}).get('liveBroadcastDetails') or {})
     if vd.get('isLive') is True or vd.get('isUpcoming') is True or micro_live.get('isLiveNow') is True:
         raise Fallback('live')
-    video_url, video_clen, audio_url, audio_clen = candidate_urls(data, quality)
+    video_url, video_clen, audio_url, audio_clen = candidate_urls(data, quality, portrait)
     if not probe_url(video_url, video_clen) or not probe_url(audio_url, audio_clen):
         raise Fallback('restricted stream URLs')
     title = vd.get('title') if isinstance(vd.get('title'), str) else ''
@@ -239,7 +257,7 @@ def build_fields(video_id, data, quality):
         'NA',
     ]
 
-def resolve(video_id, quality, state_dir):
+def resolve(video_id, quality, state_dir, portrait=False):
     last = 'unavailable'
     for attempt in range(MAX_ATTEMPTS):
         opener = make_opener()
@@ -247,7 +265,7 @@ def resolve(video_id, quality, state_dir):
             # attempt 0 uses the cached visitor first; retries refresh the anonymous session
             visitor = load_visitor(video_id, state_dir, opener, force=(attempt in (1, 3)))
             data = player_response(video_id, visitor, opener)
-            return build_fields(video_id, data, quality)
+            return build_fields(video_id, data, quality, portrait)
         except Fallback as e:
             last = str(e)
             continue
@@ -255,7 +273,7 @@ def resolve(video_id, quality, state_dir):
 
 def main():
     if len(sys.argv) < 3:
-        print('usage: extract_fast.py <videoId> <quality> [stateDir]', file=sys.stderr)
+        print('usage: extract_fast.py <videoId> <quality> [stateDir] [portrait]', file=sys.stderr)
         return 2
     video_id = sys.argv[1]
     if not re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id):
@@ -265,8 +283,9 @@ def main():
     except Exception:
         quality = 480
     state_dir = sys.argv[3] if len(sys.argv) > 3 else ''
+    portrait = len(sys.argv) > 4 and sys.argv[4] == 'portrait'
     try:
-        lines = resolve(video_id, quality, state_dir)
+        lines = resolve(video_id, quality, state_dir, portrait)
     except Fallback as e:
         print('fallback: %s' % e, file=sys.stderr)
         return FALLBACK_EXIT
