@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -49,7 +50,8 @@ private:
 	                    uint64_t gen);
 	bool fetchSearch(const std::string& continuation, std::vector<ShortFeedItem>& out, std::string& next, std::string& err,
 	                 uint64_t gen);
-	bool fetchTvInitial(bool personal, std::vector<ShortFeedItem>& out, std::string& next, std::string& err, uint64_t gen);
+	bool fetchTvInitial(bool personal, std::vector<ShortFeedItem>& out, std::string& next, std::string& err, uint64_t gen,
+	                    const std::function<void(const std::string&)>& onFirst);
 	bool fetchTvMore(const std::string& continuation, std::vector<ShortFeedItem>& out, std::string& next, std::string& err,
 	                 uint64_t gen);
 	bool fetchItemWatch(const std::string& bearer, std::string& firstId, std::string& sequenceContinuation, std::string& err,
@@ -135,13 +137,14 @@ private:
 	void cleanupDir();
 	friend struct ShortsDlCtx;
 
-	std::thread thread_;
+	std::thread workers_[3];
 	std::string appRoot_, stateDir_, cacheDir_;
 	int quality_ = 360;
 	mutable std::mutex m_;
+	std::mutex downloadM_; // serializes downloads so the next Short finishes before later ones
 	std::condition_variable cv_;
 	bool stop_ = false;
-	bool wake_ = false;
+	uint64_t wakeGen_ = 0;
 	std::atomic<bool> abortFlag_{false};
 	std::atomic<bool> downloadGate_{true};
 	std::vector<std::string> prefetchIds_;

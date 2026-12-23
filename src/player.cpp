@@ -189,7 +189,8 @@ bool Player::load(const std::string& videoUrl, const std::string& audioUrl)
 	if (!mpv) return false;
 	// Local prefetched Shorts files are absolute paths; URLs still use the bthttps Range wrapper.
 	auto localPath = [](const std::string& u) { return !u.empty() && u[0] == '/'; };
-	std::string wrappedVideo = localPath(videoUrl) ? videoUrl : HttpStreams::wrap(videoUrl);
+	bool isLocal = localPath(videoUrl);
+	std::string wrappedVideo = isLocal ? videoUrl : HttpStreams::wrap(videoUrl);
 	pendingAudioUrl = audioUrl.empty() ? "" : (localPath(audioUrl) ? audioUrl : HttpStreams::wrap(audioUrl));
 	// drop any previous queued events
 	events.clear();
@@ -205,10 +206,24 @@ bool Player::load(const std::string& videoUrl, const std::string& audioUrl)
 		mpv_set_property_string(mpv, "vid", "auto");
 		audioOnlyVal = false;
 	}
+	if (isLocal)
+	{
+		// Local prefetched files need no network cache/readahead; avoid filling an 8 MiB cache before starting.
+		int rc1 = mpv_set_property_string(mpv, "cache", "no");
+		int rc2 = mpv_set_property_string(mpv, "demuxer-readahead-secs", "0.3");
+		if (debugOn()) btLog("mpv: local runtime options cache=%d readahead=%d", rc1, rc2);
+	}
+	else
+	{
+		mpv_set_property_string(mpv, "cache", "yes");
+		mpv_set_property_string(mpv, "demuxer-readahead-secs", "10");
+	}
+	long long cmdStartMs = btNowMs();
+	loadQueuedMs = cmdStartMs;
 	const char* args[] = {"loadfile", wrappedVideo.c_str(), "replace", nullptr};
 	int r = mpv_command(mpv, args);
 	if (r < 0) btLog("mpv: loadfile failed: %s", mpv_error_string(r));
-	if (debugOn()) btLog("mpv: load video_len=%zu audio=%d -> %d", videoUrl.size(), audioUrl.empty() ? 0 : 1, r);
+	if (debugOn()) btLog("mpv: loadfile local=%d video_len=%zu audio=%d -> %d cmd=%lld ms", isLocal ? 1 : 0, videoUrl.size(), audioUrl.empty() ? 0 : 1, r, btNowMs() - cmdStartMs);
 	return r >= 0;
 }
 
@@ -272,6 +287,7 @@ Player::Event Player::takeEvent()
 void Player::pump()
 {
 	if (!mpv) return;
+	long long pump0 = btNowMs();
 	for (;;)
 	{
 		mpv_event* ev = mpv_wait_event(mpv, 0);
@@ -307,10 +323,11 @@ void Player::pump()
 			{
 				std::string text = m->text;
 				while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
-				if (debugOn() || (m->level && strcmp(m->level, "info") != 0))
-				{
+				if (debugOn())
+					btLog("mpv[+%lld ms][%s/%s]: %s", loadQueuedMs ? btNowMs() - loadQueuedMs : 0, m->prefix ? m->prefix : "?",
+					      m->level ? m->level : "?", text.c_str());
+				else if (m->level && strcmp(m->level, "info") != 0)
 					btLog("mpv[%s/%s]: %s", m->prefix, m->level ? m->level : "?", text.c_str());
-				}
 			}
 			break;
 		}
@@ -319,10 +336,15 @@ void Player::pump()
 			{
 				std::string audio = pendingAudioUrl;
 				pendingAudioUrl.clear();
+				long long ta0 = btNowMs();
 				const char* args[] = {"audio-add", audio.c_str(), "select", nullptr};
-				int ar = mpv_command(mpv, args);
-				btLog("mpv: audio-add -> %d (%s)", ar, ar < 0 ? mpv_error_string(ar) : "ok");
+				// Queue audio asynchronously: opening external audio took 0.4-1.1 s and blocked the main loop
+				// (delaying both the video frame and touch input). mpv runs queued commands in order.
+				int ar = mpv_command_async(mpv, 0, args);
+				if (ar < 0) btLog("mpv: audio-add failed: %s", mpv_error_string(ar));
+				if (debugOn()) btLog("mpv: FILE_LOADED at +%lld ms; audio-add queued in %lld ms -> %d", ta0 - loadQueuedMs, btNowMs() - ta0, ar);
 			}
+			else if (debugOn()) btLog("mpv: FILE_LOADED at +%lld ms (no audio)", btNowMs() - loadQueuedMs);
 			events.push_back(Event{Event::FileLoaded, {}});
 			break;
 		case MPV_EVENT_END_FILE:
@@ -343,6 +365,7 @@ void Player::pump()
 			break;
 		}
 	}
+	if (debugOn() && btNowMs() - pump0 > 20) btLog("mpv: pump took %lld ms", btNowMs() - pump0);
 }
 
 bool Player::frameDue()

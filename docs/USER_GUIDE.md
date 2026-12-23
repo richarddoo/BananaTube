@@ -180,14 +180,15 @@ panel shows the current Short upright; the right panel becomes a 480×640 portra
 When you're signed in, the feed uses your YouTube account's Shorts recommendations (the same account as
 Home); signed out, or if the personal feed is unavailable, it falls back to YouTube's anonymous Shorts
 sequence. With **Save watch history** on and signed in, Shorts you watch use the same watch-history
-reporting as normal videos so your recommendations keep learning. The first clip streams immediately
-while the next Shorts are prepared in the background. After the current video has buffered, up to two
-upcoming Shorts are resolved and downloaded in 1 MiB HTTPS Range chunks into `cache/shorts/` (skipping
-clips over 120 s or too large, capped at 72 MiB total).
-This lets the next swipe play from local storage instantly (~1.2 s to start on the RG DS Plus, versus
-several seconds for streaming on weak Wi-Fi). Rapid swipes cancel stale resolves/downloads, remove partial
-files, and stream the selected Short right away if its prefetch is not ready. Leaving Shorts mode deletes
-the prefetch cache.
+reporting as normal videos so your recommendations keep learning. The first clip starts as soon as the
+feed returns it while the rest of the feed loads in the background. Stream links for up to the next three
+Shorts are resolved in parallel right away, and once you've stayed on a Short for a moment they are
+downloaded in 1 MiB HTTPS Range chunks into `cache/shorts/` (skipping clips over 120 s or too large, capped
+at 72 MiB total). Swiping to a Short whose download is not finished plays from its already-resolved stream
+link immediately (no re-resolution wait), and rapid swipes pause background downloads so the selected
+Short gets full bandwidth; stale work is cancelled and partial files are removed. On the RG DS Plus a
+prefetched local Short starts in about 0.7 s and a resolved stream starts in roughly 0.3-0.8 s. Leaving
+Shorts mode deletes the prefetch cache.
 
 | Where | Control |
 |---|---|
@@ -240,7 +241,7 @@ URL, one-time code, Cancel, Back), or the signed-in account card with **Sign out
 
 See [UPDATES.md](UPDATES.md). The tab shows:
 
-- **Installed: v0.9.2** and **Latest: vX.Y.Z** (once a check finishes).
+- **Installed: v0.9.3** and **Latest: vX.Y.Z** (once a check finishes).
 - Status line: checking / update available / downloading progress / update downloaded and verified / up to
   date / error.
 - **Check for updates** and a primary button that changes with state: **Download & install** → **Restart &

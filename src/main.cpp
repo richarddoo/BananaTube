@@ -35,7 +35,7 @@
 #include "watchtrack.h"
 #include "youtube.h"
 
-#define BT_VERSION "0.9.2"
+#define BT_VERSION "0.9.3"
 
 // ---------- globals / constants ----------
 static HttpStreams gHttp;
@@ -4496,10 +4496,13 @@ static void renderVideo(bool force)
 	if (w <= 0 || h <= 0) return;
 	if (force || gPlayer.frameDue())
 	{
+		long long r0 = btNowMs();
 		int r = gPlayer.renderFrame(w, h, !force);
 		topGlDrawOverlay();
 		SDL_GL_SwapWindow(gTop);
 		gPlayer.reportSwap();
+		long long rdt = btNowMs() - r0;
+		if (getenv("BT_DEBUG") && rdt > 20) btLog("render: frame took %lld ms (force=%d r=%d)", rdt, force ? 1 : 0, r);
 		if (r < 0 && getenv("BT_DEBUG")) btLog("render: frame failed %d", r);
 	}
 }
@@ -4820,9 +4823,9 @@ static void shortsUpdatePrefetchPlan()
 	std::vector<std::string> pf, keep;
 	if (gShortIndex >= 0 && gShortIndex < (int)gShortItems.size())
 	{
-		if (gShortIndex + 1 < (int)gShortItems.size()) pf.push_back(gShortItems[gShortIndex + 1].videoId);
-		if (gShortIndex + 2 < (int)gShortItems.size()) pf.push_back(gShortItems[gShortIndex + 2].videoId);
-		for (int i = gShortIndex - 1; i <= gShortIndex + 2; i++)
+		for (int ahead = 1; ahead <= 3; ahead++)
+			if (gShortIndex + ahead < (int)gShortItems.size()) pf.push_back(gShortItems[gShortIndex + ahead].videoId);
+		for (int i = gShortIndex - 1; i <= gShortIndex + 3; i++)
 			if (i >= 0 && i < (int)gShortItems.size()) keep.push_back(gShortItems[i].videoId);
 		gShortsPrefetch.setPlan(pf, keep, gShortItems[gShortIndex].videoId);
 	}
@@ -4895,7 +4898,6 @@ static void shortsResolveCurrent()
 	gShortsLocalPlayback = false;
 	gShortError.clear();
 	gShortsResolving = true;
-	gShortsNavStartMs = btNowMs();
 	gBottomDirty = true;
 	std::string e;
 	std::string url = "https://www.youtube.com/watch?v=" + id;
@@ -4920,7 +4922,6 @@ static void shortsStartLocalPlayback(const ShortMediaSnapshot& ms)
 	gMedia = ms.media;
 	gMediaLoaded = false;
 	gRetryUsed = false;
-	gShortsNavStartMs = btNowMs();
 	gVideoNeedsRedraw = true;
 	gQualityMenu = false;
 	gState = ST_PLAYING;
@@ -4966,6 +4967,7 @@ static void shortsSelectIndex(int idx, const char* reason)
 {
 	if (!gShortsMode || gShortItems.empty()) return;
 	if (idx < 0 || idx >= (int)gShortItems.size()) return;
+	gShortsNavStartMs = btNowMs();
 	gWatch.finish(gPlayer.position());
 	gShortIndex = idx;
 	gShortPendingNext = false;
@@ -4986,7 +4988,6 @@ static void shortsSelectIndex(int idx, const char* reason)
 	shortsSelectMetaForIndex();
 	if (gShortIndex + 3 >= (int)gShortItems.size() && !gShortFeedEnded && !gShortFeedFailed)
 		gShortsFeed.requestMore();
-	shortsUpdatePrefetchPlan();
 	const std::string id = gShortItems[gShortIndex].videoId;
 	ShortMediaSnapshot ms = gShortsPrefetch.stateFor(id);
 	bool localOk = ms.state == ShortPrefetchState::Ready && !ms.videoPath.empty() && !ms.audioPath.empty() &&
@@ -4996,11 +4997,19 @@ static void shortsSelectIndex(int idx, const char* reason)
 		btLog("shorts: select idx=%d id=%s source=local (%s)", gShortIndex, id.c_str(), reason ? reason : "?");
 		shortsStartLocalPlayback(ms);
 	}
+	else if (ms.media.videoId == id && ms.media.videoUrl.compare(0, 8, "https://") == 0)
+	{
+		// The prefetcher already resolved this Short (still resolving/prefetching or marked too long):
+		// play straight from the resolved stream URLs instead of running the resolver again.
+		btLog("shorts: select idx=%d id=%s source=stream-resolved (%s)", gShortIndex, id.c_str(), reason ? reason : "?");
+		shortsStartStreamPlayback(ms.media);
+	}
 	else
 	{
 		btLog("shorts: select idx=%d id=%s source=stream (%s)", gShortIndex, id.c_str(), reason ? reason : "?");
 		shortsResolveCurrent();
 	}
+	shortsUpdatePrefetchPlan();
 	gBottomDirty = true;
 }
 
@@ -5182,7 +5191,10 @@ static void exitShortsMode()
 static void shortsPollServices()
 {
 	if (!gShortsMode) return;
-	gShortsPrefetch.setDownloadGate(gMediaLoaded || gShortsLocalPlayback || !gShortError.empty());
+	// Hold prefetch downloads until the current Short has played for a bit, so rapid swiping streams the already
+	// resolved Shorts with full bandwidth (no download contention) while settled viewers still get local prefetch.
+	bool streamSettled = gMediaLoaded && gAutoLoadedAtMs > 0 && btNowMs() - gAutoLoadedAtMs >= 1500;
+	gShortsPrefetch.setDownloadGate(streamSettled || gShortsLocalPlayback || !gShortError.empty());
 	ShortFeedSnapshot fs = gShortsFeed.snapshot();
 	if (fs.version != gShortsSeenFeedVer)
 	{
@@ -5240,7 +5252,7 @@ static void shortsPollServices()
 		gShortsSeenPrefetchVer = pv;
 		if (!gShortItems.empty() && gShortIndex >= 0 && gShortIndex < (int)gShortItems.size())
 		{
-			int lo = std::max(0, gShortIndex - 1), hi = std::min((int)gShortItems.size() - 1, gShortIndex + 2);
+			int lo = std::max(0, gShortIndex - 1), hi = std::min((int)gShortItems.size() - 1, gShortIndex + 3);
 			for (int i = lo; i <= hi; i++)
 			{
 				const std::string vid = gShortItems[i].videoId;
@@ -7387,7 +7399,9 @@ int main(int argc, char** argv)
 		// top screen: video (or audio-only dark) with the instruction overlay, browsing artwork with overlay, or dark + overlay
 		if (gShortsMode)
 		{
-			if (gState == ST_PLAYING && gMediaLoaded && !gPlayer.audioOnly())
+			// Let mpv render while a Short is loading too: its VO waits for render calls before starting
+			// playback, and gating on gMediaLoaded delayed every swipe by the VO timeout (~0.6-0.8 s).
+			if (gState == ST_PLAYING && !gPlayer.audioOnly())
 			{
 				bool force = gVideoNeedsRedraw;
 				gTopOverlayDirty = false;

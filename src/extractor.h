@@ -21,7 +21,7 @@ public:
 	enum class Status { Idle, Running, Done, Failed };
 
 	bool start(const std::string& canonicalUrl, const std::string& appRoot, int quality, std::string& err, int clientMode = 0,
-	           const std::string& stateDir = std::string(), bool portrait = false);
+	           const std::string& stateDir = std::string(), bool portrait = false, bool skipProbe = false);
 	void cancel();
 	void poll();
 	Status status() const { return st; }
@@ -52,6 +52,7 @@ private:
 	int currentQuality = 0;
 	int currentClientMode = 0;
 	bool currentPortrait = false;
+	bool currentSkipProbe = false;
 	bool usingFast = false;
 	long long startedAt = 0, lastElapsed = 0;
 	bool cancelled = false;

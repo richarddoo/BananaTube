@@ -57,6 +57,7 @@ public:
 private:
 	mpv_handle* mpv = nullptr;
 	mpv_render_context* rc = nullptr;
+	long long loadQueuedMs = 0;
 	std::string pendingAudioUrl;
 	std::deque<Event> events;
 	double pos = 0, dur = 0;

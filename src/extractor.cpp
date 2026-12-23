@@ -150,6 +150,7 @@ bool Extractor::spawnFast(std::string& err)
 		"/usr/bin/python3", "-B", script, vid, std::to_string(currentQuality), currentStateDir
 	};
 	if (currentPortrait) args.push_back("portrait");
+	if (currentSkipProbe) args.push_back("noprobe");
 	Spawned sp;
 	if (!spawnProcess(args, sp, err)) return false;
 	pid = sp.pid;
@@ -199,7 +200,7 @@ bool Extractor::spawnYtDlp(std::string& err)
 }
 
 bool Extractor::start(const std::string& canonicalUrl, const std::string& appRoot, int quality, std::string& err, int clientMode,
-                      const std::string& stateDir, bool portrait)
+                      const std::string& stateDir, bool portrait, bool skipProbe)
 {
 	if (st == Status::Running && pid > 0)
 	{
@@ -219,6 +220,7 @@ bool Extractor::start(const std::string& canonicalUrl, const std::string& appRoo
 	currentQuality = quality;
 	currentClientMode = clientMode;
 	currentPortrait = portrait;
+	currentSkipProbe = skipProbe;
 	usingFast = false;
 	cancelled = false;
 	killSent = false;

@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <dirent.h>
 #include <strings.h>
 #include <fcntl.h>
@@ -21,6 +22,7 @@ namespace {
 
 constexpr const char* UA_WEB = "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 constexpr const char* UA_IOS = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+constexpr const char* UA_VISIONOS = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 constexpr const char* UA_TV = "Mozilla/5.0 (SMART-TV; Linux; Tizen 8.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/7.0 Chrome/108.0.5359.1 TV Safari/537.36";
 constexpr const char* WEB_VERSION = "2.20261215.00.00";
 constexpr const char* IOS_VERSION = "21.26.4";
@@ -71,7 +73,18 @@ struct HttpCancel
 {
 	const std::atomic<uint64_t>* gen = nullptr;
 	uint64_t myGen = 0;
+	const std::atomic<bool>* abortFlag = nullptr;
+	const ShortsPrefetcher* prefetchOwner = nullptr;
+	const std::string* prefetchId = nullptr;
 };
+
+bool httpCancelled(const HttpCancel& c)
+{
+	if (c.gen && c.gen->load() != c.myGen) return true;
+	if (c.abortFlag && c.abortFlag->load()) return true;
+	if (c.prefetchOwner && c.prefetchId && !c.prefetchOwner->stillWanted(*c.prefetchId)) return true;
+	return false;
+}
 
 struct HttpSink
 {
@@ -92,7 +105,7 @@ size_t httpWriteCb(char* ptr, size_t size, size_t nmemb, void* ud)
 int httpXferCb(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
 {
 	auto* s = (HttpSink*)ud;
-	if (s->cancel && s->cancel->gen && s->cancel->gen->load() != s->cancel->myGen) return 1;
+	if (s->cancel && httpCancelled(*s->cancel)) return 1;
 	return 0;
 }
 
@@ -134,7 +147,51 @@ bool httpPost(const std::string& url, const std::string& body, const std::vector
 	curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
 	curl_easy_cleanup(c);
 	if (sl) curl_slist_free_all(sl);
-	if (cancel.gen && cancel.gen->load() != cancel.myGen) { err = "cancelled"; return false; }
+	if (httpCancelled(cancel)) { err = "cancelled"; return false; }
+	if (rc != CURLE_OK) { err = curl_easy_strerror(rc); return false; }
+	if (sink.overflow) { err = "response too large"; return false; }
+	if (code != 200) { err = "HTTP " + std::to_string(code); return false; }
+	out.swap(sink.data);
+	return true;
+}
+
+bool httpGet(const std::string& url, const std::vector<std::string>& headers, const std::string& ua, std::string& out,
+             std::string& err, const HttpCancel& cancel, long timeoutSec = 8)
+{
+	out.clear();
+	err.clear();
+	if (url.compare(0, 8, "https://") != 0) { err = "non-https url"; return false; }
+	CURL* c = curl_easy_init();
+	if (!c) { err = "curl init failed"; return false; }
+	struct curl_slist* sl = nullptr;
+	for (const auto& h : headers) sl = curl_slist_append(sl, h.c_str());
+	HttpSink sink;
+	sink.cancel = &cancel;
+	curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+	curl_easy_setopt(c, CURLOPT_HTTPGET, 1L);
+	curl_easy_setopt(c, CURLOPT_HTTPHEADER, sl);
+	curl_easy_setopt(c, CURLOPT_USERAGENT, ua.c_str());
+	curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+	curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https");
+	curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+	curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);
+	curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L);
+	curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+	curl_easy_setopt(c, CURLOPT_MAXREDIRS, 3L);
+	curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 4L);
+	curl_easy_setopt(c, CURLOPT_TIMEOUT, timeoutSec);
+	curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+	curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
+	curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, httpXferCb);
+	curl_easy_setopt(c, CURLOPT_XFERINFODATA, &sink);
+	curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, httpWriteCb);
+	curl_easy_setopt(c, CURLOPT_WRITEDATA, &sink);
+	CURLcode rc = curl_easy_perform(c);
+	long code = 0;
+	curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+	curl_easy_cleanup(c);
+	if (sl) curl_slist_free_all(sl);
+	if (httpCancelled(cancel)) { err = "cancelled"; return false; }
 	if (rc != CURLE_OK) { err = curl_easy_strerror(rc); return false; }
 	if (sink.overflow) { err = "response too large"; return false; }
 	if (code != 200) { err = "HTTP " + std::to_string(code); return false; }
@@ -299,6 +356,283 @@ void removeAllFilesInDir(const std::string& dir)
 		if (lstat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode)) unlink(p.c_str());
 	}
 	closedir(d);
+}
+
+// In-process fast stream resolver for Shorts prefetch (mirrors extract_fast.py's visionOS portrait tier,
+// skipping the URL probe because prefetch downloads verify URLs directly). Falls back to the Python
+// resolver in the worker if anything here fails, so parsing/format quirks remain covered by the tested path.
+bool validPrefetchVisitor(const std::string& v)
+{
+	if (v.size() < 20 || v.size() > 2000) return false;
+	for (unsigned char c : v)
+		if (c < 0x21 || c > 0x7e || c == '\\' || c == '"') return false;
+	return true;
+}
+
+bool readCachedPrefetchVisitor(const std::string& stateDir, std::string& visitor)
+{
+	std::string path = stateDir + "/cache/yt_visitor.json";
+	FILE* f = fopen(path.c_str(), "rb");
+	if (!f) return false;
+	char buf[4096];
+	size_t n = fread(buf, 1, sizeof buf - 1, f);
+	fclose(f);
+	buf[n] = 0;
+	JsonValue root;
+	std::string perr;
+	if (!btParseJson(std::string(buf, n), root, perr)) return false;
+	const JsonValue* ts = root.get("ts");
+	const std::string* v = root.getStr("visitor");
+	if (!ts || ts->type != JsonValue::Number || !v) return false;
+	double age = (double)time(nullptr) - ts->num;
+	if (age < -300 || age >= 12 * 3600) return false;
+	if (!validPrefetchVisitor(*v)) return false;
+	visitor = *v;
+	return true;
+}
+
+bool savePrefetchVisitor(const std::string& stateDir, const std::string& visitor)
+{
+	std::string cacheDir = stateDir + "/cache";
+	if (!ensureDir(stateDir) || !ensureDir(cacheDir)) return false;
+	std::string path = cacheDir + "/yt_visitor.json";
+	std::string tmp = path + ".cpptmp";
+	int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (fd < 0) return false;
+	std::string data = "{\"ts\": " + std::to_string((long long)time(nullptr)) + ", \"visitor\": \"" + visitor + "\"}";
+	size_t off = 0;
+	bool ok = true;
+	while (off < data.size())
+	{
+		ssize_t w = write(fd, data.data() + off, data.size() - off);
+		if (w <= 0) { ok = false; break; }
+		off += (size_t)w;
+	}
+	close(fd);
+	if (!ok)
+	{
+		unlink(tmp.c_str());
+		return false;
+	}
+	if (rename(tmp.c_str(), path.c_str()) != 0)
+	{
+		unlink(tmp.c_str());
+		return false;
+	}
+	return true;
+}
+
+std::mutex gPrefetchVisitorM;
+
+bool loadPrefetchVisitor(const std::string& stateDir, const std::string& videoId, const HttpCancel& cancel,
+                         std::string& visitor, std::string& err)
+{
+	std::lock_guard<std::mutex> vg(gPrefetchVisitorM);
+	if (readCachedPrefetchVisitor(stateDir, visitor)) return true;
+	std::vector<std::string> headers = {"Accept-Language: en-US,en;q=0.9"};
+	std::string html;
+	if (!httpGet("https://www.youtube.com/watch?v=" + videoId, headers, UA_WEB, html, err, cancel, 8)) return false;
+	size_t p = html.find("\"visitorData\"");
+	if (p == std::string::npos) { err = "no visitorData"; return false; }
+	p = html.find(':', p + 13);
+	if (p == std::string::npos) { err = "bad visitorData"; return false; }
+	p++;
+	while (p < html.size() && (html[p] == ' ' || html[p] == '\t' || html[p] == '\r' || html[p] == '\n')) p++;
+	if (p >= html.size() || html[p] != '"') { err = "bad visitorData"; return false; }
+	p++;
+	size_t e = p;
+	while (e < html.size() && html[e] != '"')
+	{
+		if (html[e] == '\\') { err = "bad visitorData"; return false; }
+		e++;
+	}
+	if (e >= html.size()) { err = "bad visitorData"; return false; }
+	visitor = html.substr(p, e - p);
+	if (!validPrefetchVisitor(visitor)) { err = "bad visitorData"; return false; }
+	savePrefetchVisitor(stateDir, visitor);
+	err.clear();
+	return true;
+}
+
+struct FastVfmt
+{
+	double area = 0, fps = 0, br = 0;
+	int vert = 0;
+	std::string url;
+};
+
+struct FastAfmt
+{
+	int def = 0, orig = 0;
+	double br = 0, sr = 0;
+	std::string url;
+};
+
+bool fastHttpsField(const JsonValue* v, std::string& out)
+{
+	if (!v || v->type != JsonValue::String) return false;
+	const std::string& u = v->str;
+	if (u.compare(0, 8, "https://") != 0 || u.size() > 4000) return false;
+	if (u.find('\n') != std::string::npos || u.find('\r') != std::string::npos) return false;
+	out = u;
+	return true;
+}
+
+bool parseFastPortrait(const JsonValue& root, const std::string& videoId, int quality, ResolvedMedia& m, std::string& err)
+{
+	if (root.type != JsonValue::Object) { err = "player response not object"; return false; }
+	const JsonValue* ps = root.get("playabilityStatus");
+	const std::string* status = ps ? ps->getStr("status") : nullptr;
+	if (!status || *status != "OK") { err = "playability not OK"; return false; }
+	const JsonValue* vd = root.get("videoDetails");
+	if (!vd || vd->type != JsonValue::Object)
+	{
+		err = "no videoDetails";
+		return false;
+	}
+	const std::string* vid = vd->getStr("videoId");
+	if (!vid || *vid != videoId) { err = "video id mismatch"; return false; }
+	bool liveNow = false;
+	if (const JsonValue* mf = root.get("microformat"))
+	{
+		if (const JsonValue* pm = mf->get("playerMicroformatRenderer"))
+		{
+			if (const JsonValue* lb = pm->get("liveBroadcastDetails"))
+				liveNow = lb->getBool("isLiveNow", false);
+		}
+	}
+	if (vd->getBool("isLive", false) || vd->getBool("isUpcoming", false) || liveNow)
+	{
+		err = "live";
+		return false;
+	}
+	const JsonValue* sd = root.get("streamingData");
+	if (!sd || sd->type != JsonValue::Object) { err = "no streamingData"; return false; }
+	const JsonValue* adaptive = sd->get("adaptiveFormats");
+	if (!adaptive || adaptive->type != JsonValue::Array || adaptive->arr.empty()) { err = "no adaptive formats"; return false; }
+	std::vector<FastVfmt> vs;
+	std::vector<FastAfmt> as;
+	for (const auto& fv : adaptive->arr)
+	{
+		if (fv.type != JsonValue::Object) continue;
+		const JsonValue* mt = fv.get("mimeType");
+		if (!mt || mt->type != JsonValue::String) continue;
+		std::string url;
+		if (!fastHttpsField(fv.get("url"), url)) continue;
+		const JsonValue* sc = fv.get("signatureCipher");
+		const JsonValue* ci = fv.get("cipher");
+		if ((sc && sc->type != JsonValue::Null) || (ci && ci->type != JsonValue::Null)) continue;
+		if (mt->str.compare(0, 9, "video/mp4") == 0 && mt->str.find("avc1") != std::string::npos)
+		{
+			double h = fv.getNum("height", 0), w = fv.getNum("width", 0);
+			if (h <= 0 || w <= 0) continue;
+			double fps = fv.getNum("fps", 0);
+			double br = fv.getNum("bitrate", 0);
+			if (br <= 0) br = fv.getNum("averageBitrate", 0);
+			FastVfmt c;
+			c.area = w * h;
+			c.vert = h >= w ? 1 : 0;
+			c.fps = fps;
+			c.br = br;
+			c.url = url;
+			vs.push_back(std::move(c));
+		}
+		else if (mt->str.compare(0, 9, "audio/mp4") == 0 && mt->str.find("mp4a") != std::string::npos)
+		{
+			FastAfmt c;
+			const JsonValue* at = fv.get("audioTrack");
+			c.def = (at && at->type == JsonValue::Object && at->getBool("audioIsDefault", false)) ? 1 : 0;
+			c.orig = url.find("acont=dubbed") == std::string::npos ? 1 : 0;
+			c.br = fv.getNum("bitrate", 0);
+			if (c.br <= 0) c.br = fv.getNum("averageBitrate", 0);
+			c.sr = fv.getNum("sampleRate", 0);
+			c.url = url;
+			as.push_back(std::move(c));
+		}
+	}
+	if (vs.empty() || as.empty()) { err = "no avc1/mp4a format"; return false; }
+	auto vless = [](const FastVfmt& a, const FastVfmt& b) {
+		if (a.area != b.area) return a.area < b.area;
+		if (a.fps != b.fps) return a.fps < b.fps;
+		return a.br < b.br;
+	};
+	const double budget = quality >= 480 ? 450000.0 : 330000.0;
+	std::vector<FastVfmt> within, vertWithin;
+	for (const auto& c : vs)
+	{
+		if (c.area <= budget)
+		{
+			within.push_back(c);
+			if (c.vert) vertWithin.push_back(c);
+		}
+	}
+	FastVfmt vpick;
+	if (!within.empty())
+	{
+		std::vector<FastVfmt>& pool = vertWithin.empty() ? within : vertWithin;
+		std::sort(pool.begin(), pool.end(), [&](const FastVfmt& a, const FastVfmt& b) { return vless(b, a); });
+		vpick = pool[0];
+	}
+	else
+	{
+		std::vector<FastVfmt> vertAll;
+		for (const auto& c : vs) if (c.vert) vertAll.push_back(c);
+		std::vector<FastVfmt>& pool = vertAll.empty() ? vs : vertAll;
+		std::sort(pool.begin(), pool.end(), vless);
+		vpick = pool[0];
+	}
+	std::sort(as.begin(), as.end(), [](const FastAfmt& a, const FastAfmt& b) {
+		if (a.def != b.def) return a.def > b.def;
+		if (a.orig != b.orig) return a.orig > b.orig;
+		if (a.br != b.br) return a.br > b.br;
+		return a.sr > b.sr;
+	});
+	m = ResolvedMedia{};
+	m.videoId = videoId;
+	m.canonicalUrl = "https://www.youtube.com/watch?v=" + videoId;
+	if (const std::string* t = vd->getStr("title")) m.title = *t;
+	if (const std::string* a = vd->getStr("author")) m.uploader = *a;
+	if (m.uploader.empty())
+		if (const std::string* o = vd->getStr("ownerChannelName")) m.uploader = *o;
+	if (const JsonValue* ls = vd->get("lengthSeconds"))
+	{
+		if (ls->type == JsonValue::Number) m.duration = ls->num;
+		else if (ls->type == JsonValue::String) m.duration = atof(ls->str.c_str());
+	}
+	m.videoUrl = vpick.url;
+	m.audioUrl = as[0].url;
+	m.live = false;
+	if (m.videoUrl.compare(0, 8, "https://") != 0 || m.audioUrl.compare(0, 8, "https://") != 0)
+	{
+		err = "non-https stream";
+		return false;
+	}
+	err.clear();
+	return true;
+}
+
+bool resolvePrefetchFast(const std::string& stateDir, const std::string& videoId, int quality, const HttpCancel& cancel,
+                         ResolvedMedia& m, std::string& err)
+{
+	std::string visitor;
+	if (!loadPrefetchVisitor(stateDir, videoId, cancel, visitor, err)) return false;
+	std::string body = std::string("{\"context\":{\"client\":{\"clientName\":\"VISIONOS\",\"clientVersion\":\"1.02\",") +
+	                   "\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\",\"userAgent\":\"" + UA_VISIONOS +
+	                   "\",\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"hl\":\"en\",\"timeZone\":\"UTC\",\"utcOffsetMinutes\":0}}," +
+	                   "\"videoId\":\"" + videoId +
+	                   "\",\"contentCheckOk\":true,\"racyCheckOk\":true,\"playbackContext\":{\"contentPlaybackContext\":{\"html5Preference\":\"HTML5_PREF_WANTS\"}}}";
+	std::vector<std::string> headers = {
+		"Content-Type: application/json", "Accept: application/json", "X-YouTube-Client-Name: 101",
+		"X-YouTube-Client-Version: 1.02", "Origin: https://www.youtube.com", "Referer: https://www.youtube.com/",
+		"Accept-Language: en-US,en;q=0.9", "X-Goog-Visitor-Id: " + visitor};
+	std::string resp;
+	if (!httpPost("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", body, headers, UA_VISIONOS, resp, err,
+	              cancel, 10))
+		return false;
+	JsonValue root;
+	std::string perr;
+	if (!btParseJson(resp, root, perr)) { err = "invalid JSON: " + perr; return false; }
+	return parseFastPortrait(root, videoId, quality, m, err);
 }
 
 } // namespace
@@ -567,7 +901,7 @@ bool ShortsFeed::fetchTvSequence(const std::string& bodyExtra, const std::string
 }
 
 bool ShortsFeed::fetchTvInitial(bool personal, std::vector<ShortFeedItem>& out, std::string& next, std::string& err,
-                                uint64_t gen)
+                                uint64_t gen, const std::function<void(const std::string&)>& onFirst)
 {
 	std::string bearer;
 	if (personal)
@@ -585,6 +919,8 @@ bool ShortsFeed::fetchTvInitial(bool personal, std::vector<ShortFeedItem>& out, 
 	}
 	std::string firstId, seq;
 	if (!fetchItemWatch(bearer, firstId, seq, err, gen)) return false;
+	// Start the first Short immediately while the full sequence page is still loading.
+	if (onFirst && btValidVideoId(firstId)) onFirst(firstId);
 	std::vector<ShortFeedItem> got;
 	std::string more;
 	if (!fetchTvSequence(",\"sequenceParams\":\"" + jsonEscape(seq) + "\"", bearer, got, more, err, gen)) return false;
@@ -663,13 +999,25 @@ void ShortsFeed::worker()
 		std::vector<ShortFeedItem> got;
 		std::string next, err;
 		bool ok = false;
+		bool earlyFirstPublished = false;
+		auto publishFirst = [&](const std::string& vid) {
+			if (earlyFirstPublished || !btValidVideoId(vid)) return;
+			std::lock_guard<std::mutex> g(m_);
+			if (stop_ || gen_.load() != gen) return;
+			if (seen_.insert(vid).second && items_.size() < MAX_FEED_ITEMS)
+			{
+				items_.push_back(ShortFeedItem{vid, "", ""});
+				earlyFirstPublished = true;
+				version_++;
+			}
+		};
 		if (doInitial)
 		{
 			bool personal = auth_ && auth_->signedIn();
 			std::string tvErr;
 			if (personal)
 			{
-				if (fetchTvInitial(true, got, next, err, gen))
+				if (fetchTvInitial(true, got, next, err, gen, publishFirst))
 				{
 					ok = true;
 					usingTv_ = true;
@@ -686,7 +1034,7 @@ void ShortsFeed::worker()
 			}
 			if (!ok && gen_.load() == gen)
 			{
-				if (fetchTvInitial(false, got, next, err, gen))
+				if (fetchTvInitial(false, got, next, err, gen, publishFirst))
 				{
 					ok = true;
 					usingTv_ = true;
@@ -760,6 +1108,7 @@ void ShortsFeed::worker()
 			if (ok)
 			{
 				size_t added = 0;
+				if (doInitial && earlyFirstPublished) added++;
 				if (doInitial && btValidVideoId(seed_) && seen_.insert(seed_).second && items_.size() < MAX_FEED_ITEMS)
 				{
 					items_.push_back(ShortFeedItem{seed_, "", ""});
@@ -909,6 +1258,13 @@ struct ShortsDlCtx
 			c->cancelled = true;
 			return 1;
 		}
+		// The gate closes when a swipe starts loading the next Short: pause downloads so the streamed Short
+		// gets full bandwidth; the worker resets and retries the download once playback settles.
+		if (!c->owner->downloadGate_.load(std::memory_order_relaxed))
+		{
+			c->cancelled = true;
+			return 1;
+		}
 		return 0;
 	}
 };
@@ -931,7 +1287,7 @@ void ShortsPrefetcher::start(const std::string& appRoot, const std::string& stat
 	{
 		std::lock_guard<std::mutex> g(m_);
 		stop_ = false;
-		wake_ = false;
+		wakeGen_++;
 		abortFlag_.store(false);
 		downloadGate_.store(true);
 		prefetchIds_.clear();
@@ -940,7 +1296,7 @@ void ShortsPrefetcher::start(const std::string& appRoot, const std::string& stat
 		entries_.clear();
 		version_.fetch_add(1);
 	}
-	thread_ = std::thread([this] { worker(); });
+	for (auto& w : workers_) w = std::thread([this] { worker(); });
 }
 
 void ShortsPrefetcher::stop()
@@ -949,10 +1305,11 @@ void ShortsPrefetcher::stop()
 		std::lock_guard<std::mutex> g(m_);
 		stop_ = true;
 		abortFlag_.store(true);
-		wake_ = true;
+		wakeGen_++;
 	}
 	cv_.notify_all();
-	if (thread_.joinable()) thread_.join();
+	for (auto& w : workers_)
+		if (w.joinable()) w.join();
 	{
 		std::lock_guard<std::mutex> g(m_);
 		prefetchIds_.clear();
@@ -986,7 +1343,7 @@ void ShortsPrefetcher::setPlan(const std::vector<std::string>& prefetchIds, cons
 	for (const auto& id : keepIds)
 		if (btValidVideoId(id)) keepIds_.insert(id);
 	protectedId_ = btValidVideoId(protectedId) ? protectedId : std::string();
-	wake_ = true;
+	wakeGen_++;
 	cv_.notify_all();
 }
 
@@ -1230,9 +1587,8 @@ void ShortsPrefetcher::worker()
 			}
 			if (!found)
 			{
-				wake_ = false;
-				cv_.wait(lk, [&] { return stop_ || wake_; });
-				wake_ = false;
+				uint64_t g = wakeGen_;
+				cv_.wait(lk, [&] { return stop_ || wakeGen_ != g; });
 				continue;
 			}
 			Entry e;
@@ -1270,39 +1626,63 @@ void ShortsPrefetcher::worker()
 		};
 
 		long long tRes0 = btNowMs();
-		Extractor ex;
+		ResolvedMedia media;
 		std::string err;
-		std::string watchUrl = "https://www.youtube.com/watch?v=" + id;
-		bool started = ex.start(watchUrl, appRoot_, quality_, err, 0, stateDir_, true);
 		bool cancelled = false;
 		bool ok = false;
-		if (!started)
 		{
-			if (abortFlag_.load() || !stillWanted(id)) cancelled = true;
-		}
-		else
-		{
-			for (;;)
+			HttpCancel pcancel;
+			pcancel.abortFlag = &abortFlag_;
+			pcancel.prefetchOwner = this;
+			pcancel.prefetchId = &id;
+			if (resolvePrefetchFast(stateDir_, id, quality_, pcancel, media, err))
 			{
-				if (abortFlag_.load() || !stillWanted(id)) ex.cancel();
-				ex.poll();
-				Extractor::Status st = ex.status();
-				if (st == Extractor::Status::Running)
-				{
-					usleep(15000);
-					continue;
-				}
-				if (st == Extractor::Status::Done)
+				ok = true;
+			}
+			else if (abortFlag_.load() || !stillWanted(id))
+			{
+				cancelled = true;
+			}
+			else
+			{
+				std::string fastErr = err;
+				btLog("shorts: prefetch %s fast resolver fallback (%s)", id.c_str(), fastErr.c_str());
+				err.clear();
+				Extractor ex;
+				std::string watchUrl = "https://www.youtube.com/watch?v=" + id;
+				bool started = ex.start(watchUrl, appRoot_, quality_, err, 0, stateDir_, true, true);
+				if (!started)
 				{
 					if (abortFlag_.load() || !stillWanted(id)) cancelled = true;
-					else ok = true;
 				}
 				else
 				{
-					if (ex.error() == "Cancelled" || abortFlag_.load() || !stillWanted(id)) cancelled = true;
-					else { err = ex.error(); ok = false; }
+					for (;;)
+					{
+						if (abortFlag_.load() || !stillWanted(id)) ex.cancel();
+						ex.poll();
+						Extractor::Status st = ex.status();
+						if (st == Extractor::Status::Running)
+						{
+							usleep(15000);
+							continue;
+						}
+						if (st == Extractor::Status::Done)
+						{
+							if (abortFlag_.load() || !stillWanted(id)) cancelled = true;
+							else ok = true;
+						}
+						else
+						{
+							if (ex.error() == "Cancelled" || abortFlag_.load() || !stillWanted(id)) cancelled = true;
+							else { err = ex.error(); ok = false; }
+						}
+						break;
+					}
 				}
-				break;
+				if (ok) media = ex.media();
+				else if (!cancelled)
+					btLog("shorts: prefetch %s python resolver failed (%s)", id.c_str(), err.c_str());
 			}
 		}
 		if (cancelled)
@@ -1317,7 +1697,6 @@ void ShortsPrefetcher::worker()
 			btLog("shorts: prefetch %s resolve failed: %s", id.c_str(), err.c_str());
 			continue;
 		}
-		ResolvedMedia media = ex.media();
 		if (media.videoId != id || media.videoUrl.empty() || media.audioUrl.empty())
 		{
 			markState(ShortPrefetchState::Failed, "resolver returned incomplete media", 0, 0, 0, ResolvedMedia{});
@@ -1330,21 +1709,13 @@ void ShortsPrefetcher::worker()
 			btLog("shorts: prefetch %s skipped (duration=%.0f s > %.0f s)", id.c_str(), media.duration, MAX_PREFETCH_DURATION);
 			continue;
 		}
-		// Hold the heavy download until the current Short has finished its own startup buffering, so prefetching
-		// the next clip does not starve first-frame network bandwidth on the device's weak Wi-Fi.
-		while (!downloadGate_.load(std::memory_order_relaxed) && !abortFlag_.load() && stillWanted(id)) usleep(15000);
-		if (abortFlag_.load() || !stillWanted(id))
-		{
-			resetNone();
-			if (abortFlag_.load()) break;
-			continue;
-		}
+		// Publish the resolved stream URLs immediately (while still Resolving/download-waiting) so a swipe to
+		// this Short can start playing its stream without running the resolver again.
 		{
 			std::lock_guard<std::mutex> g(m_);
 			auto it = entries_.find(id);
 			if (it != entries_.end())
 			{
-				it->second.state = ShortPrefetchState::Downloading;
 				it->second.media = media;
 				it->second.resolveMs = resolveMs;
 				it->second.updatedMs = btNowMs();
@@ -1357,34 +1728,108 @@ void ShortsPrefetcher::worker()
 			if (abortFlag_.load()) break;
 			continue;
 		}
-		long long tDl0 = btNowMs();
-		std::string pathV = cacheDir_ + "/" + id + ".v.mp4";
-		std::string pathA = cacheDir_ + "/" + id + ".a.m4a";
-		long long bytesV = 0, bytesA = 0;
-		std::string dlErr;
-		bool dlOk = downloadTo(id, media.videoUrl, pathV, MAX_VIDEO_BYTES, bytesV, dlErr);
-		if (dlOk) dlOk = downloadTo(id, media.audioUrl, pathA, MAX_AUDIO_BYTES, bytesA, dlErr);
-		bool dlCancelled = abortFlag_.load() || !stillWanted(id) || dlErr == "cancelled";
-		if (!dlOk || dlCancelled)
+		// Downloads run one at a time in swipe order so the next Short finishes first, while the prefetch workers
+		// resolve upcoming Shorts concurrently and wait here once resolved. If the download gate closes mid-flight
+		// (a swipe started loading another Short), keep the resolved URLs and retry the download once settled.
+		bool cancelledOuter = false;
+		for (;;)
 		{
-			unlink(pathV.c_str());
-			unlink(pathA.c_str());
-			unlink((pathV + ".part").c_str());
-			unlink((pathA + ".part").c_str());
-			if (dlCancelled)
+			for (;;)
+			{
+				if (abortFlag_.load() || !stillWanted(id)) break;
+				bool earlierBusy = false;
+				{
+					std::lock_guard<std::mutex> g(m_);
+					for (const auto& pid : prefetchIds_)
+					{
+						if (pid == id) break;
+						auto it = entries_.find(pid);
+						if (it == entries_.end() || it->second.state == ShortPrefetchState::None ||
+						    it->second.state == ShortPrefetchState::Resolving ||
+						    it->second.state == ShortPrefetchState::Downloading)
+						{
+							earlierBusy = true;
+							break;
+						}
+					}
+				}
+				if (!earlierBusy) break;
+				usleep(15000);
+			}
+			while (!downloadGate_.load(std::memory_order_relaxed) && !abortFlag_.load() && stillWanted(id)) usleep(15000);
+			if (abortFlag_.load() || !stillWanted(id))
 			{
 				resetNone();
-				if (abortFlag_.load()) break;
+				cancelledOuter = true;
+				break;
+			}
+			std::unique_lock<std::mutex> dl(downloadM_);
+			if (abortFlag_.load() || !stillWanted(id))
+			{
+				dl.unlock();
+				resetNone();
+				cancelledOuter = true;
+				break;
+			}
+			if (!downloadGate_.load(std::memory_order_relaxed))
+			{
+				dl.unlock();
 				continue;
 			}
-			markState(ShortPrefetchState::Failed, dlErr.empty() ? "download failed" : dlErr, resolveMs, 0, 0, media);
-			btLog("shorts: prefetch %s download failed after %lld ms: %s", id.c_str(), btNowMs() - tDl0, dlErr.c_str());
-			continue;
+			{
+				std::lock_guard<std::mutex> g(m_);
+				auto it = entries_.find(id);
+				if (it != entries_.end())
+				{
+					it->second.state = ShortPrefetchState::Downloading;
+					it->second.media = media;
+					it->second.resolveMs = resolveMs;
+					it->second.updatedMs = btNowMs();
+					version_.fetch_add(1);
+				}
+			}
+			long long tDl0 = btNowMs();
+			std::string pathV = cacheDir_ + "/" + id + ".v.mp4";
+			std::string pathA = cacheDir_ + "/" + id + ".a.m4a";
+			long long bytesV = 0, bytesA = 0;
+			std::string errV, errA;
+			bool dlOkV = false, dlOkA = false;
+			std::thread audioThr([&] { dlOkA = downloadTo(id, media.audioUrl, pathA, MAX_AUDIO_BYTES, bytesA, errA); });
+			dlOkV = downloadTo(id, media.videoUrl, pathV, MAX_VIDEO_BYTES, bytesV, errV);
+			audioThr.join();
+			bool dlOk = dlOkV && dlOkA;
+			std::string dlErr = !errV.empty() ? errV : errA;
+			bool dlCancelled = abortFlag_.load() || !stillWanted(id) || errV == "cancelled" || errA == "cancelled";
+			if (!dlOk || dlCancelled)
+			{
+				unlink(pathV.c_str());
+				unlink(pathA.c_str());
+				unlink((pathV + ".part").c_str());
+				unlink((pathA + ".part").c_str());
+				if (dlCancelled && !abortFlag_.load() && stillWanted(id))
+				{
+					markState(ShortPrefetchState::Resolving, "", resolveMs, 0, 0, media);
+					dl.unlock();
+					continue;
+				}
+				if (dlCancelled)
+				{
+					dl.unlock();
+					resetNone();
+					cancelledOuter = true;
+					break;
+				}
+				markState(ShortPrefetchState::Failed, dlErr.empty() ? "download failed" : dlErr, resolveMs, 0, 0, media);
+				btLog("shorts: prefetch %s download failed after %lld ms: %s", id.c_str(), btNowMs() - tDl0, dlErr.c_str());
+				break;
+			}
+			long long downloadMs = btNowMs() - tDl0;
+			markState(ShortPrefetchState::Ready, "", resolveMs, downloadMs, bytesV + bytesA, media);
+			btLog("shorts: prefetch %s ready total=%lld ms resolve=%lld download=%lld bytes=%lld", id.c_str(),
+			      resolveMs + downloadMs, resolveMs, downloadMs, bytesV + bytesA);
+			break;
 		}
-		long long downloadMs = btNowMs() - tDl0;
-		markState(ShortPrefetchState::Ready, "", resolveMs, downloadMs, bytesV + bytesA, media);
-		btLog("shorts: prefetch %s ready total=%lld ms resolve=%lld download=%lld bytes=%lld", id.c_str(),
-		      resolveMs + downloadMs, resolveMs, downloadMs, bytesV + bytesA);
+		if (cancelledOuter && abortFlag_.load()) break;
 	}
 }
 

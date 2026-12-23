@@ -41,7 +41,7 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 | `src/extractor.{h,cpp}` | Fast resolver subprocess + yt-dlp fallback (`posix_spawn`, no shell), output parsing, timeouts; optional portrait/Shorts format tier |
 | `src/http_stream.{h,cpp}` | mpv custom stream callback `bthttps://` (curl Range requests, HTTPS only) |
 | `src/player.{h,cpp}` | libmpv wrapper, hardened options, render API (video rotation/local paths/loop for Shorts) |
-| `src/shorts.{h,cpp}` | Shorts mode services: signed-in TVHTML5 Shorts feed with anonymous fallback + continuation, bounded background prefetch/download (1 MiB HTTPS Range chunks, cancel/evict/cleanup), read-only comments + on-demand reply threads (bounded in-memory cache) |
+| `src/shorts.{h,cpp}` | Shorts mode services: signed-in TVHTML5 Shorts feed with anonymous fallback + early first-item publish, in-process fast prefetch resolver plus three parallel prefetch workers, bounded background prefetch/download (1 MiB HTTPS Range chunks, priority order, downloads paused during swipes, cancel/evict/cleanup), read-only comments + on-demand reply threads (bounded in-memory cache) |
 | `src/thumbs.{h,cpp}` | Background thumbnail download/decode/cache |
 | `src/sponsorblock.{h,cpp}`, `src/extras.{h,cpp}` | SponsorBlock skip engine + RYD/DeArrow read-only clients |
 | `src/updater.{h,cpp}` | In-app update check/download/SHA-256 verification/staging; sets exit code 42 for restart |

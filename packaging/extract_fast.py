@@ -5,7 +5,7 @@
 #
 # Usage: extract_fast.py <videoId> <quality> [stateDir]
 # Output: the same 9 JSON/NA lines as Extractor's yt-dlp invocation.
-import sys, os, re, json, gzip, time, urllib.request, urllib.error, http.cookiejar
+import sys, os, re, json, gzip, time, threading, urllib.request, urllib.error, http.cookiejar
 
 UA_WEB = 'Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
 UA_VISIONOS = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15'
@@ -159,6 +159,24 @@ def probe_url(url, clen):
     except Exception:
         return False
 
+def probe_url_pair(video_url, video_clen, audio_url, audio_clen, skip=False):
+    # Prefetches verify URLs by downloading them with Range requests immediately, so skip the redundant probe.
+    if skip:
+        return True
+    # Probe video and audio concurrently to keep the fast resolver latency low.
+    res = [False, False]
+    def worker(i, url, clen):
+        res[i] = probe_url(url, clen)
+    threads = [
+        threading.Thread(target=worker, args=(0, video_url, video_clen)),
+        threading.Thread(target=worker, args=(1, audio_url, audio_clen)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return res[0] and res[1]
+
 def candidate_urls(data, quality, portrait=False):
     ps = data.get('playabilityStatus') or {}
     if ps.get('status') != 'OK':
@@ -226,7 +244,7 @@ def candidate_urls(data, quality, portrait=False):
     acands.sort(reverse=True)
     return vcands[0][4], vcands[0][5], acands[0][4], acands[0][5]
 
-def build_fields(video_id, data, quality, portrait=False):
+def build_fields(video_id, data, quality, portrait=False, skip_probe=False):
     vd = data.get('videoDetails') or {}
     if not isinstance(vd, dict):
         vd = {}
@@ -236,7 +254,7 @@ def build_fields(video_id, data, quality, portrait=False):
     if vd.get('isLive') is True or vd.get('isUpcoming') is True or micro_live.get('isLiveNow') is True:
         raise Fallback('live')
     video_url, video_clen, audio_url, audio_clen = candidate_urls(data, quality, portrait)
-    if not probe_url(video_url, video_clen) or not probe_url(audio_url, audio_clen):
+    if not probe_url_pair(video_url, video_clen, audio_url, audio_clen, skip_probe):
         raise Fallback('restricted stream URLs')
     title = vd.get('title') if isinstance(vd.get('title'), str) else ''
     uploader = vd.get('author') if isinstance(vd.get('author'), str) else ''
@@ -257,7 +275,7 @@ def build_fields(video_id, data, quality, portrait=False):
         'NA',
     ]
 
-def resolve(video_id, quality, state_dir, portrait=False):
+def resolve(video_id, quality, state_dir, portrait=False, skip_probe=False):
     last = 'unavailable'
     for attempt in range(MAX_ATTEMPTS):
         opener = make_opener()
@@ -265,7 +283,7 @@ def resolve(video_id, quality, state_dir, portrait=False):
             # attempt 0 uses the cached visitor first; retries refresh the anonymous session
             visitor = load_visitor(video_id, state_dir, opener, force=(attempt in (1, 3)))
             data = player_response(video_id, visitor, opener)
-            return build_fields(video_id, data, quality, portrait)
+            return build_fields(video_id, data, quality, portrait, skip_probe)
         except Fallback as e:
             last = str(e)
             continue
@@ -273,7 +291,7 @@ def resolve(video_id, quality, state_dir, portrait=False):
 
 def main():
     if len(sys.argv) < 3:
-        print('usage: extract_fast.py <videoId> <quality> [stateDir] [portrait]', file=sys.stderr)
+        print('usage: extract_fast.py <videoId> <quality> [stateDir] [portrait] [noprobe]', file=sys.stderr)
         return 2
     video_id = sys.argv[1]
     if not re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id):
@@ -283,9 +301,11 @@ def main():
     except Exception:
         quality = 480
     state_dir = sys.argv[3] if len(sys.argv) > 3 else ''
-    portrait = len(sys.argv) > 4 and sys.argv[4] == 'portrait'
+    flags = sys.argv[4:]
+    portrait = 'portrait' in flags
+    skip_probe = 'noprobe' in flags
     try:
-        lines = resolve(video_id, quality, state_dir, portrait)
+        lines = resolve(video_id, quality, state_dir, portrait, skip_probe)
     except Fallback as e:
         print('fallback: %s' % e, file=sys.stderr)
         return FALLBACK_EXIT
