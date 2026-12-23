@@ -1195,6 +1195,7 @@ struct ShortsDlCtx
 	long long contentLength = -1;
 	bool overflow = false;
 	bool cancelled = false;
+	int gateMode = 1; // 0 none, 1 download gate, 2 audio prefetch gate
 
 	static size_t writeCb(char* ptr, size_t size, size_t nmemb, void* ud)
 	{
@@ -1260,7 +1261,12 @@ struct ShortsDlCtx
 		}
 		// The gate closes when a swipe starts loading the next Short: pause downloads so the streamed Short
 		// gets full bandwidth; the worker resets and retries the download once playback settles.
-		if (!c->owner->downloadGate_.load(std::memory_order_relaxed))
+		if (c->gateMode == 1 && !c->owner->downloadGate_.load(std::memory_order_relaxed))
+		{
+			c->cancelled = true;
+			return 1;
+		}
+		if (c->gateMode == 2 && !c->owner->audioGate_.load(std::memory_order_relaxed))
 		{
 			c->cancelled = true;
 			return 1;
@@ -1290,6 +1296,7 @@ void ShortsPrefetcher::start(const std::string& appRoot, const std::string& stat
 		wakeGen_++;
 		abortFlag_.store(false);
 		downloadGate_.store(true);
+		audioGate_.store(true);
 		prefetchIds_.clear();
 		keepIds_.clear();
 		protectedId_.clear();
@@ -1378,6 +1385,11 @@ ShortMediaSnapshot ShortsPrefetcher::stateFor(const std::string& videoId) const
 		s.videoPath = cacheDir_ + "/" + videoId + ".v.mp4";
 		s.audioPath = cacheDir_ + "/" + videoId + ".a.m4a";
 	}
+	else
+	{
+		std::string aPath = cacheDir_ + "/" + videoId + ".a.m4a";
+		if (access(aPath.c_str(), R_OK) == 0) s.audioPath = aPath;
+	}
 	return s;
 }
 
@@ -1441,7 +1453,7 @@ void ShortsPrefetcher::evictLocked()
 }
 
 bool ShortsPrefetcher::downloadTo(const std::string& id, const std::string& url, const std::string& path, size_t maxBytes,
-                                  long long& bytesOut, std::string& err)
+                                  long long& bytesOut, std::string& err, int gateMode)
 {
 	bytesOut = 0;
 	err.clear();
@@ -1459,6 +1471,7 @@ bool ShortsPrefetcher::downloadTo(const std::string& id, const std::string& url,
 	ctx.id = id;
 	ctx.f = f;
 	ctx.maxBytes = maxBytes;
+	ctx.gateMode = gateMode;
 	struct curl_slist* hdrs = nullptr;
 	hdrs = curl_slist_append(hdrs, "Accept-Encoding: identity");
 	curl_easy_setopt(c, CURLOPT_URL, url.c_str());
@@ -1602,6 +1615,7 @@ void ShortsPrefetcher::worker()
 			std::lock_guard<std::mutex> g(m_);
 			auto it = entries_.find(id);
 			if (it == entries_.end()) return;
+			bool audioTried = it->second.audioTried;
 			Entry e;
 			e.state = st;
 			e.error = err;
@@ -1610,6 +1624,7 @@ void ShortsPrefetcher::worker()
 			e.bytes = bytes;
 			e.media = media;
 			e.updatedMs = btNowMs();
+			e.audioTried = (st == ShortPrefetchState::Failed) ? true : audioTried;
 			if (st == ShortPrefetchState::Failed) e.failedAt = e.updatedMs;
 			it->second = e;
 			version_.fetch_add(1);
@@ -1728,6 +1743,65 @@ void ShortsPrefetcher::worker()
 			if (abortFlag_.load()) break;
 			continue;
 		}
+		// Prefetch the small audio track first (once the current Short has loaded), so a swipe to this Short can
+		// open the local audio with the streaming video without waiting for remote audio or playing silent.
+		bool audioReady = false;
+		long long audioBytes = 0;
+		{
+			std::string pathA = cacheDir_ + "/" + id + ".a.m4a";
+			bool audioCancelled = false;
+			for (;;)
+			{
+				if (abortFlag_.load() || !stillWanted(id)) { audioCancelled = true; break; }
+				bool earlierAudioBusy = false;
+				{
+					std::lock_guard<std::mutex> g(m_);
+					for (const auto& pid : prefetchIds_)
+					{
+						if (pid == id) break;
+						auto it = entries_.find(pid);
+						if (it != entries_.end() && !it->second.audioTried) { earlierAudioBusy = true; break; }
+					}
+				}
+				if (!earlierAudioBusy) break;
+				usleep(15000);
+			}
+			if (!audioCancelled)
+			{
+				for (;;)
+				{
+					while (!audioGate_.load(std::memory_order_relaxed) && !abortFlag_.load() && stillWanted(id)) usleep(15000);
+					if (abortFlag_.load() || !stillWanted(id)) { audioCancelled = true; break; }
+					{
+						std::unique_lock<std::mutex> al(audioM_);
+						if (abortFlag_.load() || !stillWanted(id)) { audioCancelled = true; break; }
+						if (!audioGate_.load(std::memory_order_relaxed)) continue;
+						std::string aerr;
+						long long abytes = 0;
+						bool aok = downloadTo(id, media.audioUrl, pathA, MAX_AUDIO_BYTES, abytes, aerr, 2);
+						if (!aok && aerr == "cancelled" && !abortFlag_.load() && stillWanted(id)) continue;
+						if (aok)
+						{
+							audioReady = true;
+							audioBytes = abytes;
+							if (getenv("BT_DEBUG")) btLog("shorts: prefetch %s audio cached bytes=%lld", id.c_str(), abytes);
+						}
+						{
+							std::lock_guard<std::mutex> g(m_);
+							auto it = entries_.find(id);
+							if (it != entries_.end()) { it->second.audioTried = true; it->second.updatedMs = btNowMs(); }
+						}
+					}
+					break;
+				}
+			}
+			if (audioCancelled)
+			{
+				resetNone();
+				if (abortFlag_.load()) break;
+				continue;
+			}
+		}
 		// Downloads run one at a time in swipe order so the next Short finishes first, while the prefetch workers
 		// resolve upcoming Shorts concurrently and wait here once resolved. If the download gate closes mid-flight
 		// (a swipe started loading another Short), keep the resolved URLs and retry the download once settled.
@@ -1791,21 +1865,39 @@ void ShortsPrefetcher::worker()
 			long long tDl0 = btNowMs();
 			std::string pathV = cacheDir_ + "/" + id + ".v.mp4";
 			std::string pathA = cacheDir_ + "/" + id + ".a.m4a";
-			long long bytesV = 0, bytesA = 0;
+			long long bytesV = 0, bytesA = audioBytes;
 			std::string errV, errA;
-			bool dlOkV = false, dlOkA = false;
-			std::thread audioThr([&] { dlOkA = downloadTo(id, media.audioUrl, pathA, MAX_AUDIO_BYTES, bytesA, errA); });
-			dlOkV = downloadTo(id, media.videoUrl, pathV, MAX_VIDEO_BYTES, bytesV, errV);
-			audioThr.join();
+			bool dlOkV = false, dlOkA = audioReady;
+			if (audioReady)
+			{
+				dlOkV = downloadTo(id, media.videoUrl, pathV, MAX_VIDEO_BYTES, bytesV, errV, 1);
+			}
+			else
+			{
+				std::thread audioThr([&] { dlOkA = downloadTo(id, media.audioUrl, pathA, MAX_AUDIO_BYTES, bytesA, errA, 1); });
+				dlOkV = downloadTo(id, media.videoUrl, pathV, MAX_VIDEO_BYTES, bytesV, errV, 1);
+				audioThr.join();
+				if (dlOkA)
+				{
+					audioReady = true;
+					audioBytes = bytesA;
+					std::lock_guard<std::mutex> g(m_);
+					auto it = entries_.find(id);
+					if (it != entries_.end()) { it->second.audioTried = true; it->second.updatedMs = btNowMs(); }
+				}
+			}
 			bool dlOk = dlOkV && dlOkA;
 			std::string dlErr = !errV.empty() ? errV : errA;
 			bool dlCancelled = abortFlag_.load() || !stillWanted(id) || errV == "cancelled" || errA == "cancelled";
 			if (!dlOk || dlCancelled)
 			{
 				unlink(pathV.c_str());
-				unlink(pathA.c_str());
 				unlink((pathV + ".part").c_str());
-				unlink((pathA + ".part").c_str());
+				if (!audioReady)
+				{
+					unlink(pathA.c_str());
+					unlink((pathA + ".part").c_str());
+				}
 				if (dlCancelled && !abortFlag_.load() && stillWanted(id))
 				{
 					markState(ShortPrefetchState::Resolving, "", resolveMs, 0, 0, media);
@@ -1824,9 +1916,9 @@ void ShortsPrefetcher::worker()
 				break;
 			}
 			long long downloadMs = btNowMs() - tDl0;
-			markState(ShortPrefetchState::Ready, "", resolveMs, downloadMs, bytesV + bytesA, media);
+			markState(ShortPrefetchState::Ready, "", resolveMs, downloadMs, bytesV + audioBytes, media);
 			btLog("shorts: prefetch %s ready total=%lld ms resolve=%lld download=%lld bytes=%lld", id.c_str(),
-			      resolveMs + downloadMs, resolveMs, downloadMs, bytesV + bytesA);
+			      resolveMs + downloadMs, resolveMs, downloadMs, bytesV + audioBytes);
 			break;
 		}
 		if (cancelledOuter && abortFlag_.load()) break;

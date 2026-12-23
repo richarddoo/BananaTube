@@ -13,7 +13,7 @@
 #include <unistd.h>
 
 namespace {
-constexpr int64_t CHUNK = 512 * 1024; // 512 KiB per Range request
+constexpr int64_t CHUNK = 256 * 1024; // 256 KiB per Range request: faster first audio/video chunks on weak Wi-Fi
 constexpr const char* SCHEME_PREFIX = "bthttps://";
 const char* UA = "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 bool debugOn()

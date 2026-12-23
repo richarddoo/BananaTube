@@ -191,7 +191,7 @@ bool Player::load(const std::string& videoUrl, const std::string& audioUrl)
 	auto localPath = [](const std::string& u) { return !u.empty() && u[0] == '/'; };
 	bool isLocal = localPath(videoUrl);
 	std::string wrappedVideo = isLocal ? videoUrl : HttpStreams::wrap(videoUrl);
-	pendingAudioUrl = audioUrl.empty() ? "" : (localPath(audioUrl) ? audioUrl : HttpStreams::wrap(audioUrl));
+	std::string wrappedAudio = audioUrl.empty() ? "" : (localPath(audioUrl) ? audioUrl : HttpStreams::wrap(audioUrl));
 	// drop any previous queued events
 	events.clear();
 	pos = 0;
@@ -220,10 +220,13 @@ bool Player::load(const std::string& videoUrl, const std::string& audioUrl)
 	}
 	long long cmdStartMs = btNowMs();
 	loadQueuedMs = cmdStartMs;
-	const char* args[] = {"loadfile", wrappedVideo.c_str(), "replace", nullptr};
-	int r = mpv_command(mpv, args);
+	// Attach external audio as a per-file option of loadfile so mpv opens it with the video and starts both
+	// synchronized (a separate audio-add after FILE_LOADED started sound 0.4-1.2 s late).
+	std::string loadOpts = wrappedAudio.empty() ? "" : ("audio-files-append=" + wrappedAudio);
+	const char* argsWithOpts[] = {"loadfile", wrappedVideo.c_str(), "replace", "-1", loadOpts.c_str(), nullptr};
+	int r = mpv_command(mpv, argsWithOpts);
 	if (r < 0) btLog("mpv: loadfile failed: %s", mpv_error_string(r));
-	if (debugOn()) btLog("mpv: loadfile local=%d video_len=%zu audio=%d -> %d cmd=%lld ms", isLocal ? 1 : 0, videoUrl.size(), audioUrl.empty() ? 0 : 1, r, btNowMs() - cmdStartMs);
+	if (debugOn()) btLog("mpv: loadfile local=%d video_len=%zu audio=%d opts_len=%zu -> %d cmd=%lld ms", isLocal ? 1 : 0, videoUrl.size(), audioUrl.empty() ? 0 : 1, loadOpts.size(), r, btNowMs() - cmdStartMs);
 	return r >= 0;
 }
 
@@ -332,19 +335,7 @@ void Player::pump()
 			break;
 		}
 		case MPV_EVENT_FILE_LOADED:
-			if (!pendingAudioUrl.empty())
-			{
-				std::string audio = pendingAudioUrl;
-				pendingAudioUrl.clear();
-				long long ta0 = btNowMs();
-				const char* args[] = {"audio-add", audio.c_str(), "select", nullptr};
-				// Queue audio asynchronously: opening external audio took 0.4-1.1 s and blocked the main loop
-				// (delaying both the video frame and touch input). mpv runs queued commands in order.
-				int ar = mpv_command_async(mpv, 0, args);
-				if (ar < 0) btLog("mpv: audio-add failed: %s", mpv_error_string(ar));
-				if (debugOn()) btLog("mpv: FILE_LOADED at +%lld ms; audio-add queued in %lld ms -> %d", ta0 - loadQueuedMs, btNowMs() - ta0, ar);
-			}
-			else if (debugOn()) btLog("mpv: FILE_LOADED at +%lld ms (no audio)", btNowMs() - loadQueuedMs);
+			if (debugOn()) btLog("mpv: FILE_LOADED at +%lld ms", btNowMs() - loadQueuedMs);
 			events.push_back(Event{Event::FileLoaded, {}});
 			break;
 		case MPV_EVENT_END_FILE:

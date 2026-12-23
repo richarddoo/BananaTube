@@ -114,6 +114,7 @@ public:
 	ShortMediaSnapshot stateFor(const std::string& videoId) const;
 	bool stillWanted(const std::string& videoId) const;
 	void setDownloadGate(bool allowed) { downloadGate_.store(allowed, std::memory_order_relaxed); }
+	void setAudioGate(bool allowed) { audioGate_.store(allowed, std::memory_order_relaxed); }
 	uint64_t version() const { return version_.load(std::memory_order_relaxed); }
 	void cleanupAll();
 
@@ -125,6 +126,7 @@ private:
 		std::string error;
 		long long resolveMs = 0, downloadMs = 0, bytes = 0, updatedMs = 0;
 		long long failedAt = 0;
+		bool audioTried = false;
 	};
 	void worker();
 	void publish(const std::string& id, const Entry& e);
@@ -133,7 +135,7 @@ private:
 	bool deleteEntryFiles(const std::string& id, bool alsoFinal);
 	bool isDesired(const std::string& id) const;
 	bool downloadTo(const std::string& id, const std::string& url, const std::string& path, size_t maxBytes, long long& bytesOut,
-	                std::string& err);
+	                std::string& err, int gateMode = 1);
 	void cleanupDir();
 	friend struct ShortsDlCtx;
 
@@ -142,11 +144,13 @@ private:
 	int quality_ = 360;
 	mutable std::mutex m_;
 	std::mutex downloadM_; // serializes downloads so the next Short finishes before later ones
+	std::mutex audioM_; // serializes early audio-only prefetch in swipe order
 	std::condition_variable cv_;
 	bool stop_ = false;
 	uint64_t wakeGen_ = 0;
 	std::atomic<bool> abortFlag_{false};
 	std::atomic<bool> downloadGate_{true};
+	std::atomic<bool> audioGate_{true};
 	std::vector<std::string> prefetchIds_;
 	std::set<std::string> keepIds_;
 	std::string protectedId_;

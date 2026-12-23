@@ -182,18 +182,26 @@ Home); signed out, or if the personal feed is unavailable, it falls back to YouT
 sequence. With **Save watch history** on and signed in, Shorts you watch use the same watch-history
 reporting as normal videos so your recommendations keep learning. The first clip starts as soon as the
 feed returns it while the rest of the feed loads in the background. Stream links for up to the next three
-Shorts are resolved in parallel right away, and once you've stayed on a Short for a moment they are
-downloaded in 1 MiB HTTPS Range chunks into `cache/shorts/` (skipping clips over 120 s or too large, capped
-at 72 MiB total). Swiping to a Short whose download is not finished plays from its already-resolved stream
-link immediately (no re-resolution wait), and rapid swipes pause background downloads so the selected
-Short gets full bandwidth; stale work is cancelled and partial files are removed. On the RG DS Plus a
-prefetched local Short starts in about 0.7 s and a resolved stream starts in roughly 0.3-0.8 s. Leaving
-Shorts mode deletes the prefetch cache.
+Shorts are resolved in parallel right away, their small audio tracks are fetched first, and once you've
+stayed on a Short for a moment the video is downloaded in 1 MiB HTTPS Range chunks into `cache/shorts/`
+(skipping clips over 120 s or too large, capped at 72 MiB total). Swiping to a Short whose video download
+is not finished plays from its already-resolved stream link immediately with the prefetched local audio
+(no re-resolution wait and no missing sound), and rapid swipes pause background video downloads so the
+selected Short gets full bandwidth; stale work is cancelled and partial files are removed. Audio is
+loaded together with the video so sound starts in sync from the first frame (there is no delayed audio
+after the Short has already started playing). On the RG DS Plus a fully prefetched Short starts almost
+instantly (~0.1 s) and a resolved stream starts in roughly 0.8-1 s. Leaving Shorts mode deletes the
+prefetch cache.
+
+Shorts mode also includes **Video volume - / Volume +** buttons on the right panel (with a video volume
+indicator) and shows the handheld's **Device volume** overlay when you press the physical volume buttons,
+just like the normal player.
 
 | Where | Control |
 |---|---|
 | Browse Shorts | Swipe **up** for next, **down** for previous on the right touchscreen; or tap **Next Short / Previous Short**. Buttons: **D-pad Down/Right** or **R** next; **Up/Left** or **L** previous; **L2/R2** also step |
 | Pause / resume | Tap **Pause/Play**, or **A / START** |
+| Volume | Tap **Volume - / Volume +** on the Shorts panel (with a temporary video-volume indicator), or use the handheld's physical volume buttons to change and show **Device volume** |
 | Comments | Tap **Comments**, or **X**: read-only, scrollable comments for the current Short (same 20-per-page loader as the player). Drag the list or **Up/Down** to scroll; tap **Load more comments**; **A/Y** loads more; **Back** / **B** / **X** closes comments; **Home** exits to Home; **L/R** leave comments and change Short |
 | Retry errors | Tap **Retry** or press **Y** if the current Short fails to resolve/play; if the feed fails, tap **Retry feed** or press **Next** at the end to retry |
 | Home | Tap **Home** (top right, on both the Shorts panel and the comments view) to jump straight back to Home. Pressing **B** exits Shorts to the screen you came from; if Home was still loading it loads now |
@@ -241,7 +249,7 @@ URL, one-time code, Cancel, Back), or the signed-in account card with **Sign out
 
 See [UPDATES.md](UPDATES.md). The tab shows:
 
-- **Installed: v0.9.3** and **Latest: vX.Y.Z** (once a check finishes).
+- **Installed: v0.9.4** and **Latest: vX.Y.Z** (once a check finishes).
 - Status line: checking / update available / downloading progress / update downloaded and verified / up to
   date / error.
 - **Check for updates** and a primary button that changes with state: **Download & install** → **Restart &

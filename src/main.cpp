@@ -35,7 +35,7 @@
 #include "watchtrack.h"
 #include "youtube.h"
 
-#define BT_VERSION "0.9.3"
+#define BT_VERSION "0.9.4"
 
 // ---------- globals / constants ----------
 static HttpStreams gHttp;
@@ -324,6 +324,7 @@ enum HitAction {
 	HA_UPDATE_CHECK, HA_UPDATE_INSTALL, HA_UPDATE_RESTART,
 	HA_LIST_MORE,
 	HA_SHORTS_ENTER, HA_SHORTS_EXIT, HA_SHORTS_HOME, HA_SHORTS_PREV, HA_SHORTS_NEXT, HA_SHORTS_PAUSE, HA_SHORTS_COMMENTS,
+	HA_SHORTS_VOL_DOWN, HA_SHORTS_VOL_UP,
 	HA_SHORTS_CLOSE_COMMENTS, HA_SHORTS_MORE, HA_SHORTS_COMMENTS_RETRY, HA_SHORTS_RETRY, HA_SHORTS_RETRY_FEED,
 	HA_SHORTS_DRAG, HA_PLAY_COMMENTS_MORE, HA_PLAY_COMMENTS_RETRY, HA_PLAY_COMMENT_REPLIES
 };
@@ -4390,10 +4391,43 @@ static void drawShortsUI()
 		{
 			drawText(gFSmall, "Following short: loading feed...", 32, 506, C_DIM);
 		}
-		drawText(gFSmall, "A pause  -  X comments  -  B exit Shorts", 32, 544, C_DIM);
+		// Video volume buttons (mirrors the player Controls page); device volume shows via hardware-key overlay.
+		drawButton(32, 528, 198, 42, "Volume -", C_PANEL2, C_TEXT, C_PANEL2, gFMed, HA_SHORTS_VOL_DOWN);
+		drawButton(250, 528, 198, 42, "Volume +", C_PANEL2, C_TEXT, C_PANEL2, gFMed, HA_SHORTS_VOL_UP);
 	}
 	drawTextCentered(gFSmall, "Swipe up/down to browse", SHORTS_W / 2, 592, C_DIM);
 	drawTextCentered(gFSmall, "D-pad: previous/next  -  A: pause  -  X: comments  -  B: exit", SHORTS_W / 2, 610, C_DIM);
+}
+
+static void drawShortsVideoVolumeIndicator(long long nowMs)
+{
+	if (nowMs >= gVideoVolUntil) return;
+	int pct = (int)lround(gPlayer.volume());
+	fillRoundBorder(80, 430, 320, 54, 12, C_ACCENT_DEEP, C_PANEL);
+	drawText(gFSmall, "Video volume", 96, 437, C_DIM);
+	char b[16];
+	snprintf(b, sizeof b, "%d%%", pct);
+	drawTextRight(gFMed, b, 384, 434, C_ACCENT);
+	int bx = 96, by = 466, bw = 288, bh = 8;
+	fillRoundRect(bx, by, bw, bh, 4, C_PANEL2);
+	int fw = (int)lround(bw * (std::max(0, std::min(150, pct)) / 150.0));
+	if (fw > 0) fillRoundRect(bx, by, std::max(8, fw), bh, 4, C_ACCENT_DEEP);
+}
+
+static void drawShortsSysVolumeOverlay(int pct)
+{
+	addHit(0, 0, SHORTS_W, SHORTS_H, 0);
+	fillRoundBorder(60, 236, 360, 148, 18, C_ACCENT, C_PANEL);
+	drawIcon(IC_VOLUME, 84, 264, 44, C_ACCENT);
+	drawText(gFSmall, "Device volume", 144, 260, C_DIM);
+	char b[16];
+	snprintf(b, sizeof b, "%d%%", pct);
+	drawText(gFTitle, b, 144, 280, C_TEXT);
+	drawTextRight(gFSmall, "Handheld buttons", 404, 262, C_DIM);
+	int bx = 84, by = 344, bw = 312, bh = 12;
+	fillRoundRect(bx, by, bw, bh, bh / 2, C_PANEL2);
+	int fw = (int)lround(bw * (std::max(0, std::min(100, pct)) / 100.0));
+	if (fw > 0) fillRoundRect(bx, by, std::max(bh, fw), bh, bh / 2, C_ACCENT);
 }
 
 static void drawShortsFrame()
@@ -4419,6 +4453,9 @@ static void drawShortsFrame()
 	SDL_SetRenderDrawColor(gRen, C_BG.r, C_BG.g, C_BG.b, C_BG.a);
 	SDL_RenderClear(gRen);
 	drawShortsUI();
+	long long overlayNow = btNowMs();
+	drawShortsVideoVolumeIndicator(overlayNow);
+	if (gSysVol >= 0 && gSysVolUntil > overlayNow) drawShortsSysVolumeOverlay(gSysVol);
 	SDL_SetRenderTarget(gRen, nullptr);
 	SDL_SetRenderDrawColor(gRen, 0, 0, 0, 255);
 	SDL_RenderClear(gRen);
@@ -5000,9 +5037,14 @@ static void shortsSelectIndex(int idx, const char* reason)
 	else if (ms.media.videoId == id && ms.media.videoUrl.compare(0, 8, "https://") == 0)
 	{
 		// The prefetcher already resolved this Short (still resolving/prefetching or marked too long):
-		// play straight from the resolved stream URLs instead of running the resolver again.
-		btLog("shorts: select idx=%d id=%s source=stream-resolved (%s)", gShortIndex, id.c_str(), reason ? reason : "?");
-		shortsStartStreamPlayback(ms.media);
+		// play straight from the resolved stream URLs instead of running the resolver again. If its
+		// small audio track was already prefetched, use that local audio so audio and video start in sync.
+		ResolvedMedia sm = ms.media;
+		bool localAudio = !ms.audioPath.empty() && access(ms.audioPath.c_str(), R_OK) == 0;
+		if (localAudio) sm.audioUrl = ms.audioPath;
+		btLog("shorts: select idx=%d id=%s source=stream-resolved audio=%s (%s)", gShortIndex, id.c_str(),
+		      localAudio ? "local" : "remote", reason ? reason : "?");
+		shortsStartStreamPlayback(sm);
 	}
 	else
 	{
@@ -5195,6 +5237,9 @@ static void shortsPollServices()
 	// resolved Shorts with full bandwidth (no download contention) while settled viewers still get local prefetch.
 	bool streamSettled = gMediaLoaded && gAutoLoadedAtMs > 0 && btNowMs() - gAutoLoadedAtMs >= 1500;
 	gShortsPrefetch.setDownloadGate(streamSettled || gShortsLocalPlayback || !gShortError.empty());
+	// Audio is much smaller than video: after the current Short is loaded, prefetch its audio track (serialized
+	// in swipe order) so the next swipe can pair local audio with streaming video without sound delay.
+	gShortsPrefetch.setAudioGate(gMediaLoaded || gShortsLocalPlayback || !gShortError.empty());
 	ShortFeedSnapshot fs = gShortsFeed.snapshot();
 	if (fs.version != gShortsSeenFeedVer)
 	{
@@ -5332,6 +5377,12 @@ static void shortsHandleAction(int action, int value)
 		}
 		break;
 	case HA_SHORTS_COMMENTS: shortsSetCommentsOpen(true); break;
+	case HA_SHORTS_VOL_DOWN:
+		if (gState == ST_PLAYING) adjustVideoVolume(-5);
+		break;
+	case HA_SHORTS_VOL_UP:
+		if (gState == ST_PLAYING) adjustVideoVolume(5);
+		break;
 	case HA_SHORTS_CLOSE_COMMENTS: shortsSetCommentsOpen(false); break;
 	case HA_SHORTS_MORE:
 		if (gShortsCommentsOpen && !gShortItems.empty() && gShortIndex >= 0 && gShortIndex < (int)gShortItems.size())
@@ -6598,7 +6649,7 @@ static void handleHit(const Hit& hit, int clickX)
 		}
 		break;
 	case HA_SHORTS_EXIT: case HA_SHORTS_HOME: case HA_SHORTS_PREV: case HA_SHORTS_NEXT: case HA_SHORTS_PAUSE:
-	case HA_SHORTS_COMMENTS:
+	case HA_SHORTS_COMMENTS: case HA_SHORTS_VOL_DOWN: case HA_SHORTS_VOL_UP:
 	case HA_SHORTS_CLOSE_COMMENTS: case HA_SHORTS_MORE: case HA_SHORTS_COMMENTS_RETRY: case HA_SHORTS_RETRY:
 	case HA_SHORTS_RETRY_FEED:
 		if (gShortsMode) shortsHandleAction(hit.action, hit.value);
@@ -7344,6 +7395,10 @@ int main(int argc, char** argv)
 				else if (a == "tapnext") { shortsTouchDown(240, 300); shortsTouchUp(240, 300); }
 				else if (a == "tapprev") { shortsTouchDown(240, 214); shortsTouchUp(240, 214); }
 				else if (a == "tapcomments") { shortsTouchDown(357, 385); shortsTouchUp(357, 385); }
+				else if (a == "volup") adjustVideoVolume(5);
+				else if (a == "voldown") adjustVideoVolume(-5);
+				else if (a == "tapvolup") { shortsTouchDown(349, 549); shortsTouchUp(349, 549); }
+				else if (a == "tapvoldown") { shortsTouchDown(131, 549); shortsTouchUp(131, 549); }
 				else if (a == "tapback") { shortsTouchDown(314, 29); shortsTouchUp(314, 29); }
 				else if (a == "tapexit" || a == "taphome") { shortsTouchDown(420, 29); shortsTouchUp(420, 29); }
 				else if (a == "home") { gShortsReturnState = ST_HOME; exitShortsMode(); }
