@@ -29,7 +29,8 @@ The dock has **Home**, **Shorts**, **Subscriptions** and **You**. Shorts sits be
 Subscriptions. Subscriptions only appears while signed in; signed out the dock has **Home**, **Shorts**
 and **You**. Press **Down** when you reach the end of a list (or scroll to the bottom) to move focus into
 the dock; **Left/Right** move between dock items, **A** activates one, and **Up** or **B** returns to the
-list. On Home you can also press **R** to open Shorts directly.
+list. On Home you can also press **R** to open Shorts directly. In **Kids mode** the dock is reduced to
+**Home** and **You**.
 
 ## Browsing
 
@@ -60,6 +61,50 @@ list. On Home you can also press **R** to open Shorts directly.
   - signed in → your YouTube playlists; **A** opens one, **Y** refreshes.
   - signed out → local **Liked** and **Saved** videos. **Left/Right** or the tabs switch between them; items are
     stored only on the device and capped at 200 each.
+
+## Kids mode
+
+Kids mode gives children a smaller, curated YouTube experience while keeping the same clean two-screen UI.
+Turn it on under **Settings › Kids** (see [Settings › Kids tab](#kids-tab)). While it is on:
+
+- **Home** becomes **BananaTube Kids** with curated topic tabs for the chosen content level and videos from
+  **trusted kids channels only** (for example Super Simple Songs, CoComelon, Little Baby Bum, Pinkfong,
+  Little Angel, Ms Rachel, Sesame Street, Bluey, Peppa Pig, PBS KIDS, Numberblocks, Alphablocks, CBeebies,
+  Blippi, Nat Geo Kids, SciShow Kids, Wild Kratts, Art for Kids Hub, StoryBots, NASA Space Place, Science Max,
+  Operation Ouch, Horrible Histories, BBC Earth Kids, mathantics, Mark Rober, Crash Course Kids and Cosmic
+  Kids Yoga). Channels and levels are curated per content level; the list is built into the app.
+- **Content levels** (chosen in **Settings › Kids**, and changed any time by a parent):
+  - **Preschool (2–5)** — songs, ABC & 123, learning, animals, stories, shows and Bluey topics.
+  - **Younger (6–8)** — science, animals, numbers, letters, space, drawing, stories and Blippi topics.
+  - **Older (9–11)** — science, space, animals, history, engineering, math, body and drawing topics.
+- **Search** is a parent switch. When allowed, the Search box and **X** open a kids-only search: only videos
+  from the trusted kids channels for the current level are shown, and URLs / video IDs cannot be opened.
+  When turned off, the Search box disappears and **X** does nothing.
+- **Hidden / locked features:** Shorts, Subscriptions, Channel pages, Related videos, Comments, Likes/Saves,
+  the local Library, watch History, account/sign-in screens and DeArrow/Return YouTube Dislike extras are
+  hidden or blocked. Playback shows only **Controls** and **Info** tabs. SponsorBlock skipping, quality,
+  audio-only, speed and volume controls still work.
+- **No history side effects:** Kids playback is not added to local `history.tsv` and is not sent to YouTube
+  watch history, even if an account is signed in. Existing normal-mode history is untouched and returns when
+  Kids mode is off.
+- **Dock and You:** the dock keeps **Home** and **You**. The **You** page shows the active Kids level/Search
+  state and two PIN-locked rows: **Parent controls** (opens Settings) and **Exit Kids mode**.
+- **Leaving Kids mode:** choose **You › Exit Kids mode** and enter the PIN, or open Settings with the PIN,
+  go to **Settings › Kids** and turn **Kids mode** off. Leaving Settings locks parent controls again. Kids mode
+  stays on across restarts until a parent turns it off.
+
+### Parent PIN keypad
+
+Settings and **You › Parent controls/Exit Kids mode** ask for a 4-digit parent PIN:
+
+- Enter digits on the on-screen keypad with touch, or move with the **D-pad** and press **A**; **B** or the
+  **Cancel** button cancels and returns to the previous screen (keyboard **X/Y** also cancel).
+- **Clear** empties the entry; **Back** deletes the last digit. Four digits submit automatically; the PIN is
+  shown only as four dots/circles and is never displayed or written to `log.txt`.
+- Five wrong attempts lock the keypad for **30 seconds** (a countdown is shown); cancelling and reopening the
+  prompt does not reset the lockout.
+- If Kids mode is on and you forget the PIN, recovery requires file access to `settings.conf` (see the
+  troubleshooting table); the PIN itself cannot be recovered because only a salted hash is stored.
 
 ## On-screen keyboard
 
@@ -216,8 +261,10 @@ clip over two minutes or weak Wi-Fi), swiping still works immediately and stream
 ## Settings
 
 Open Settings with **L3** from browsing, the player, or **You › Settings** (also the Settings button in the
-player). **L / R** switches between the four tabs; **B** closes Settings. Preferences save automatically in
-`/data/home/.config/bananatube/settings.conf`.
+player). **L / R** switches between the five tabs (**SponsorBlock**, **Features**, **Account**, **Updates**,
+**Kids**); **B** closes Settings. Preferences save automatically in
+`/data/home/.config/bananatube/settings.conf`. In **Kids mode**, opening Settings asks for the parent PIN
+first and returning to browsing or playback locks Settings again when you leave.
 
 ### SponsorBlock tab
 
@@ -249,7 +296,7 @@ URL, one-time code, Cancel, Back), or the signed-in account card with **Sign out
 
 See [UPDATES.md](UPDATES.md). The tab shows:
 
-- **Installed: v0.9.4** and **Latest: vX.Y.Z** (once a check finishes).
+- **Installed: v0.9.5** and **Latest: vX.Y.Z** (once a check finishes).
 - Status line: checking / update available / downloading progress / update downloaded and verified / up to
   date / error.
 - **Check for updates** and a primary button that changes with state: **Download & install** → **Restart &
@@ -259,6 +306,25 @@ See [UPDATES.md](UPDATES.md). The tab shows:
 
 Updates are applied on restart by the launcher. User data in `/data/home/.config/bananatube/` is never
 touched by an update.
+
+### Kids tab
+
+Open **Settings › Kids** (fifth tab) to set up parental controls. **D-pad Up/Down** moves through the rows,
+**A** activates, **Left/Right** changes the content level when that row is focused, **B** leaves Settings,
+and every control also works by touch:
+
+| Control | What it does |
+|---|---|
+| **Kids mode** switch | Turns Kids mode on or off. If no PIN exists yet, turning it on starts the create-PIN flow. Kids mode stays on across restarts. |
+| **Content level** | **Preschool (2–5)**, **Younger (6–8)** or **Older (9–11)**. Changes the curated Home topics and trusted channel list; changing it while Kids mode is on reloads Kids Home to the new level and returns navigation to Home. |
+| **Allow search** | Shows or hides Search in Kids mode and switches kids-only filtered search on/off. |
+| **Set parent PIN** / **Change parent PIN** | Creates a 4-digit PIN (enter twice to confirm) or verifies the current PIN before choosing a new one. |
+| **Remove parent PIN** | Verifies the current PIN and removes it. Disabled while Kids mode is on — turn Kids mode off first. |
+| **Back (B)** | Closes Settings (as does **B** on the device). |
+
+The Kids tab shows a short summary and a status note after changes. While Kids mode is on, the page reminds
+you that leaving Settings locks parent controls again. The parent PIN is stored in `settings.conf` as a salted
+hash (not plaintext) and never appears in logs or screenshots.
 
 ## Account sign-in
 
@@ -289,7 +355,9 @@ return the device, sign out first. This is documented in [SECURITY_AUDIT.md](SEC
 TV playback-tracking URLs while starting a video and sends progress pings (start, pause/resume, periodic
 updates, final position) using your account token. Turn it off under **Settings › Features** to stop
 reporting (playback itself continues to work anonymously). Cancelled/stopped playbacks may still have sent
-the pings from earlier in the session.
+the pings from earlier in the session. **Kids mode** suspends watch-history reporting and local history
+recording while it is on; a signed-in account stays signed in but its feeds and account features are hidden
+until Kids mode is turned off.
 
 **What works signed out:** browsing topics, search, details, channels, playback, quality, SponsorBlock,
 RYD/DeArrow, audio-only, local **Liked/Saved** library, on-screen keyboard, and in-app updates. Subscriptions
@@ -311,14 +379,14 @@ and YouTube History are hidden; You shows Library and Settings.
 | `/data/roms/ports/BananaTube.sh` | Ports shelf launcher |
 | `/data/roms/ports/BananaTube/` | App, libraries, tools, fonts and licences |
 | `/data/roms/ports/media/box/BananaTube.png` | Shelf picture (256×256) |
-| `/data/home/.config/bananatube/settings.conf` | SponsorBlock/feature/quality preferences |
-| `/data/home/.config/bananatube/history.tsv` | Local Recently played list (video ID/title/channel/duration) |
-| `/data/home/.config/bananatube/library.tsv` | Local Liked/Saved library (signed out) |
+| `/data/home/.config/bananatube/settings.conf` | SponsorBlock/feature/quality/Kids preferences, content level, Search switch and salted+hashed parent PIN |
+| `/data/home/.config/bananatube/history.tsv` | Local Recently played list (video ID/title/channel/duration); not written during Kids mode |
+| `/data/home/.config/bananatube/library.tsv` | Local Liked/Saved library (signed out; unavailable in Kids mode) |
 | `/data/home/.config/bananatube/account.conf` | Optional Google refresh token + display name |
 | `/data/home/.config/bananatube/cache/` | Thumbnails, SponsorBlock segments, RYD/DeArrow metadata, anonymous resolver visitor ID |
 | `/data/home/.config/bananatube/update/` | Staged in-app update (`pending.zip`, checksum, version) |
 | `/data/home/.config/bananatube/update.log` | Installer log for in-app updates |
-| `/data/home/.config/bananatube/log.txt` | Current run log (`log.prev.txt` = previous run) |
+| `/data/home/.config/bananatube/log.txt` | Current run log (`log.prev.txt` = previous run); parent PIN digits are never logged |
 
 ## Troubleshooting
 
@@ -334,6 +402,9 @@ and YouTube History are hidden; You shows Library and Settings.
 | Update check says "No published releases found yet" | No public release exists for this repository yet (or releases are still drafts). Install a release ZIP manually or try again later. |
 | Update download stops | Keep the handheld awake on the Updates tab, check Wi-Fi and retry. The partial download is discarded; nothing changes until a verified update is downloaded. |
 | App seems stuck | **SELECT** quits BananaTube back to the Ports shelf; relaunch. If needed hold Power to restart the handheld. |
+| Forgot the parent PIN / Kids mode is locked | The PIN cannot be recovered (only a salted hash is stored). With SSH or file access, back up `settings.conf`, then remove the `kids_mode`, `parent_pin_salt` and `parent_pin_hash` lines from `/data/home/.config/bananatube/settings.conf`. Kids mode is off on the next launch; the rest of your settings, history and account are kept. |
+| Kids Search shows "No Kids results" | Kids search only shows videos from the trusted channels for the active content level. Try a show or topic name (for example Bluey, science or drawing), switch topics on Kids Home, or ask a parent to change the content level. |
+| A video I expect is missing in Kids mode | Only curated topics and trusted channels for the selected level are shown; Shorts, live streams and other channels are filtered out. A parent can choose a different content level in **Settings › Kids**. |
 | Report a bug | Open an issue at <https://github.com/richarddoo/BananaTube/issues> with version, steps, and relevant `log.txt` lines (remove personal data). |
 
 ### Logs and privacy

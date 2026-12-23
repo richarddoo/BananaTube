@@ -9,6 +9,7 @@ import sys, os, re, json, gzip, time, threading, urllib.request, urllib.error, h
 
 UA_WEB = 'Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
 UA_VISIONOS = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15'
+UA_IOS_PRODUCER = 'com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)'
 MAX_HTML = 6 * 1024 * 1024
 MAX_JSON = 4 * 1024 * 1024
 VISITOR_TTL = 12 * 3600
@@ -86,19 +87,37 @@ def load_visitor(video_id, state_dir, opener, force=False):
             pass
     return visitor
 
-def player_response(video_id, visitor, opener):
-    client = {
-        'clientName': 'VISIONOS',
-        'clientVersion': '1.02',
-        'deviceMake': 'Apple',
-        'deviceModel': 'RealityDevice17,1',
-        'userAgent': UA_VISIONOS,
-        'osName': 'visionOS',
-        'osVersion': '26.5.23O471',
-        'hl': 'en',
-        'timeZone': 'UTC',
-        'utcOffsetMinutes': 0,
-    }
+def player_response(video_id, visitor, opener, client_kind='visionos'):
+    if client_kind == 'ios_producer':
+        # Only H.264 + mp4a formats, no JS player/PO token, and unlike visionOS it can play
+        # "made for kids" videos. Same anonymous InnerTube player endpoint and response caps.
+        client = {
+            'clientName': 'IOS_PRODUCER',
+            'clientVersion': '0.147.945',
+            'deviceMake': 'Apple',
+            'deviceModel': 'iPhone16,2',
+            'osName': 'iPhone',
+            'osVersion': '18.3.2.22D82',
+            'hl': 'en',
+            'gl': 'US',
+            'timeZone': 'UTC',
+            'utcOffsetMinutes': 0,
+        }
+        ua, client_num, client_ver = UA_IOS_PRODUCER, '92', '0.147.945'
+    else:
+        client = {
+            'clientName': 'VISIONOS',
+            'clientVersion': '1.02',
+            'deviceMake': 'Apple',
+            'deviceModel': 'RealityDevice17,1',
+            'userAgent': UA_VISIONOS,
+            'osName': 'visionOS',
+            'osVersion': '26.5.23O471',
+            'hl': 'en',
+            'timeZone': 'UTC',
+            'utcOffsetMinutes': 0,
+        }
+        ua, client_num, client_ver = UA_VISIONOS, '101', '1.02'
     body = {
         'context': {'client': client},
         'videoId': video_id,
@@ -109,12 +128,12 @@ def player_response(video_id, visitor, opener):
     headers = {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
-        'X-YouTube-Client-Name': '101',
-        'X-YouTube-Client-Version': '1.02',
+        'X-YouTube-Client-Name': client_num,
+        'X-YouTube-Client-Version': client_ver,
         'Origin': 'https://www.youtube.com',
         'Referer': 'https://www.youtube.com/',
         'Accept-Language': 'en-US,en;q=0.9',
-        'User-Agent': UA_VISIONOS,
+        'User-Agent': ua,
         'Accept-Encoding': 'gzip',
         'X-Goog-Visitor-Id': visitor,
     }
@@ -283,6 +302,17 @@ def resolve(video_id, quality, state_dir, portrait=False, skip_probe=False):
             # attempt 0 uses the cached visitor first; retries refresh the anonymous session
             visitor = load_visitor(video_id, state_dir, opener, force=(attempt in (1, 3)))
             data = player_response(video_id, visitor, opener)
+            ps = data.get('playabilityStatus') or {}
+            # Made-for-kids videos report UNPLAYABLE on the visionOS client. Retry the same anonymous
+            # player endpoint with the anonymous iOS producer client before falling back to yt-dlp.
+            if isinstance(ps, dict) and ps.get('status') != 'OK':
+                try:
+                    alt = player_response(video_id, visitor, opener, 'ios_producer')
+                except Fallback:
+                    alt = None
+                aps = (alt or {}).get('playabilityStatus') or {}
+                if isinstance(aps, dict) and aps.get('status') == 'OK':
+                    data = alt
             return build_fields(video_id, data, quality, portrait, skip_probe)
         except Fallback as e:
             last = str(e)

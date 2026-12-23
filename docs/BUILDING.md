@@ -51,7 +51,7 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 | `src/touch.{h,cpp}`, `src/common.h`, `src/json_min.h` | Evdev touch reader, helpers, DFSR JSON parser |
 | `packaging/launch.sh` | Ports launcher; applies staged updates via `/tmp` helper copy; panel/backlight setup |
 | `packaging/apply-update.py` | Validates/extracts/swaps a staged update ZIP, logs to `update.log`, restarts `launch.sh` |
-| `packaging/extract_fast.py` | Fast anonymous visionOS InnerTube resolver (Python stdlib, cached visitor ID, validates stream URLs) |
+| `packaging/extract_fast.py` | Fast anonymous InnerTube resolver (Python stdlib, cached visitor ID): visionOS player client, with anonymous iOS producer fallback for made-for-kids videos; validates stream URLs |
 | `packaging/BananaTube.sh`, `packaging/BananaTube-icon.png` | Ports entry script and 256×256 BananaOS shelf icon |
 | `tools/build/*.py` | Cross-compile (`build_app.py`), package (`assemble.py`), fetch tools/headers/dev libs |
 
@@ -125,7 +125,9 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
 
 - The optional `autotest.conf` in the state folder is **inert unless** `BT_AUTOTEST=1` is set in the
   environment. `launch.sh` does not set it in normal builds. With both present it can script a start page
-  (`startpage=home|search|input|details|channel|url|subs|history|library|playlist|you|settings|...`), query, video, settings `tab=features|account|updates`,
+  (`startpage=home|search|input|details|channel|url|subs|history|library|playlist|you|settings|...`), query, video, settings `tab=features|account|updates|kids`,
+  `uiactions=<ms>:<action>,...` (`tap:x:y`, `button:<name>`, `pin:<digits>`, `pinclear`, `pinback`, `pincancel` for Kids mode
+  and parent-PIN tests),
   `more=1` to auto-load one continuation page on list tests, playback actions (`actions=<ms>:refresh|pause|tab1|...`), and updater tests:
   - `update=download` — when a newer release is available, download and stage it (then inspect `update/`).
   - `update=install` — download, stage, and exit with code 42 so `launch.sh` applies it and restarts.
@@ -135,9 +137,12 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
   plus a normal signed-in Home capture; the Search screenshot uses “BananaOS RG DS Plus” results. Details,
   Now playing and Comments use the public **“BananaOS makes the RG DS Plus AMAZING”** video
   (`X4aR10E5akY`) by ChipsActually, and Shorts screenshots use the public **“Unboxing | Anbernic RG DS
-  Plus | New Super Mario Bros.”** Short (`Q4G1nqnG2Qw`). Because raw DRM framebuffer reads (`drmpeek`)
-  during live GL video swaps pick up scanline/tearing artifacts, the top-screen video frame for video and
-  Shorts screenshots is captured while the player is paused (the bottom UI frame is captured while playing).
+  Plus | New Super Mario Bros.”** Short (`Q4G1nqnG2Qw`). Kids mode screenshots (`kids-home.png`,
+  `kids-settings.png`, `kids-pin.png`, `kids-you.png`) use public videos from trusted kids channels
+  (Super Simple Songs/CoComelon) captured with a temporary signed-out state folder. Because raw DRM
+  framebuffer reads (`drmpeek`) during live GL video swaps pick up scanline/tearing artifacts, the
+  top-screen video frame for video and Shorts screenshots is captured while the player is paused (the bottom
+  UI frame is captured while playing).
   Landscape screenshots are composed vertically (top screen above bottom screen, 640×960); Shorts
   screenshots are composed in the rotated orientation side by side (left = top panel, right = bottom panel,
   each 480×640, canvas 960×640), showing the **Home** header button on the touchscreen. Signed-out
