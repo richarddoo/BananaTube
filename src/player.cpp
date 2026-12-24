@@ -35,6 +35,7 @@ bool Player::init(HttpStreams* http, void (*wakeup)(void*), void* wakeCtx, const
 	opt("audio-channels", "stereo");
 	opt("audio-stream-silence", "yes");
 	opt("volume-max", "150");
+	opt("panscan", "0.0");
 	opt("input-default-bindings", "no");
 	opt("input-vo-keyboard", "no");
 	opt("osc", "no");
@@ -120,6 +121,39 @@ bool Player::setAudioOnly(bool on)
 	audioOnlyVal = on;
 	btLog("mpv: audio-only %s", on ? "ON (video track disabled)" : "OFF (video track restored)");
 	return true;
+}
+
+bool Player::setFillMode(bool on)
+{
+	if (!mpv) return false;
+	double v = on ? 1.0 : 0.0;
+	int r = mpv_set_property(mpv, "panscan", MPV_FORMAT_DOUBLE, &v);
+	if (r < 0) btLog("mpv: panscan %s failed: %s", on ? "Fill" : "Fit", mpv_error_string(r));
+	else
+	{
+		fillModeVal = on;
+		btLog("mpv: screen mode %s (panscan=%.1f)", on ? "Fill" : "Fit", v);
+	}
+	return r >= 0;
+}
+
+bool Player::setVisualizer(bool on)
+{
+	if (!mpv) return false;
+	// Analyze the audio spectrum with lavfi showfreqs into a tiny video stream; the app samples it through
+	// a small FBO and draws its own bright thumbnail-coloured mirrored pill-bar visualizer on the top panel.
+	// One copy of the audio still goes straight to the audio output.
+	static const char* const kVisualizerGraph =
+		"[aid1]asplit=2[ao][a];"
+		"[a]showfreqs=s=128x32:mode=bar:ascale=log:fscale=log:rate=30:win_size=2048:colors=white,format=yuv420p[vo]";
+	int r = mpv_set_property_string(mpv, "lavfi-complex", on ? kVisualizerGraph : "");
+	if (r < 0) btLog("mpv: visualizer %s failed: %s", on ? "on" : "off", mpv_error_string(r));
+	else
+	{
+		visualizerVal = on;
+		btLog("mpv: visualizer %s", on ? "on (spectrum analysis)" : "off");
+	}
+	return r >= 0;
 }
 
 bool Player::setVideoRotate(int deg)

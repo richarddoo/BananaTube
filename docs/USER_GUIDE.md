@@ -38,9 +38,9 @@ list. On Home you can also press **R** to open Shorts directly. In **Kids mode**
 | Where | Controls |
 |---|---|
 | Home / Search / lists | **D-pad / left stick** move selection; **A** open Details; **START** play the selected video immediately; **Y** refresh (Home and lists; new search on Search); **X** open Search on Home/Search; **L** open Library from Home; **R** open Shorts from Home (or use the Shorts dock button); **L3** Settings; **B** back / go Home; **SELECT** quit |
-| Home tabs | **Left / Right** switch between **All** and the other tabs (signed in: your account shelves such as *Recommended*, *Recently uploaded*; signed out: topic chips such as *All*, *Music*, *Gaming*, *Tech*…). Touch a tab directly. |
+| Home tabs | **Left / Right** switch between **All** and the other tabs (signed in: your account shelves such as *Recommended*, *Recently uploaded*; signed out: topic chips such as *All*, *Music*, *Gaming*, *Tech*…). The strip scrolls automatically to keep the selected chip and the next one peeking on the right, so it is clear more tabs are available. Touch a chip directly or drag the strip sideways with a finger. In **Kids mode** the first tab is **Recommended** and the rest are the parent-selected Kids categories. |
 | Channels and playlists | In lists, **A** opens Details for a video, or opens a channel/playlist card. In a channel or playlist, **B** returns to the previous page. |
-| Touch | Tap cards to open, tap the dock, tabs and Search box. Drag lists and the Details description to scroll; swipe through pages. |
+| Touch | Tap cards to open, tap the dock, tabs and Search box. Drag the Home category strip sideways to reveal more tabs, then tap a chip to switch. Drag lists and the Details description to scroll; swipe through pages. |
 | Load more | On **Subscriptions**, **History** and **Channel** pages, a **Load more (R)** bar appears at the bottom when YouTube has another page. Press **R** or tap the bar; items are appended below without moving your selection, and **R** is ignored while a page is loading. When everything is loaded the bar shows **End of list**. |
 | Lists | Rows show thumbnails, title, channel/views/age and duration; the selected row has a yellow outline and plays/opens on **A**. |
 | Details | **A** play · **X** open the video's channel · **L2 / R2** Like / Save (signed out; stored only on this device) · **Y** reload details · **B** back. Drag or **Up/Down** the description box to scroll. |
@@ -110,26 +110,56 @@ What happens:
 Kids mode gives children a smaller, curated YouTube experience while keeping the same clean two-screen UI.
 Turn it on under **Settings › Kids** (see [Settings › Kids tab](#kids-tab)). While it is on:
 
-- **Home** becomes **BananaTube Kids** with curated topic tabs for the chosen content level and videos from
-  **trusted kids channels only** (for example Super Simple Songs, CoComelon, Little Baby Bum, Pinkfong,
-  Little Angel, Ms Rachel, Sesame Street, Bluey, Peppa Pig, PBS KIDS, Numberblocks, Alphablocks, CBeebies,
-  Blippi, Nat Geo Kids, SciShow Kids, Wild Kratts, Art for Kids Hub, StoryBots, NASA Space Place, Science Max,
-  Operation Ouch, Horrible Histories, BBC Earth Kids, mathantics, Mark Rober, Crash Course Kids and Cosmic
-  Kids Yoga). Channels and levels are curated per content level; the list is built into the app.
-- **Content levels** (chosen in **Settings › Kids**, and changed any time by a parent):
-  - **Preschool (2–5)** — songs, ABC & 123, learning, animals, stories, shows and Bluey topics.
-  - **Younger (6–8)** — science, animals, numbers, letters, space, drawing, stories and Blippi topics.
-  - **Older (9–11)** — science, space, animals, history, engineering, math, body and drawing topics.
+- **Home** becomes **BananaTube Kids** with **Recommended** always first, followed by the parent-selected
+  category tabs for the chosen content level. The category strip peeks the next chip on the right and can be
+  scrolled with a finger or **Left/Right**. Videos come from **trusted kids channels only** (for example
+  Super Simple Songs, CoComelon, Little Baby Bum, Pinkfong, Little Angel, Ms Rachel, Sesame Street, Bluey,
+  Peppa Pig, PBS KIDS, Numberblocks, Alphablocks, CBeebies, Blippi, Nat Geo Kids, SciShow Kids, Wild Kratts,
+  Art for Kids Hub, StoryBots, NASA Space Place, Science Max, Operation Ouch, Horrible Histories, BBC Earth
+  Kids, mathantics, Mark Rober, Crash Course Kids, Cosmic Kids Yoga and ChildrenPlayTV). The channel catalogue
+  and categories are built into the app per content level; parents choose which categories appear.
+- **How the Kids feed is mixed:** each feed blends recent uploads from the category's trusted channels,
+  topic searches restricted to those channels, and watch-next related videos seeded from recent Kids
+  activity. Sources rotate on refresh, results are balanced across categories and channels, recently watched
+  videos are pushed down, and categories such as Gaming and Anime mix multiple trusted channels/shows
+  instead of repeating one series. Every built-in category is checked to return trusted videos for every
+  content level; for example, **Bluey** uses official Bluey, ABC Kids and CBeebies clips since the official
+  Bluey channel alone no longer exposes its uploads through the normal channel feed. **Recommended** mixes
+  the parent-selected categories; a category tab focuses on that category. Successfully loaded tabs are
+  cached in memory for up to 5 minutes, so switching back to a recently opened tab is instant; press **Y**
+  on Home for fresh recommendations. If a feed cannot load at all, Home shows **Could not load Kids feed**
+  with a **Refresh (Y)** button instead of an empty category.
+- **Content levels and categories** (chosen in **Settings › Kids**, and changed any time by a parent):
+  - **Preschool (2–5)** — default tabs: Songs, ABC & 123, Learning, Animals, Stories, Shows, Bluey,
+    Cartoons, Anime, Gaming. Optional tabs: Space, Things That Go, Colors & Shapes, Nature, Bedtime,
+    Disney & Friends, Drawing & Colors, Yoga & Movement.
+  - **Younger (6–8)** — default tabs: Science, Animals, Numbers, Letters, Space, Drawing, Stories, Blippi,
+    Cartoons, Gaming, Anime. Optional tabs: History, Engineering, Math, Body, Yoga & Movement, Music,
+    Nature, Bluey.
+  - **Older (9–11)** — default tabs: Science, Space, Animals, History, Engineering, Math, Body, Drawing,
+    Cartoons, Gaming, Anime. Optional tabs: Nature & Earth, Coding & Tech, Puzzles & Riddles,
+    World & Geography.
+  - Each level remembers its own category selection. Open **Settings › Kids › Kids Home categories** to
+    toggle categories; **Recommended** is always first and cannot be removed, and at least one category must
+    stay selected.
 - **Search** is a parent switch. When allowed, the Search box and **X** open a kids-only search: only videos
   from the trusted kids channels for the current level are shown, and URLs / video IDs cannot be opened.
   When turned off, the Search box disappears and **X** does nothing.
-- **Hidden / locked features:** Shorts, Subscriptions, Channel pages, Related videos, Comments, Likes/Saves,
-  the local Library, watch History, account/sign-in screens and DeArrow/Return YouTube Dislike extras are
-  hidden or blocked. Playback shows only **Controls** and **Info** tabs. SponsorBlock skipping, quality,
-  audio-only, speed and volume controls still work.
-- **No history side effects:** Kids playback is not added to local `history.tsv` and is not sent to YouTube
-  watch history, even if an account is signed in. Existing normal-mode history is untouched and returns when
-  Kids mode is off.
+- **Hidden / locked features:** Shorts, Subscriptions, Channel pages, the Related videos tab, Comments,
+  Likes/Saves, the local Library, watch History, account/sign-in screens and DeArrow/Return YouTube Dislike
+  extras are hidden or blocked. Playback shows only **Controls** and **Info** tabs. SponsorBlock skipping,
+  quality, audio-only, speed and volume controls still work.
+- **No normal history side effects:** Kids playback is never added to local `history.tsv` and is never sent
+  to YouTube watch history, even if an account is signed in. Instead a small separate local Kids activity
+  file (`kids_history.tsv`) records video ID, channel ID, category, level, start time and watched/duration
+  seconds. It is used only to personalise Kids Home and is ignored by normal Home, Search, For You and
+  History. Clear it with **Clear activity** (tap twice) in **Settings › Kids › Kids Home categories**;
+  normal history and your account are untouched, and existing normal history returns when Kids mode is off.
+- **Kids mode feed loading:** feeds are cached per tab for 5 minutes after the first load, so moving between
+  recently opened categories is instant; press **Y** on Kids Home to refresh the current tab. If a tab shows
+  **Could not load Kids feed**, wait for Wi-Fi and press **Refresh (Y)**. A tab that loads empty shows
+  **No videos for this topic** (press **Y** or switch tabs); this is rare now that every built-in category is
+  checked for trusted videos.
 - **Dock and You:** the dock keeps **Home** and **You**. The **You** page shows the active Kids level/Search
   state and two PIN-locked rows: **Parent controls** (opens Settings) and **Exit Kids mode**.
 - **Leaving Kids mode:** choose **You › Exit Kids mode** and enter the PIN, or open Settings with the PIN,
@@ -185,7 +215,8 @@ Info/Related/Comments pages.
 | **Video volume** | **Volume -** / **Volume +** buttons (or the touch bar) adjust playback volume; a compact **Video volume** overlay appears. This is separate from the handheld's **Device volume**. |
 | Speed | **Speed** button cycles 0.75× → 1× → 1.25× → 1.5× → 2× |
 | Quality | **Y** or the Quality button opens the menu: **360p** (faster, saves data/CPU) or **480p** (sharper). Choosing reloads the stream at the current position. |
-| Audio-only | **L** during playback, or the Audio-only/Video button: disables the video decoder and shows a clean dark top screen while audio keeps playing |
+| Audio-only | **L** during playback, or the Audio-only/Show video button: disables the video decoder and shows a clean dark top screen while audio keeps playing |
+| **Fit / Fill** | Tap **Fit** or **Fill** on the Controls page. **Fit** (default for every new video) keeps the video's sides at the left/right screen edges and shows the whole frame; 4:3 videos fill the 4:3 top screen naturally, while wider videos letterbox. **Fill** zooms the video until its top and bottom reach the top/bottom screen edges and crops the sides to remove the black bars. Works with any video ratio; changing quality or refreshing the same video keeps your chosen mode. |
 | Undo a SponsorBlock skip | **X** jumps back to the start of the most recently skipped segment |
 | Switch player tab | **R** cycles Controls / Info / Related / Comments, or touch the tabs |
 | Settings | **L3** or the Settings button |
@@ -341,7 +372,7 @@ URL, one-time code, Cancel, Back), or the signed-in account card with **Sign out
 
 See [UPDATES.md](UPDATES.md). The tab shows:
 
-- **Installed: v0.9.7** and **Latest: vX.Y.Z** (once a check finishes).
+- **Installed: v0.9.8** and **Latest: vX.Y.Z** (once a check finishes).
 - Status line: checking / update available / downloading progress / update downloaded and verified / up to
   date / error.
 - **Check for updates** and a primary button that changes with state: **Download & install** → **Restart &
@@ -361,8 +392,9 @@ and every control also works by touch:
 | Control | What it does |
 |---|---|
 | **Kids mode** switch | Turns Kids mode on or off. If no PIN exists yet, turning it on starts the create-PIN flow. Kids mode stays on across restarts. |
-| **Content level** | **Preschool (2–5)**, **Younger (6–8)** or **Older (9–11)**. Changes the curated Home topics and trusted channel list; changing it while Kids mode is on reloads Kids Home to the new level and returns navigation to Home. |
+| **Content level** | **Preschool (2–5)**, **Younger (6–8)** or **Older (9–11)**. Changes the curated Home categories/tabs and trusted channel list; changing it while Kids mode is on reloads Kids Home to the new level and returns navigation to Home. Each level remembers its own category choices. |
 | **Allow search** | Shows or hides Search in Kids mode and switches kids-only filtered search on/off. |
+| **Kids Home categories** | Shows how many categories are selected and opens the category picker for the current level (see below). |
 | **Set parent PIN** / **Change parent PIN** | Creates a 4-digit PIN (enter twice to confirm) or verifies the current PIN before choosing a new one. |
 | **Remove parent PIN** | Verifies the current PIN and removes it. Disabled while Kids mode is on — turn Kids mode off first. |
 | **Back (B)** | Closes Settings (as does **B** on the device). |
@@ -370,6 +402,21 @@ and every control also works by touch:
 The Kids tab shows a short summary and a status note after changes. While Kids mode is on, the page reminds
 you that leaving Settings locks parent controls again. The parent PIN is stored in `settings.conf` as a salted
 hash (not plaintext) and never appears in logs or screenshots.
+
+#### Kids Home categories
+
+**Kids Home categories** opens a two-column toggle page for the current content level. **Recommended** is
+always the first Home tab and is not listed in the picker; the selected categories appear after it, in the
+order shown. Changes save automatically as `kids_cats_0`, `kids_cats_1` and `kids_cats_2` in
+`settings.conf`, and reload Kids Home if Kids mode is on.
+
+- **D-pad** moves between rows/columns; **A** or a tap toggles the focused category. At least one category
+  must stay selected.
+- **Y** or **Defaults** restores that level's default category set.
+- **X** or **Clear activity** clears local Kids watch activity after a second tap/press within 4 seconds. This
+  resets Kids recommendations by deleting `kids_history.tsv`; normal `history.tsv`, the liked/saved library
+  and your YouTube account are not touched.
+- **B** or **Back** returns to **Settings › Kids**; **L / R** leaves the picker and switches Settings tabs.
 
 ## Account sign-in
 
@@ -400,9 +447,9 @@ return the device, sign out first. This is documented in [SECURITY_AUDIT.md](SEC
 TV playback-tracking URLs while starting a video and sends progress pings (start, pause/resume, periodic
 updates, final position) using your account token. Turn it off under **Settings › Features** to stop
 reporting (playback itself continues to work anonymously). Cancelled/stopped playbacks may still have sent
-the pings from earlier in the session. **Kids mode** suspends watch-history reporting and local history
-recording while it is on; a signed-in account stays signed in but its feeds and account features are hidden
-until Kids mode is turned off.
+the pings from earlier in the session. **Kids mode** suspends watch-history reporting and normal
+`history.tsv` recording while it is on (keeping only the separate local `kids_history.tsv` for Kids
+personalisation), and hides its feeds and account features until Kids mode is turned off.
 
 **What works signed out:** browsing topics, For You after a Takeout import, local imported Subscriptions,
 local + imported History, search, details, channels, playback, quality, SponsorBlock, RYD/DeArrow,
@@ -428,8 +475,9 @@ You shows History, Library, Settings and the Import button.
 | `/data/roms/ports/BananaTube.sh` | Ports shelf launcher |
 | `/data/roms/ports/BananaTube/` | App, libraries, tools, fonts and licences |
 | `/data/roms/ports/media/box/BananaTube.png` | Shelf picture (256×256) |
-| `/data/home/.config/bananatube/settings.conf` | SponsorBlock/feature/quality/Kids preferences, content level, Search switch and salted+hashed parent PIN |
+| `/data/home/.config/bananatube/settings.conf` | SponsorBlock/feature/quality/Kids preferences, content level, Search switch, per-level Kids Home category selections (`kids_cats_0/1/2`) and salted+hashed parent PIN |
 | `/data/home/.config/bananatube/history.tsv` | Local Recently played list (video ID/title/channel/duration); not written during Kids mode; kept when imported data is cleared |
+| `/data/home/.config/bananatube/kids_history.tsv` | Kids-only watch activity (video ID/channel ID/category/level/start/watched/duration seconds) used only to personalise Kids Home; never read by normal mode or sent to YouTube; deleted by **Clear activity** |
 | `/data/home/.config/bananatube/imported_subs.tsv` | Imported Takeout subscriptions (removed by Clear imported data) |
 | `/data/home/.config/bananatube/imported_history.tsv` | Imported Takeout watch history, up to 5,000 entries (removed by Clear imported data) |
 | `/data/home/.config/bananatube/recommended.tsv` | Local For You recommendations and build timestamp (removed by Clear imported data) |
@@ -456,7 +504,8 @@ You shows History, Library, Settings and the Import button.
 | App seems stuck | **SELECT** quits BananaTube back to the Ports shelf; relaunch. If needed hold Power to restart the handheld. |
 | Forgot the parent PIN / Kids mode is locked | The PIN cannot be recovered (only a salted hash is stored). With SSH or file access, back up `settings.conf`, then remove the `kids_mode`, `parent_pin_salt` and `parent_pin_hash` lines from `/data/home/.config/bananatube/settings.conf`. Kids mode is off on the next launch; the rest of your settings, history and account are kept. |
 | Kids Search shows "No Kids results" | Kids search only shows videos from the trusted channels for the active content level. Try a show or topic name (for example Bluey, science or drawing), switch topics on Kids Home, or ask a parent to change the content level. |
-| A video I expect is missing in Kids mode | Only curated topics and trusted channels for the selected level are shown; Shorts, live streams and other channels are filtered out. A parent can choose a different content level in **Settings › Kids**. |
+| A video I expect is missing in Kids mode | Only the selected categories and trusted channels for the active level are shown; Shorts, live streams and other channels are filtered out. A parent can add optional categories under **Settings › Kids › Kids Home categories** or choose a different content level. |
+| Kids Home repeats the same videos or needs a reset | Open **Settings › Kids › Kids Home categories** and tap **Clear activity** twice (or press **X** twice). This deletes `kids_history.tsv` and reloads Kids Home without touching normal history; **Y** restores default categories. |
 | Import upload shows connection reset or **upload page expired** | Reopen Import on BananaTube, reload the page from the address shown there (tokens change when Import restarts), keep the handheld awake, and upload again. Leave playlists/music/videos unchecked so the ZIP stays under 48 MB. |
 | For You is missing or slow to refresh | Import history or subscriptions first, or press **Y** on Home / **Rebuild For You** on Import. A refresh takes a few seconds and keeps the previous list visible while it runs. |
 | Report a bug | Open an issue at <https://github.com/richarddoo/BananaTube/issues> with version, steps, and relevant `log.txt` lines (remove personal data). |

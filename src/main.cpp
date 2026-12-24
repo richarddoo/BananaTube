@@ -17,6 +17,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -27,6 +28,7 @@
 #include "extras.h"
 #include "http_stream.h"
 #include "icons.h"
+#include "kidsfeed.h"
 #include "lidsleep.h"
 #include "localprofile.h"
 #include "player.h"
@@ -40,7 +42,7 @@
 #include "watchtrack.h"
 #include "youtube.h"
 
-#define BT_VERSION "0.9.7"
+#define BT_VERSION "0.9.8"
 
 // ---------- globals / constants ----------
 static HttpStreams gHttp;
@@ -65,6 +67,9 @@ static DownloadService gDl;
 static uint64_t gDlSeenVersion = 0;
 static std::vector<DownloadEntry> gDlItems;
 static int gDownloadsSel = 0, gDownloadsTop = 0;
+static int gDownloadsTab = 0; // 0 Videos, 1 Music
+static bool gDlDialogOpen = false;
+static int gDlDialogSel = 1;
 static bool gOfflinePlayback = false;
 static int gOfflineQuality = 0;
 static std::string gOfflineVideoPath, gOfflineAudioPath;
@@ -116,6 +121,7 @@ enum PinPurpose { PIN_NONE = 0, PIN_OPEN_SETTINGS, PIN_ENABLE_KIDS, PIN_CHANGE_P
 enum PinStage { PIN_VERIFY = 0, PIN_CREATE, PIN_CONFIRM };
 static bool gPrefKidsSearch = true;
 static int gPrefKidsLevel = 0;
+static std::vector<std::string> gPrefKidsCats[3];
 static bool gKidsMode = false, gKidsUnlocked = false;
 static std::string gPinSalt, gPinHash;
 static int gPinPurpose = PIN_NONE, gPinStage = PIN_VERIFY, gPinSel = 4, gPinFails = 0;
@@ -123,6 +129,14 @@ static long long gPinLockUntil = 0, gPinCountdownTickMs = 0;
 static std::string gPinEntry, gPinFirst, gPinError;
 static int gKidsSel = 0;
 static std::string gKidsNotice;
+static bool gKidsCatsOpen = false;
+static int gKidsCatSel = 0;
+static std::string gKidsCatNotice;
+static long long gKidsCatNoticeUntil = 0, gKidsCatClearConfirmUntil = 0;
+static bool gKidsHistActive = false;
+static std::string gKidsHistVideo, gKidsHistChannel, gKidsHistCat;
+static int gKidsHistLevel = 0, gKidsHistDuration = 0;
+static long long gKidsHistStartedAt = 0;
 static int gSettingsTab = 0, gSettingsFeatSel = 0, gAcctSel = 0;
 static int gSbSel = 0;
 static std::string gSbToast;
@@ -162,51 +176,6 @@ static const HomeTopicDef kHomeTopics[] = {
 	{"Recent", nullptr},
 };
 static const int HOME_TOPIC_COUNT = (int)(sizeof(kHomeTopics) / sizeof(kHomeTopics[0]));
-
-// Curated Kids mode topics per content level. Queries were chosen so filtered results come from trusted
-// kids channels; each has a fallback query used automatically if a live page filters down to zero items.
-struct KidsTopicDef { const char* name; const char* query; const char* fallback; };
-static const KidsTopicDef kKidsPreschoolTopics[] = {
-	{"Songs", "nursery rhymes kids songs", "super simple songs"},
-	{"ABC & 123", "abc song cocomelon", "numbers song cocomelon"},
-	{"Learning", "ms rachel toddler learning", "toddler learning video colors shapes"},
-	{"Animals", "animal songs for kids", "super simple songs animals"},
-	{"Stories", "sesame street elmo", "peppa pig stories"},
-	{"Shows", "peppa pig full episodes", "bluey full episodes"},
-	{"Bluey", "bluey full episodes", "peppa pig full episodes"},
-	{"Cartoons", "cartoons for kids", "curious george full episodes"},
-	{"Anime", "pokemon kids tv", "hello kitty and friends"},
-	{"Gaming", "blippi games", "kids learning games"},
-};
-static const KidsTopicDef kKidsYoungerTopics[] = {
-	{"Science", "science experiments for kids", "blippi science experiments"},
-	{"Animals", "nat geo kids animals", "wild kratts"},
-	{"Numbers", "numberblocks full episodes", "numberblocks math"},
-	{"Letters", "alphablocks full episodes", "alphablocks"},
-	{"Space", "nasa space place", "space for kids"},
-	{"Drawing", "how to draw for kids", "art for kids hub"},
-	{"Stories", "storybots full episodes", "netflix jr storybots"},
-	{"Blippi", "blippi educational videos for kids", "blippi"},
-	{"Cartoons", "cartoons for kids", "curious george full episodes"},
-	{"Gaming", "minecraft for kids", "blippi games"},
-	{"Anime", "pokemon kids tv", "beyblade burst"},
-};
-static const KidsTopicDef kKidsOlderTopics[] = {
-	{"Science", "science experiments for kids", "mark rober science"},
-	{"Space", "nasa space place", "space for kids"},
-	{"Animals", "nat geo kids animals", "wild kratts"},
-	{"History", "horrible histories full episodes", "horrible histories"},
-	{"Engineering", "crash course kids engineering", "mark rober engineering"},
-	{"Math", "math antics", "mathantics fractions"},
-	{"Body", "operation ouch", "sciShow kids body"},
-	{"Drawing", "how to draw for kids", "how to draw"},
-	{"Cartoons", "cartoons for kids", "gumball"},
-	{"Gaming", "minecraft for kids", "blippi games"},
-	{"Anime", "pokemon tv", "beyblade burst"},
-};
-static const int KIDS_PRESCHOOL_TOPIC_COUNT = (int)(sizeof(kKidsPreschoolTopics) / sizeof(kKidsPreschoolTopics[0]));
-static const int KIDS_YOUNGER_TOPIC_COUNT = (int)(sizeof(kKidsYoungerTopics) / sizeof(kKidsYoungerTopics[0]));
-static const int KIDS_OLDER_TOPIC_COUNT = (int)(sizeof(kKidsOlderTopics) / sizeof(kKidsOlderTopics[0]));
 
 // Strict trusted-channel whitelist shared by all levels: official kids brands / broadcasters whose
 // full catalogue is child-appropriate. Level-specific lists below add age-targeted channels on top.
@@ -265,6 +234,12 @@ static const char* const kKidsPreschoolChannels[] = {
 	"UCRBw8dDHoDbtSYkC_CyTHCA", // Dinolings : Pinkfong Dinosaurs for Kids
 	"UC0fXNmjDoC7ckPyT6qM8Urw", // CBeebies
 	"UCAJnyTWJPpKXuwgWQDdNWrQ", // Netflix Jr.
+	"UC_qs3c0ehDvZkbiEbOj6Drg", // Alphablocks
+	"UCXVCgDuD_QCkI7gTKU7-tpg", // Nat Geo Kids
+	"UCMRzqb0rmcil3OxeVFVRIMw", // NASA Space Place
+	"UC5XMF3Inoi8R9nSI8ChOsdQ", // Art for Kids Hub
+	"UC5uIZ2KOZZeQDQo_Gsi_qbQ", // Cosmic Kids Yoga
+	"UCSlwo5-lR1ogcz1dPcN8YKQ", // ChildrenPlayTV
 };
 static const char* const kKidsYoungerChannels[] = {
 	"UC5PYHgAzJ1wLEidB58SK6Xw", // Blippi - Educational Videos for Kids
@@ -322,14 +297,402 @@ static const char* const kKidsOlderChannels[] = {
 	"UCoBpC9J2EcbAMprw7YjC93A", // The Amazing World of Gumball
 };
 
+// Kids mode category catalog: trusted channels grouped into content buckets per category.
+// Every channel below must also be in the level whitelist above; kidsValidateCatalog() checks this.
+static const char* const KC_COCOMELON = "UCbCmjCuTUZos6Inko4u57UQ";
+static const char* const KC_SUPERSIMPLE = "UCLsooMJoIpl_7ux2jvdPB-Q";
+static const char* const KC_LITTLEBABYBUM = "UCKAqou7V9FAWXpZd9xtOg3Q";
+static const char* const KC_PINKFONG = "UCcdwLMPsaU2ezNSJU1nFoBQ";
+static const char* const KC_LITTLEANGEL = "UCvksjnr7kInzcIjMpJpqF2A";
+static const char* const KC_MSRACHEL = "UCG2CL6EUjG8TVT1Tpl9nJdg";
+static const char* const KC_SESAME = "UCoookXUzPciGrEZEXmh4Jjg";
+static const char* const KC_BLUEY = "UCVzLLZkDuFGAE2BGdBuBNBg";
+static const char* const KC_PEPPA = "UCAOtE1V7Ots4DjM8JLlrYgg";
+static const char* const KC_ABCKIDS = "UCAul0b-ESub7TrUCQ01gUsQ";
+static const char* const KC_PBSKIDS = "UCrNnk0wFBnCS1awGjq_ijGQ";
+static const char* const KC_NUMBERBLOCKS = "UCPlwvN0w4qFSP1FllALB92w";
+static const char* const KC_ALPHABLOCKS = "UC_qs3c0ehDvZkbiEbOj6Drg";
+static const char* const KC_DINOLINGS = "UCRBw8dDHoDbtSYkC_CyTHCA";
+static const char* const KC_CBEEBIES = "UC0fXNmjDoC7ckPyT6qM8Urw";
+static const char* const KC_NETFLIXJR = "UCAJnyTWJPpKXuwgWQDdNWrQ";
+static const char* const KC_CURIOUSGEORGE = "UCu7IDy0y-ZA0qaG51wrQY6w";
+static const char* const KC_PAWPATROL = "UCSVSJ1OCSv5ClFgKFTHIDew";
+static const char* const KC_DISNEYJR = "UCNcdbMyA59zE-Vk668bKWOg";
+static const char* const KC_DISNEYKIDS = "UC7Gf2tZ8coTX2ckTPgn62iQ";
+static const char* const KC_BABYBUS = "UCpYye8D5fFMUPf9nSfgd4bA";
+static const char* const KC_SHERIFF = "UCXIvAXVdbUDzIFhVwB9RR-g";
+static const char* const KC_OCTONAUTS = "UCXLLQkbYE-G9jYrra7R4Qsw";
+static const char* const KC_MASHA = "UCu59yAFE8fM0sVNTipR4edw";
+static const char* const KC_HEYDUGGEE = "UCj_mFUb-47d9QNiJ5556LjQ";
+static const char* const KC_BUBBLEGUPPIES = "UCLDVpmnhthMQtiWYlQKvkGw";
+static const char* const KC_DORA = "UCkvPyGW-gsYucCK37UR0q2g";
+static const char* const KC_POCOYO = "UCdknlZNiH-2VWrvjXkx9dJA";
+static const char* const KC_ODDBODS = "UCtlth0w7_mYqpHPViMhQ99Q";
+static const char* const KC_PEPPATALES = "UCcaZcbTE_s2eTP1ViF0ZZbg";
+static const char* const KC_POKEMONKIDS = "UCgbfG5HoczHIkpzxLYH-8Ww";
+static const char* const KC_HELLOKITTY = "UCQBOAYwPdqzr1TxmjT-91Sg";
+static const char* const KC_BARBIE = "UCadtap8RYMNy8w4K9lXhzpQ";
+static const char* const KC_BLIPPI = "UC5PYHgAzJ1wLEidB58SK6Xw";
+static const char* const KC_BLIPPIPLAYS = "UCTHDPeOUn0xGxsKv6j_-oZQ";
+static const char* const KC_NATGEO = "UCXVCgDuD_QCkI7gTKU7-tpg";
+static const char* const KC_SCISHOWKIDS = "UCRFIPG2u1DxKLNuE3y2SjHA";
+static const char* const KC_WILDKRATTS = "UCxEmDFo1yUbbxjEb9RjitVA";
+static const char* const KC_ARTKIDSHUB = "UC5XMF3Inoi8R9nSI8ChOsdQ";
+static const char* const KC_OUCH1 = "UC0WDhxMtfQHvQdN0kxrX5hA";
+static const char* const KC_OUCH2 = "UCQJDFI9j8UeNoqra37p5OkA";
+static const char* const KC_SCIENCEMAX = "UCbprhISv-0ReKPPyhf7-Dtw";
+static const char* const KC_COSMICKIDS = "UC5uIZ2KOZZeQDQo_Gsi_qbQ";
+static const char* const KC_NASASPACE = "UCMRzqb0rmcil3OxeVFVRIMw";
+static const char* const KC_CHILDRENPLAYTV = "UCSlwo5-lR1ogcz1dPcN8YKQ";
+static const char* const KC_MAIZEN = "UCWqlr0TNvdFl7sv6zHR8IvA";
+static const char* const KC_MIKEYJJPLUS = "UCBqJlEMoHyur2fHOUla5jhA";
+static const char* const KC_MIKEYJJ = "UC_alpWYj6C5A4HDe22u1QNg";
+static const char* const KC_MILOCHIP = "UC_NqVr5AA1vziN0ZLR-QiLw";
+static const char* const KC_BEYBLADE = "UCktgoAFaL39_rYfiMZiD9jw";
+static const char* const KC_POKEMONTV = "UC8wrbl5viYtQmRUgdFdf4ew";
+static const char* const KC_HORRIBLEHIST = "UCUNYSwNARexFwxXp3oPAtvg";
+static const char* const KC_CRASHCOURSEKIDS = "UCONtPx56PSebXJOxbFv-2jQ";
+static const char* const KC_MARKROBER = "UCY1kMZp36IQSyNx_9h4mpCg";
+static const char* const KC_BBCEARTHKIDS = "UCO_DaPp4ifhMAmiyybSLx9w";
+static const char* const KC_MATHANTICS = "UCBuMwlP7kHkNxdPAqtFSJTw";
+static const char* const KC_TEDED = "UCsooa4yRKGN_zEE8iknghZA";
+static const char* const KC_PRESTON = "UCJZam2u1G0syq3kyqrCXrNw";
+static const char* const KC_YUGIOH = "UCZuVXrpKTUn_KEzRQgFgMWg";
+static const char* const KC_GUMBALL = "UCoBpC9J2EcbAMprw7YjC93A";
+
+struct KidsBucketDef
+{
+	const char* label;
+	std::vector<const char*> channels;
+	std::vector<const char*> queries;
+	bool searchOnly = false;
+};
+struct KidsCategoryDef
+{
+	const char* id;
+	const char* name;
+	bool defaultOn;
+	std::vector<KidsBucketDef> buckets;
+};
+static const KidsCategoryDef kKidsPreschoolCategories[] = {
+	{"songs", "Songs", true, {
+		{"Super Simple Songs", {KC_SUPERSIMPLE}, {}},
+		{"Cocomelon", {KC_COCOMELON}, {}},
+		{"Little Baby Bum", {KC_LITTLEBABYBUM}, {}},
+		{"Pinkfong & Baby Shark", {KC_PINKFONG}, {}},
+		{"Little Angel", {KC_LITTLEANGEL}, {}},
+		{"ABC Kids", {KC_ABCKIDS}, {}},
+	}},
+	{"abc123", "ABC & 123", true, {
+		{"ABC songs", {KC_COCOMELON, KC_SUPERSIMPLE, KC_LITTLEBABYBUM, KC_ABCKIDS, KC_ALPHABLOCKS, KC_PINKFONG, KC_LITTLEANGEL}, {"abc song cocomelon", "alphabet song super simple songs", "abc song little baby bum", "abc song abc kids"}},
+		{"Counting songs", {KC_COCOMELON, KC_SUPERSIMPLE, KC_LITTLEBABYBUM, KC_PINKFONG, KC_LITTLEANGEL, KC_MSRACHEL}, {"numbers song cocomelon", "counting song super simple songs", "numbers song little baby bum"}},
+		{"Numberblocks", {KC_NUMBERBLOCKS}, {}},
+		{"Alphablocks", {KC_ALPHABLOCKS}, {}},
+	}},
+	{"learning", "Learning", true, {
+		{"Ms Rachel", {KC_MSRACHEL}, {}},
+		{"Blippi", {KC_BLIPPI}, {}},
+		{"Numberblocks", {KC_NUMBERBLOCKS}, {}},
+		{"Alphablocks", {KC_ALPHABLOCKS}, {}},
+		{"ABC Kids", {KC_ABCKIDS}, {}},
+		{"Sesame Street", {KC_SESAME}, {}},
+		{"PBS KIDS", {KC_PBSKIDS}, {}},
+		{"BabyBus", {KC_BABYBUS}, {}},
+	}},
+	{"animals", "Animals", true, {
+		{"Dinolings", {KC_DINOLINGS}, {}},
+		{"Nat Geo Kids", {KC_NATGEO}, {}},
+		{"Animal songs", {KC_SUPERSIMPLE, KC_COCOMELON, KC_PINKFONG, KC_LITTLEANGEL, KC_LITTLEBABYBUM}, {"animal songs for kids", "super simple songs animals", "pinkfong animal songs"}},
+	}},
+	{"stories", "Stories", true, {
+		{"Netflix Jr. stories", {KC_NETFLIXJR}, {"storybots full episodes", "bedtime stories netflix jr"}},
+		{"Sesame Street", {KC_SESAME}, {"sesame street stories", "sesame street elmo"}},
+		{"CBeebies", {KC_CBEEBIES}, {"bedtime stories cbeebies"}},
+		{"PBS KIDS", {KC_PBSKIDS}, {"pbs kids stories"}},
+	}},
+	{"shows", "Shows", true, {
+		{"Bluey", {KC_BLUEY}, {}},
+		{"Peppa Pig", {KC_PEPPA, KC_PEPPATALES}, {}},
+		{"PAW Patrol", {KC_PAWPATROL}, {}},
+		{"Curious George", {KC_CURIOUSGEORGE}, {}},
+		{"Bubble Guppies", {KC_BUBBLEGUPPIES}, {}},
+		{"Dora", {KC_DORA}, {}},
+		{"Octonauts", {KC_OCTONAUTS}, {}},
+		{"Hey Duggee", {KC_HEYDUGGEE}, {}},
+		{"Masha and the Bear", {KC_MASHA}, {}},
+		{"Oddbods", {KC_ODDBODS}, {}},
+	}},
+	{"bluey", "Bluey", true, {
+		{"Bluey clips", {KC_BLUEY, KC_ABCKIDS, KC_CBEEBIES}, {"bluey full episodes", "bluey clips", "bluey minisodes", "bluey"}, true},
+	}},
+	{"cartoons", "Cartoons", true, {
+		{"Curious George", {KC_CURIOUSGEORGE}, {}},
+		{"Masha and the Bear", {KC_MASHA}, {}},
+		{"Oddbods", {KC_ODDBODS}, {}},
+		{"Sheriff Labrador", {KC_SHERIFF}, {}},
+		{"Octonauts", {KC_OCTONAUTS}, {}},
+		{"Hey Duggee", {KC_HEYDUGGEE}, {}},
+		{"Pocoyo", {KC_POCOYO}, {}},
+		{"BabyBus", {KC_BABYBUS}, {}},
+		{"Bubble Guppies", {KC_BUBBLEGUPPIES}, {}},
+		{"Dora", {KC_DORA}, {}},
+	}},
+	{"anime", "Anime", true, {
+		{"Pokemon Kids TV", {KC_POKEMONKIDS}, {}},
+		{"Hello Kitty and Friends", {KC_HELLOKITTY}, {}},
+	}},
+	{"gaming", "Gaming", true, {
+		{"Blippi Plays", {KC_BLIPPIPLAYS}, {}},
+		{"ChildrenPlayTV", {KC_CHILDRENPLAYTV}, {}},
+	}},
+	{"space", "Space", false, {
+		{"NASA Space Place", {KC_NASASPACE}, {}},
+		{"StoryBots space", {KC_NETFLIXJR}, {"storybots space"}},
+		{"Space songs", {KC_COCOMELON, KC_PINKFONG, KC_SUPERSIMPLE, KC_LITTLEBABYBUM}, {"space song cocomelon", "space song pinkfong", "planet song super simple"}},
+	}},
+	{"vehicles", "Things That Go", false, {
+		{"Blippi vehicles", {KC_BLIPPI}, {"blippi vehicles", "blippi monster trucks", "blippi construction vehicles"}},
+		{"Wheels on the bus", {KC_COCOMELON, KC_LITTLEBABYBUM, KC_PINKFONG, KC_LITTLEANGEL, KC_SUPERSIMPLE}, {"wheels on the bus cocomelon", "wheels on the bus little baby bum", "wheels on the bus pinkfong"}},
+	}},
+	{"colors", "Colors & Shapes", false, {
+		{"Colors songs", {KC_COCOMELON, KC_SUPERSIMPLE, KC_LITTLEBABYBUM, KC_PINKFONG, KC_LITTLEANGEL}, {"colors song cocomelon", "colors song super simple songs", "colors song little baby bum"}},
+		{"Shapes songs", {KC_COCOMELON, KC_SUPERSIMPLE, KC_PINKFONG, KC_LITTLEANGEL, KC_LITTLEBABYBUM}, {"shapes song super simple songs", "shapes song cocomelon", "shapes song pinkfong"}},
+		{"Ms Rachel colors", {KC_MSRACHEL}, {"shapes colors ms rachel"}},
+	}},
+	{"nature", "Nature", false, {
+		{"Nat Geo Kids", {KC_NATGEO}, {}},
+		{"Dinolings", {KC_DINOLINGS}, {}},
+		{"Nature songs", {KC_SUPERSIMPLE, KC_COCOMELON, KC_PINKFONG, KC_LITTLEBABYBUM, KC_LITTLEANGEL}, {"nature songs for kids", "super simple songs nature", "animal songs for kids"}},
+	}},
+	{"bedtime", "Bedtime", false, {
+		{"Little Baby Bum", {KC_LITTLEBABYBUM}, {"bedtime songs little baby bum"}},
+		{"Cocomelon", {KC_COCOMELON}, {"lullaby cocomelon"}},
+		{"Netflix Jr.", {KC_NETFLIXJR}, {"bedtime stories netflix jr"}},
+		{"CBeebies", {KC_CBEEBIES}, {"bedtime stories cbeebies"}},
+		{"Super Simple Songs", {KC_SUPERSIMPLE, KC_LITTLEANGEL}, {"lullaby super simple songs"}},
+	}},
+	{"disney", "Disney & Friends", false, {
+		{"Disney Kids", {KC_DISNEYKIDS}, {}},
+		{"Disney Jr.", {KC_DISNEYJR}, {}},
+		{"Barbie", {KC_BARBIE}, {}},
+	}},
+	{"drawing", "Drawing & Colors", false, {
+		{"Art for Kids Hub", {KC_ARTKIDSHUB}, {}},
+		{"Ms Rachel colors", {KC_MSRACHEL}, {"shapes colors ms rachel"}},
+		{"Colors & shapes songs", {KC_COCOMELON, KC_SUPERSIMPLE, KC_PINKFONG, KC_LITTLEANGEL}, {"colors song cocomelon", "shapes song super simple songs"}},
+	}},
+	{"yoga", "Yoga & Movement", false, {
+		{"Cosmic Kids Yoga", {KC_COSMICKIDS}, {}},
+		{"Movement songs", {KC_SUPERSIMPLE, KC_COCOMELON, KC_PINKFONG, KC_LITTLEANGEL, KC_ABCKIDS, KC_MSRACHEL}, {"movement songs for kids", "action songs for kids", "freeze dance for kids"}},
+	}},
+};
+static const int KIDS_PRESCHOOL_CATEGORY_COUNT = (int)(sizeof(kKidsPreschoolCategories) / sizeof(kKidsPreschoolCategories[0]));
+
+static const KidsCategoryDef kKidsYoungerCategories[] = {
+	{"science", "Science", true, {
+		{"SciShow Kids", {KC_SCISHOWKIDS}, {}},
+		{"Science Max", {KC_SCIENCEMAX}, {}},
+		{"Blippi science", {KC_BLIPPI}, {"blippi science experiments", "blippi science"}},
+	}},
+	{"animals", "Animals", true, {
+		{"Nat Geo Kids", {KC_NATGEO}, {}},
+		{"Wild Kratts", {KC_WILDKRATTS}, {}},
+		{"Dinolings", {KC_DINOLINGS}, {}},
+		{"SciShow Kids animals", {KC_SCISHOWKIDS}, {"sciShow kids animals"}},
+	}},
+	{"numbers", "Numbers", true, {
+		{"Numberblocks", {KC_NUMBERBLOCKS}, {}},
+		{"PBS KIDS math", {KC_PBSKIDS}, {"pbs kids math", "pbs kids numbers"}},
+	}},
+	{"letters", "Letters", true, {
+		{"Alphablocks", {KC_ALPHABLOCKS}, {}},
+		{"ABC Kids", {KC_ABCKIDS}, {}},
+		{"PBS KIDS alphabet", {KC_PBSKIDS}, {"pbs kids alphabet", "pbs kids letters"}},
+		{"Sesame Street alphabet", {KC_SESAME}, {"sesame street alphabet"}},
+	}},
+	{"space", "Space", true, {
+		{"NASA Space Place", {KC_NASASPACE}, {}},
+		{"SciShow Kids space", {KC_SCISHOWKIDS}, {"sciShow kids space"}},
+		{"StoryBots space", {KC_NETFLIXJR}, {"storybots space"}},
+	}},
+	{"drawing", "Drawing", true, {
+		{"Art for Kids Hub", {KC_ARTKIDSHUB}, {}},
+	}},
+	{"stories", "Stories", true, {
+		{"Netflix Jr. stories", {KC_NETFLIXJR}, {"storybots full episodes", "bedtime stories netflix jr"}},
+		{"Sesame Street", {KC_SESAME}, {"sesame street stories", "sesame street elmo"}},
+		{"CBeebies", {KC_CBEEBIES}, {"bedtime stories cbeebies"}},
+		{"PBS KIDS", {KC_PBSKIDS}, {"pbs kids stories"}},
+	}},
+	{"blippi", "Blippi", true, {
+		{"Blippi", {KC_BLIPPI}, {}},
+		{"Blippi Plays", {KC_BLIPPIPLAYS}, {}},
+	}},
+	{"cartoons", "Cartoons", true, {
+		{"Bluey", {KC_BLUEY}, {}},
+		{"Peppa Pig", {KC_PEPPA, KC_PEPPATALES}, {}},
+		{"Curious George", {KC_CURIOUSGEORGE}, {}},
+		{"Masha and the Bear", {KC_MASHA}, {}},
+		{"Oddbods", {KC_ODDBODS}, {}},
+		{"Octonauts", {KC_OCTONAUTS}, {}},
+		{"Hey Duggee", {KC_HEYDUGGEE}, {}},
+		{"PAW Patrol", {KC_PAWPATROL}, {}},
+		{"Sheriff Labrador", {KC_SHERIFF}, {}},
+	}},
+	{"gaming", "Gaming", true, {
+		{"Minecraft adventures", {KC_MAIZEN, KC_MIKEYJJPLUS, KC_MIKEYJJ, KC_MILOCHIP}, {}},
+		{"ChildrenPlayTV", {KC_CHILDRENPLAYTV}, {}},
+		{"Blippi Plays", {KC_BLIPPIPLAYS}, {}},
+	}},
+	{"anime", "Anime", true, {
+		{"Pokemon", {KC_POKEMONKIDS, KC_POKEMONTV}, {}},
+		{"Beyblade", {KC_BEYBLADE}, {}},
+		{"Hello Kitty and Friends", {KC_HELLOKITTY}, {}},
+	}},
+	{"history", "History", false, {
+		{"Horrible Histories", {KC_HORRIBLEHIST}, {}},
+	}},
+	{"engineering", "Engineering", false, {
+		{"Science Max", {KC_SCIENCEMAX}, {}},
+		{"SciShow Kids engineering", {KC_SCISHOWKIDS}, {"sciShow kids engineering", "how things work for kids"}},
+		{"Blippi builds", {KC_BLIPPI}, {"blippi construction vehicles", "blippi builds"}},
+	}},
+	{"math", "Math", false, {
+		{"Numberblocks", {KC_NUMBERBLOCKS}, {}},
+		{"PBS KIDS math", {KC_PBSKIDS}, {"pbs kids math"}},
+		{"Math for kids", {KC_NUMBERBLOCKS, KC_ALPHABLOCKS, KC_PBSKIDS, KC_SCISHOWKIDS}, {"math for kids"}},
+	}},
+	{"body", "Body", false, {
+		{"Operation Ouch", {KC_OUCH1, KC_OUCH2}, {}},
+		{"SciShow Kids body", {KC_SCISHOWKIDS}, {"sciShow kids body"}},
+	}},
+	{"yoga", "Yoga & Movement", false, {
+		{"Cosmic Kids Yoga", {KC_COSMICKIDS}, {}},
+		{"Movement songs", {KC_SUPERSIMPLE, KC_COCOMELON, KC_PINKFONG, KC_LITTLEANGEL, KC_ABCKIDS, KC_MSRACHEL}, {"movement songs for kids", "action songs for kids", "freeze dance for kids"}},
+	}},
+	{"music", "Music", false, {
+		{"Super Simple Songs", {KC_SUPERSIMPLE}, {}},
+		{"Cocomelon", {KC_COCOMELON}, {}},
+		{"Pinkfong & Baby Shark", {KC_PINKFONG}, {}},
+		{"Little Angel", {KC_LITTLEANGEL}, {}},
+		{"ABC Kids", {KC_ABCKIDS}, {}},
+	}},
+	{"nature", "Nature", false, {
+		{"Nat Geo Kids", {KC_NATGEO}, {}},
+		{"Wild Kratts", {KC_WILDKRATTS}, {}},
+		{"SciShow Kids nature", {KC_SCISHOWKIDS}, {"sciShow kids animals", "sciShow kids nature"}},
+		{"Dinolings", {KC_DINOLINGS}, {}},
+	}},
+	{"bluey", "Bluey", false, {
+		{"Bluey clips", {KC_BLUEY, KC_ABCKIDS, KC_CBEEBIES}, {"bluey full episodes", "bluey clips", "bluey minisodes", "bluey"}, true},
+	}},
+};
+static const int KIDS_YOUNGER_CATEGORY_COUNT = (int)(sizeof(kKidsYoungerCategories) / sizeof(kKidsYoungerCategories[0]));
+
+static const KidsCategoryDef kKidsOlderCategories[] = {
+	{"science", "Science", true, {
+		{"SciShow Kids", {KC_SCISHOWKIDS}, {}},
+		{"Science Max", {KC_SCIENCEMAX}, {}},
+		{"Mark Rober", {KC_MARKROBER}, {}},
+		{"Crash Course Kids", {KC_CRASHCOURSEKIDS}, {}},
+	}},
+	{"space", "Space", true, {
+		{"NASA Space Place", {KC_NASASPACE}, {}},
+		{"SciShow Kids space", {KC_SCISHOWKIDS}, {"sciShow kids space"}},
+		{"TED-Ed space", {KC_TEDED}, {"ted ed space"}},
+		{"Crash Course Kids space", {KC_CRASHCOURSEKIDS}, {"crash course kids space"}},
+	}},
+	{"animals", "Animals", true, {
+		{"Nat Geo Kids", {KC_NATGEO}, {}},
+		{"Wild Kratts", {KC_WILDKRATTS}, {}},
+		{"BBC Earth Kids", {KC_BBCEARTHKIDS}, {}},
+		{"SciShow Kids animals", {KC_SCISHOWKIDS}, {"sciShow kids animals"}},
+	}},
+	{"history", "History", true, {
+		{"Horrible Histories", {KC_HORRIBLEHIST}, {}},
+		{"TED-Ed history", {KC_TEDED}, {"ted ed history", "history for kids"}},
+	}},
+	{"engineering", "Engineering", true, {
+		{"Crash Course Kids", {KC_CRASHCOURSEKIDS}, {}},
+		{"Mark Rober", {KC_MARKROBER}, {}},
+		{"Science Max", {KC_SCIENCEMAX}, {}},
+		{"TED-Ed engineering", {KC_TEDED}, {"ted ed engineering", "engineering for kids"}},
+	}},
+	{"math", "Math", true, {
+		{"mathantics", {KC_MATHANTICS}, {}},
+		{"TED-Ed riddles", {KC_TEDED}, {"ted ed riddles", "math riddles"}},
+	}},
+	{"body", "Body", true, {
+		{"Operation Ouch", {KC_OUCH1, KC_OUCH2}, {}},
+		{"SciShow Kids body", {KC_SCISHOWKIDS}, {"sciShow kids body"}},
+		{"TED-Ed body", {KC_TEDED}, {"ted ed body"}},
+	}},
+	{"drawing", "Drawing", true, {
+		{"Art for Kids Hub", {KC_ARTKIDSHUB}, {}},
+	}},
+	{"cartoons", "Cartoons", true, {
+		{"Gumball", {KC_GUMBALL}, {}},
+		{"Oddbods", {KC_ODDBODS}, {}},
+		{"Masha and the Bear", {KC_MASHA}, {}},
+	}},
+	{"gaming", "Gaming", true, {
+		{"Minecraft adventures", {KC_MAIZEN, KC_MIKEYJJPLUS, KC_MIKEYJJ, KC_MILOCHIP}, {}},
+		{"PrestonPlayz", {KC_PRESTON}, {}},
+		{"ChildrenPlayTV", {KC_CHILDRENPLAYTV}, {}},
+		{"Blippi Plays", {KC_BLIPPIPLAYS}, {}},
+	}},
+	{"anime", "Anime", true, {
+		{"Pokemon", {KC_POKEMONTV, KC_POKEMONKIDS}, {}},
+		{"Beyblade", {KC_BEYBLADE}, {}},
+		{"Yu-Gi-Oh!", {KC_YUGIOH}, {}},
+		{"Hello Kitty and Friends", {KC_HELLOKITTY}, {}},
+	}},
+	{"nature", "Nature & Earth", false, {
+		{"BBC Earth Kids", {KC_BBCEARTHKIDS}, {}},
+		{"Nat Geo Kids", {KC_NATGEO}, {}},
+		{"Wild Kratts", {KC_WILDKRATTS}, {}},
+		{"SciShow Kids nature", {KC_SCISHOWKIDS}, {"sciShow kids nature"}},
+	}},
+	{"technology", "Coding & Tech", false, {
+		{"Mark Rober", {KC_MARKROBER}, {}},
+		{"Crash Course Kids", {KC_CRASHCOURSEKIDS}, {}},
+		{"TED-Ed tech", {KC_TEDED, KC_CRASHCOURSEKIDS, KC_SCISHOWKIDS}, {"ted ed technology", "how computers work for kids"}},
+		{"SciShow engineering", {KC_SCISHOWKIDS}, {"sciShow kids engineering"}},
+	}},
+	{"puzzles", "Puzzles & Riddles", false, {
+		{"TED-Ed riddles", {KC_TEDED}, {"ted ed riddles", "math riddles"}},
+	}},
+	{"geography", "World & Geography", false, {
+		{"Nat Geo Kids", {KC_NATGEO}, {}},
+		{"BBC Earth Kids", {KC_BBCEARTHKIDS}, {}},
+		{"TED-Ed geography", {KC_TEDED, KC_NATGEO, KC_BBCEARTHKIDS}, {"ted ed geography", "geography for kids"}},
+	}},
+};
+static const int KIDS_OLDER_CATEGORY_COUNT = (int)(sizeof(kKidsOlderCategories) / sizeof(kKidsOlderCategories[0]));
+
 static YtPage gHomePage;
-static int gHomeTopic = 0, gHomeSel = 0, gHomeTop = 0, gHomeChipStart = 0;
+static int gHomeTopic = 0, gHomeSel = 0, gHomeTop = 0;
+static long long gHomeChipScroll = 0;
+static bool gHomeChipDragging = false;
 static bool gHomeLoading = false, gHomeLoaded = false, gHomeAppending = false;
 static std::string gHomeError;
 static uint64_t gHomeReq = 0, gHomeContReq = 0;
 static std::vector<YtItem> gHistory;
-static int gKidsHomeAttempt = 0;
-static std::string gKidsHomeServiceQuery;
+static KidsFeedService gKidsFeed;
+static uint64_t gKidsHomeReq = 0, gKidsFeedSeenVer = 0, gKidsFeedNonce = 0;
+struct KidsFeedCacheEntry
+{
+	long long atMs = 0;
+	std::vector<YtItem> items;
+};
+static std::unordered_map<std::string, KidsFeedCacheEntry> gKidsFeedCache;
+static std::string gKidsPendingCacheKey;
+static const long long KIDS_FEED_CACHE_TTL_MS = 5 * 60 * 1000;
+static void kidsFeedCacheClear()
+{
+	gKidsFeedCache.clear();
+	gKidsPendingCacheKey.clear();
+}
 
 static std::string gSearchQuery, gSearchInput;
 static YtPage gSearchPage;
@@ -413,7 +776,9 @@ static std::vector<NormalCommentLayout> gPlayCommentLayouts;
 // touch gesture state (pending Hit declared after struct Hit)
 static bool gTouchDrag = false;
 static bool gTouchMoved = false;
+static bool gTouchHoriz = false;
 static int gTouchLastY = 0, gTouchAccum = 0;
+static int gTouchLastX = 0, gTouchAccumX = 0;
 
 // layout constants shared by the browsing cards and the playback Related tab
 static const int CARD_X = 10, CARD_W = 620, CARD_H = 62, CARD_PITCH = 66;
@@ -435,6 +800,7 @@ static bool gTopOverlayDirty = false;
 static bool gVideoNeedsRedraw = false;
 static bool gQualityMenu = false;
 static int gQualitySel = 0;
+static bool gVideoFill = false;
 static int gSysVol = -1;
 static long long gSysVolUntil = 0;
 static long long gVideoVolUntil = 0;
@@ -535,7 +901,7 @@ enum HitAction {
 	HA_DETAILS_PLAY, HA_DETAILS_CHANNEL, HA_DETAILS_BACK, HA_DETAILS_REFRESH,
 	HA_CHANNEL_BACK, HA_CHANNEL_REFRESH, HA_PLAY_PAGE, HA_SPEED, HA_VOL_DOWN, HA_VOL_UP,
 	HA_INFO_DRAG, HA_SEARCH_SUBMIT, HA_SEARCH_CANCEL, HA_RELATED_OPEN, HA_GO_HOME, HA_NAV_BACK,
-	HA_DETAILS_LIKE, HA_DETAILS_SAVE, HA_LIB_TAB, HA_SETTINGS_TAB, HA_SETTINGS_FEAT, HA_AUDIO_ONLY,
+	HA_DETAILS_LIKE, HA_DETAILS_SAVE, HA_LIB_TAB, HA_SETTINGS_TAB, HA_SETTINGS_FEAT, HA_AUDIO_ONLY, HA_VIDEO_ASPECT,
 	HA_OPEN_LIBRARY, HA_ACCOUNT_PRIMARY, HA_LIB_REFRESH,
 	HA_DOCK_HOME, HA_DOCK_SHORTS, HA_DOCK_SUBS, HA_DOCK_YOU,
 	HA_YOU_HISTORY, HA_YOU_LIBRARY, HA_YOU_SETTINGS, HA_YOU_SIGNIN,
@@ -547,10 +913,11 @@ enum HitAction {
 	HA_SHORTS_CLOSE_COMMENTS, HA_SHORTS_MORE, HA_SHORTS_COMMENTS_RETRY, HA_SHORTS_RETRY, HA_SHORTS_RETRY_FEED,
 	HA_SHORTS_DRAG, HA_PLAY_COMMENTS_MORE, HA_PLAY_COMMENTS_RETRY, HA_PLAY_COMMENT_REPLIES,
 	HA_SHORTS_SWAP,
-	HA_KIDS_TOGGLE, HA_KIDS_LEVEL, HA_KIDS_SEARCH, HA_KIDS_PIN_CHANGE, HA_KIDS_PIN_REMOVE, HA_KIDS_BACK,
+	HA_KIDS_TOGGLE, HA_KIDS_LEVEL, HA_KIDS_SEARCH, HA_KIDS_CATEGORIES, HA_KIDS_PIN_CHANGE, HA_KIDS_PIN_REMOVE, HA_KIDS_BACK,
+	HA_KIDS_CAT_TOGGLE, HA_KIDS_CAT_DEFAULTS, HA_KIDS_CAT_CLEAR, HA_KIDS_CAT_BACK,
 	HA_PIN_DIGIT, HA_PIN_CLEAR, HA_PIN_BACK, HA_PIN_CANCEL,
 	HA_YOU_KIDS_PARENT, HA_YOU_KIDS_EXIT,
-	HA_DETAILS_DOWNLOAD, HA_YOU_DOWNLOADS, HA_DOWNLOAD_DELETE,
+	HA_DETAILS_DOWNLOAD, HA_YOU_DOWNLOADS, HA_DOWNLOAD_DELETE, HA_DOWNLOAD_TAB, HA_DL_OPTION, HA_DL_CONFIRM, HA_DL_CANCEL,
 	HA_IMPORT_OPEN, HA_IMPORT_BACK, HA_IMPORT_REBUILD, HA_IMPORT_CLEAR, HA_IMPORT_RETRY,
 	HA_CHANNEL_LOCAL_SUB
 };
@@ -818,12 +1185,17 @@ static void openLibrary();
 static void openDownloads();
 static void selectLibraryTab(int tab);
 static void drawDownloads();
+static void drawDownloadDialog();
 static void syncDownloadList();
 static void downloadFromDetails();
 static void activateDownloadItem();
 static void playDownloadedItem(const DownloadEntry& e);
 static void deleteDownloadAt(int idx);
 static std::string downloadButtonLabel(const DownloadEntry& e);
+static bool downloadKindIsMusic(const DownloadEntry& e);
+static int downloadVisibleCountForTab(int tab);
+static std::vector<DownloadEntry> downloadsForTab(int tab);
+static void selectDownloadsTab(int tab);
 static const char* libraryTabName(int tab);
 static void submitSearch();
 static void openDetails(const YtItem& it, AppState from);
@@ -872,6 +1244,18 @@ static bool kidsPinConfigured();
 static bool kidsChannelAllowed(const std::string& channelId);
 static bool kidsItemAllowed(const YtItem& it);
 static bool kidsVideoPlayableId(const std::string& id);
+static void kidsInvalidateHomeForSettings();
+static void kidsHistoryStart(const std::string& videoId, const std::string& channelId, const std::string& category,
+                             double duration);
+static void kidsHistoryFinish(double position);
+static void kidsHistoryClear();
+static void kidsPollFeed();
+static void kidsOpenCategoriesPage();
+static void kidsToggleCategoryAt(int idx);
+static void kidsResetCategoriesToDefaults();
+static void kidsClearActivityAction();
+static void homeChipEnsureVisible(int idx);
+static void homeChipSnap();
 static void pinOpen(int purpose);
 static void pinClose();
 static void pinDigitKey(int d);
@@ -1033,12 +1417,74 @@ static std::string kidsPinDigest(const std::string& salt, const std::string& pin
 	for (int i = 0; i < 4095; i++) h = btSha256Hex(h + "|" + salt);
 	return h;
 }
-static const KidsTopicDef* kidsTopics(int* countOut)
+static const KidsCategoryDef* kidsCategoryCatalog(int level, int* countOut = nullptr)
 {
-	if (gPrefKidsLevel == 1) { if (countOut) *countOut = KIDS_YOUNGER_TOPIC_COUNT; return kKidsYoungerTopics; }
-	if (gPrefKidsLevel == 2) { if (countOut) *countOut = KIDS_OLDER_TOPIC_COUNT; return kKidsOlderTopics; }
-	if (countOut) *countOut = KIDS_PRESCHOOL_TOPIC_COUNT;
-	return kKidsPreschoolTopics;
+	level = std::max(0, std::min(2, level));
+	if (level == 1)
+	{
+		if (countOut) *countOut = KIDS_YOUNGER_CATEGORY_COUNT;
+		return kKidsYoungerCategories;
+	}
+	if (level == 2)
+	{
+		if (countOut) *countOut = KIDS_OLDER_CATEGORY_COUNT;
+		return kKidsOlderCategories;
+	}
+	if (countOut) *countOut = KIDS_PRESCHOOL_CATEGORY_COUNT;
+	return kKidsPreschoolCategories;
+}
+static std::vector<std::string> kidsDefaultCategoryIds(int level)
+{
+	std::vector<std::string> out;
+	int n = 0;
+	const KidsCategoryDef* cats = kidsCategoryCatalog(level, &n);
+	for (int i = 0; i < n; i++)
+		if (cats[i].defaultOn) out.push_back(cats[i].id);
+	return out;
+}
+static void kidsEnsureCategorySelection(int level)
+{
+	level = std::max(0, std::min(2, level));
+	int n = 0;
+	const KidsCategoryDef* cats = kidsCategoryCatalog(level, &n);
+	std::vector<std::string> out;
+	for (int i = 0; i < n; i++)
+		for (const auto& id : gPrefKidsCats[level])
+			if (id == cats[i].id)
+			{
+				out.push_back(cats[i].id);
+				break;
+			}
+	if (out.empty())
+	{
+		for (int i = 0; i < n; i++)
+			if (cats[i].defaultOn) out.push_back(cats[i].id);
+		if (out.empty() && n > 0) out.push_back(cats[0].id);
+	}
+	gPrefKidsCats[level] = std::move(out);
+}
+static bool kidsCategoryIsSelected(int level, const std::string& id)
+{
+	level = std::max(0, std::min(2, level));
+	for (const auto& s : gPrefKidsCats[level])
+		if (s == id) return true;
+	return false;
+}
+static int kidsSelectedCategoryCount(int level)
+{
+	level = std::max(0, std::min(2, level));
+	return (int)gPrefKidsCats[level].size();
+}
+static std::vector<const KidsCategoryDef*> kidsSelectedCategories(int level)
+{
+	level = std::max(0, std::min(2, level));
+	kidsEnsureCategorySelection(level);
+	std::vector<const KidsCategoryDef*> out;
+	int n = 0;
+	const KidsCategoryDef* cats = kidsCategoryCatalog(level, &n);
+	for (int i = 0; i < n; i++)
+		if (kidsCategoryIsSelected(level, cats[i].id)) out.push_back(&cats[i]);
+	return out;
 }
 static bool kidsChannelAllowedForLevel(const std::string& channelId, int level)
 {
@@ -1057,6 +1503,45 @@ static bool kidsChannelAllowedForLevel(const std::string& channelId, int level)
 static bool kidsChannelAllowed(const std::string& channelId)
 {
 	return kidsChannelAllowedForLevel(channelId, gPrefKidsLevel);
+}
+static std::vector<std::string> kidsAllowedChannelsForLevel(int level)
+{
+	std::vector<std::string> out;
+	std::unordered_set<std::string> seen;
+	auto add = [&](const char* id) {
+		if (id && *id && seen.insert(id).second) out.emplace_back(id);
+	};
+	for (size_t i = 0; i < sizeof(kKidsSharedChannels) / sizeof(kKidsSharedChannels[0]); i++) add(kKidsSharedChannels[i]);
+	const char* const* list = kKidsPreschoolChannels;
+	size_t n = sizeof(kKidsPreschoolChannels) / sizeof(kKidsPreschoolChannels[0]);
+	if (level == 1) { list = kKidsYoungerChannels; n = sizeof(kKidsYoungerChannels) / sizeof(kKidsYoungerChannels[0]); }
+	else if (level == 2) { list = kKidsOlderChannels; n = sizeof(kKidsOlderChannels) / sizeof(kKidsOlderChannels[0]); }
+	for (size_t i = 0; i < n; i++) add(list[i]);
+	return out;
+}
+static void kidsValidateCatalog()
+{
+	for (int lvl = 0; lvl < 3; lvl++)
+	{
+		int n = 0;
+		const KidsCategoryDef* cats = kidsCategoryCatalog(lvl, &n);
+		for (int i = 0; i < n; i++)
+		{
+			if (cats[i].buckets.empty())
+			{
+				btLog("kids: catalog category %s (level %d) has no buckets", cats[i].id, lvl);
+				continue;
+			}
+			for (const auto& b : cats[i].buckets)
+			{
+				if (b.channels.empty() && b.queries.empty())
+					btLog("kids: catalog bucket %s/%s is empty", cats[i].id, b.label);
+				for (const char* ch : b.channels)
+					if (!kidsChannelAllowedForLevel(ch ? ch : "", lvl))
+						btLog("kids: catalog channel %s not allowed at level %d (%s)", ch ? ch : "?", lvl, cats[i].id);
+			}
+		}
+	}
 }
 static bool kidsTitleLooksShort(const std::string& title)
 {
@@ -1560,11 +2045,11 @@ static bool kidsCanRemovePin()
 }
 static void drawKidsTab()
 {
-	if (gKidsSel == 4 && !kidsCanRemovePin()) gKidsSel = 3;
+	if (gKidsSel == 5 && !kidsCanRemovePin()) gKidsSel = 4;
 	const char* levels[3] = {"Preschool (2-5)", "Younger (6-8)", "Older (9-11)"};
 	bool pin = kidsPinConfigured();
-	drawToggleRow(12, 80, 616, 42, "Kids mode", gKidsMode, gKidsSel == 0, HA_KIDS_TOGGLE);
-	drawText(gFSmall, "Content level", 16, 132, C_DIM);
+	drawToggleRow(12, 80, 616, 40, "Kids mode", gKidsMode, gKidsSel == 0, HA_KIDS_TOGGLE);
+	drawText(gFSmall, "Content level", 16, 124, C_DIM);
 	for (int i = 0; i < 3; i++)
 	{
 		bool sel = gPrefKidsLevel == i;
@@ -1572,24 +2057,27 @@ static void drawKidsTab()
 		SDL_Color bg = sel ? C_ACCENT : C_PANEL2;
 		SDL_Color fg = sel ? C_DARK : C_TEXT;
 		SDL_Color border = (focus || sel) ? C_ACCENT : C_PANEL2;
-		drawButton(12 + i * 208, 152, 200, 38, levels[i], bg, fg, border, gFMed, HA_KIDS_LEVEL, i);
+		drawButton(12 + i * 208, 142, 200, 36, levels[i], bg, fg, border, gFMed, HA_KIDS_LEVEL, i);
 	}
-	drawToggleRow(12, 198, 616, 42, "Allow search", gPrefKidsSearch, gKidsSel == 2, HA_KIDS_SEARCH);
-	drawButton(12, 250, 616, 40, pin ? "Change parent PIN" : "Set parent PIN", C_PANEL2,
-	           gKidsSel == 3 ? C_ACCENT : C_TEXT, gKidsSel == 3 ? C_ACCENT : C_PANEL2, gFMed, HA_KIDS_PIN_CHANGE);
+	drawToggleRow(12, 186, 616, 40, "Allow search", gPrefKidsSearch, gKidsSel == 2, HA_KIDS_SEARCH);
+	kidsEnsureCategorySelection(gPrefKidsLevel);
+	std::string catLabel = "Kids Home categories (" + std::to_string(kidsSelectedCategoryCount(gPrefKidsLevel)) + " selected)";
+	drawButton(12, 234, 616, 38, catLabel, C_PANEL2, gKidsSel == 3 ? C_ACCENT : C_TEXT,
+	           gKidsSel == 3 ? C_ACCENT : C_PANEL2, gFMed, HA_KIDS_CATEGORIES);
+	drawButton(12, 280, 616, 36, pin ? "Change parent PIN" : "Set parent PIN", C_PANEL2,
+	           gKidsSel == 4 ? C_ACCENT : C_TEXT, gKidsSel == 4 ? C_ACCENT : C_PANEL2, gFMed, HA_KIDS_PIN_CHANGE);
 	bool canRemove = kidsCanRemovePin();
-	drawButton(12, 298, 616, 40, "Remove parent PIN", C_PANEL2, canRemove ? (gKidsSel == 4 ? C_ACCENT : C_TEXT) : C_DIM,
-	           (gKidsSel == 4 && canRemove) ? C_ACCENT : C_PANEL2, gFMed, HA_KIDS_PIN_REMOVE);
+	drawButton(12, 322, 616, 36, "Remove parent PIN", C_PANEL2, canRemove ? (gKidsSel == 5 ? C_ACCENT : C_TEXT) : C_DIM,
+	           (gKidsSel == 5 && canRemove) ? C_ACCENT : C_PANEL2, gFMed, HA_KIDS_PIN_REMOVE);
 	if (!gKidsNotice.empty())
-		drawText(gFSmall, fitHead(gFSmall, gKidsNotice, 608), 16, 348, C_ACCENT);
-	drawText(gFSmall, fitHead(gFSmall, "Kids mode shows curated videos from trusted kids channels only.", 608), 16, 366, C_DIM);
-	drawText(gFSmall, fitHead(gFSmall, "Shorts, Subscriptions, comments, likes, account and history are hidden.", 608), 16, 384, C_DIM);
+		drawText(gFSmall, fitHead(gFSmall, gKidsNotice, 608), 16, 366, C_ACCENT);
+	drawText(gFSmall, fitHead(gFSmall, "Trusted kids channels only. Shorts, Subs, comments and history are hidden.", 608), 16, 384, C_DIM);
 	if (gKidsMode)
-		drawText(gFSmall, fitHead(gFSmall, "Kids mode is ON - leaving Settings locks parent controls again.", 608), 16, 402, C_ACCENT);
+		drawText(gFSmall, fitHead(gFSmall, "Kids mode is ON - leaving Settings locks parent controls again.", 608), 16, 400, C_ACCENT);
 	else
-		drawText(gFSmall, fitHead(gFSmall, "The PIN is stored salted and hashed on this device; it is never logged.", 608), 16, 402, C_DIM);
-	bool backSel = gKidsSel == 5;
-	drawButton(220, 420, 200, 32, "Back (B)", backSel ? C_ACCENT : C_PANEL2, backSel ? C_DARK : C_TEXT,
+		drawText(gFSmall, fitHead(gFSmall, "The PIN is stored salted and hashed on this device; it is never logged.", 608), 16, 400, C_DIM);
+	bool backSel = gKidsSel == 6;
+	drawButton(220, 420, 200, 30, "Back (B)", backSel ? C_ACCENT : C_PANEL2, backSel ? C_DARK : C_TEXT,
 	           backSel ? C_ACCENT : C_PANEL2, gFSmall, HA_SB_BACK);
 	drawSettingsHints();
 }
@@ -1616,6 +2104,7 @@ static void kidsToggleSearch()
 }
 static void kidsBlockNormalContent()
 {
+	kidsHistoryFinish(gPlayer.position());
 	if (gExtractor.status() == Extractor::Status::Running) gExtractor.cancel();
 	gWatch.cancel();
 	gPlayer.stop();
@@ -1653,13 +2142,19 @@ static void kidsBlockNormalContent()
 	gHomeTopic = 0;
 	gHomeSel = 0;
 	gHomeTop = 0;
-	gHomeChipStart = 0;
+	gHomeChipScroll = 0;
+	gHomeChipDragging = false;
 	gHomeLoading = false;
 	gHomeLoaded = false;
 	gHomeAppending = false;
 	gHomeError.clear();
-	gKidsHomeAttempt = 0;
-	gKidsHomeServiceQuery.clear();
+	gKidsHomeReq = 0;
+	gKidsFeed.cancel();
+	gKidsFeedSeenVer = gKidsFeed.version();
+	gKidsPendingCacheKey.clear();
+	gKidsCatsOpen = false;
+	gKidsCatNotice.clear();
+	gKidsCatClearConfirmUntil = 0;
 	gSearchQuery.clear();
 	gSearchInput.clear();
 	gSearchPage = YtPage{};
@@ -1787,12 +2282,12 @@ static void kidsStartPinRemove()
 }
 static void kidsMoveSel(int dy)
 {
-	int cur = std::max(0, std::min(5, gKidsSel));
-	for (int guard = 0; guard < 6; guard++)
+	int cur = std::max(0, std::min(6, gKidsSel));
+	for (int guard = 0; guard < 8; guard++)
 	{
 		cur += dy >= 0 ? 1 : -1;
-		if (cur < 0 || cur > 5) break;
-		if (cur == 4 && !kidsCanRemovePin()) continue;
+		if (cur < 0 || cur > 6) break;
+		if (cur == 5 && !kidsCanRemovePin()) continue;
 		gKidsSel = cur;
 		gBottomDirty = true;
 		return;
@@ -1803,9 +2298,128 @@ static void kidsActivateSel()
 	if (gKidsSel == 0) kidsToggleFromSettings();
 	else if (gKidsSel == 1) kidsCycleLevel(1);
 	else if (gKidsSel == 2) kidsToggleSearch();
-	else if (gKidsSel == 3) kidsStartPinChange();
-	else if (gKidsSel == 4) kidsStartPinRemove();
-	else if (gKidsSel == 5) sbCloseSettings();
+	else if (gKidsSel == 3) kidsOpenCategoriesPage();
+	else if (gKidsSel == 4) kidsStartPinChange();
+	else if (gKidsSel == 5) kidsStartPinRemove();
+	else if (gKidsSel == 6) sbCloseSettings();
+}
+static void kidsCatSetNotice(const std::string& text, long long ms = 4000)
+{
+	gKidsCatNotice = text;
+	gKidsCatNoticeUntil = btNowMs() + ms;
+	gBottomDirty = true;
+}
+static void kidsOpenCategoriesPage()
+{
+	gKidsCatsOpen = true;
+	gKidsCatSel = 0;
+	gKidsCatNotice.clear();
+	gKidsCatNoticeUntil = 0;
+	gKidsCatClearConfirmUntil = 0;
+	gBottomDirty = true;
+	btLog("kids: categories page open level=%d selected=%d", gPrefKidsLevel, kidsSelectedCategoryCount(gPrefKidsLevel));
+}
+static void kidsInvalidateHomeForSettings()
+{
+	kidsFeedCacheClear();
+	if (!gKidsMode) return;
+	gKidsHomeReq = 0;
+	gKidsFeed.cancel();
+	gKidsFeedSeenVer = gKidsFeed.version();
+	gHomeTopic = 0;
+	gHomeSel = 0;
+	gHomeTop = 0;
+	gHomeLoaded = false;
+	gHomeLoading = false;
+	gHomeAppending = false;
+	gHomePage = YtPage{};
+	gHomeError.clear();
+	gHomeReq = 0;
+	gHomeContReq = 0;
+	gHomeChipScroll = 0;
+	gHomeChipDragging = false;
+	kidsFeedCacheClear();
+}
+static void kidsToggleCategoryAt(int idx)
+{
+	int n = 0;
+	const KidsCategoryDef* cats = kidsCategoryCatalog(gPrefKidsLevel, &n);
+	if (idx < 0 || idx >= n) return;
+	const std::string id = cats[idx].id;
+	bool wasOn = kidsCategoryIsSelected(gPrefKidsLevel, id);
+	if (wasOn && kidsSelectedCategoryCount(gPrefKidsLevel) <= 1)
+	{
+		kidsCatSetNotice("Keep at least one Kids category on");
+		return;
+	}
+	bool nowOn = !wasOn;
+	if (wasOn)
+	{
+		auto& vec = gPrefKidsCats[gPrefKidsLevel];
+		vec.erase(std::remove(vec.begin(), vec.end(), id), vec.end());
+	}
+	else
+	{
+		gPrefKidsCats[gPrefKidsLevel].push_back(id);
+		kidsEnsureCategorySelection(gPrefKidsLevel);
+	}
+	sbSaveSettings();
+	kidsInvalidateHomeForSettings();
+	kidsCatSetNotice(std::string(cats[idx].name) + (nowOn ? " added to Kids Home" : " removed from Kids Home"));
+	btLog("kids: category %s %s (selected=%d)", id.c_str(), nowOn ? "on" : "off", kidsSelectedCategoryCount(gPrefKidsLevel));
+}
+static void kidsResetCategoriesToDefaults()
+{
+	gPrefKidsCats[gPrefKidsLevel] = kidsDefaultCategoryIds(gPrefKidsLevel);
+	sbSaveSettings();
+	kidsInvalidateHomeForSettings();
+	kidsCatSetNotice("Kids categories reset to defaults");
+	btLog("kids: categories reset to defaults (level=%d selected=%d)", gPrefKidsLevel,
+	      kidsSelectedCategoryCount(gPrefKidsLevel));
+}
+static void kidsClearActivityAction()
+{
+	long long now = btNowMs();
+	if (gKidsCatClearConfirmUntil && now < gKidsCatClearConfirmUntil)
+	{
+		gKidsCatClearConfirmUntil = 0;
+		kidsHistoryClear();
+		kidsInvalidateHomeForSettings();
+		kidsCatSetNotice("Kids watch activity cleared");
+		btLog("kids: watch activity cleared");
+	}
+	else
+	{
+		gKidsCatClearConfirmUntil = now + 4000;
+		kidsCatSetNotice("Tap Clear activity again to reset Kids recommendations");
+	}
+}
+static void drawKidsCategoriesPage()
+{
+	gHits.clear();
+	static const char* levelNames[3] = {"Preschool (2-5)", "Younger (6-8)", "Older (9-11)"};
+	drawPlainHeader("Kids categories", levelNames[std::max(0, std::min(2, gPrefKidsLevel))]);
+	drawText(gFSmall, "Choose topic tabs for Kids Home. Recommended is always first; changes save automatically.", 16, 47, C_DIM);
+	int n = 0;
+	const KidsCategoryDef* cats = kidsCategoryCatalog(gPrefKidsLevel, &n);
+	gKidsCatSel = std::max(0, std::min(std::max(0, n - 1), gKidsCatSel));
+	kidsEnsureCategorySelection(gPrefKidsLevel);
+	for (int i = 0; i < n; i++)
+	{
+		int row = i / 2, col = i % 2;
+		int x = 12 + col * 314, y = 68 + row * 30;
+		bool on = kidsCategoryIsSelected(gPrefKidsLevel, cats[i].id);
+		drawToggleRow(x, y, 302, 28, cats[i].name, on, gKidsCatSel == i, HA_KIDS_CAT_TOGGLE, i);
+	}
+	drawButton(12, 374, 196, 30, "Defaults (Y)", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_KIDS_CAT_DEFAULTS);
+	drawButton(222, 374, 196, 30, "Clear activity", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_KIDS_CAT_CLEAR);
+	drawButton(432, 374, 196, 30, "Back (B)", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_KIDS_CAT_BACK);
+	long long now = btNowMs();
+	if (!gKidsCatNotice.empty() && now < gKidsCatNoticeUntil)
+		drawText(gFSmall, fitHead(gFSmall, gKidsCatNotice, 608), 16, 414, C_ACCENT);
+	else
+		drawText(gFSmall, fitHead(gFSmall, "A: toggle selected category   Touch: rows/buttons   Kids activity stays on this device.", 608), 16, 414, C_DIM);
+	drawHints({"D-pad: select   A: toggle   Y: defaults   X: clear Kids activity", "B: back   L/R: switch tab   SELECT: quit"});
 }
 static bool kidsStateAllowed(AppState s)
 {
@@ -2011,6 +2625,7 @@ static void sbLoadSettings()
 	gPrefHistorySync = true;
 	gPrefKidsSearch = true;
 	gPrefKidsLevel = 0;
+	for (int l = 0; l < 3; l++) gPrefKidsCats[l] = kidsDefaultCategoryIds(l);
 	gKidsMode = false;
 	gKidsUnlocked = false;
 	gPinSalt.clear();
@@ -2048,6 +2663,25 @@ static void sbLoadSettings()
 				if (lv >= 0 && lv <= 2) gPrefKidsLevel = lv;
 			}
 			else if (k == "kids_search") gPrefKidsSearch = on;
+			else if (k.compare(0, 10, "kids_cats_") == 0)
+			{
+				int lv = atoi(k.c_str() + 10);
+				if (lv >= 0 && lv <= 2)
+				{
+					std::vector<std::string> got;
+					size_t pos = 0;
+					while (pos <= v.size())
+					{
+						size_t comma = v.find(',', pos);
+						std::string id = v.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+						btTrim(id);
+						if (!id.empty()) got.push_back(id);
+						if (comma == std::string::npos) break;
+						pos = comma + 1;
+					}
+					gPrefKidsCats[lv] = std::move(got);
+				}
+			}
 			else if (k == "parent_pin_salt") gPinSalt = v;
 			else if (k == "parent_pin_hash") gPinHash = v;
 			else if (k == "video_quality")
@@ -2068,6 +2702,7 @@ static void sbLoadSettings()
 			}
 		}
 	}
+	for (int l = 0; l < 3; l++) kidsEnsureCategorySelection(l);
 	if (!kidsPinConfigured())
 	{
 		gPinSalt.clear();
@@ -2099,6 +2734,13 @@ static void sbSaveSettings()
 	fprintf(f, "ryd_enabled=%d\ndearrow_enabled=%d\nhide_shorts=%d\nhistory_sync=%d\nvideo_quality=%d\n", gPrefRyd ? 1 : 0,
 	        gPrefDeArrow ? 1 : 0, gPrefHideShorts ? 1 : 0, gPrefHistorySync ? 1 : 0, gQuality);
 	fprintf(f, "kids_mode=%d\nkids_level=%d\nkids_search=%d\n", gKidsMode ? 1 : 0, gPrefKidsLevel, gPrefKidsSearch ? 1 : 0);
+	for (int l = 0; l < 3; l++)
+	{
+		kidsEnsureCategorySelection(l);
+		std::string joined;
+		for (const auto& id : gPrefKidsCats[l]) { if (!joined.empty()) joined += ','; joined += id; }
+		fprintf(f, "kids_cats_%d=%s\n", l, joined.c_str());
+	}
 	if (kidsPinConfigured())
 		fprintf(f, "parent_pin_salt=%s\nparent_pin_hash=%s\n", gPinSalt.c_str(), gPinHash.c_str());
 	else
@@ -2160,6 +2802,10 @@ static void settingsTabSet(int tab)
 	if (tab == gSettingsTab) return;
 	gSettingsTab = tab;
 	gKidsNotice.clear();
+	gKidsCatsOpen = false;
+	gKidsCatNotice.clear();
+	gKidsCatNoticeUntil = 0;
+	gKidsCatClearConfirmUntil = 0;
 	if (tab == 2) gAcctSel = 0;
 	if (tab == 3)
 	{
@@ -2187,6 +2833,11 @@ static void sbOpenSettings()
 	gAcctSel = 0;
 	gKidsSel = 0;
 	gKidsNotice.clear();
+	gKidsCatsOpen = false;
+	gKidsCatSel = 0;
+	gKidsCatNotice.clear();
+	gKidsCatNoticeUntil = 0;
+	gKidsCatClearConfirmUntil = 0;
 	gSbToast.clear();
 	gSbToastUntil = 0;
 	gBottomDirty = true;
@@ -2195,6 +2846,8 @@ static void sbCloseSettings()
 {
 	if (gState != ST_SB_SETTINGS) return;
 	accountCancelIfPending();
+	gKidsCatsOpen = false;
+	gKidsCatClearConfirmUntil = 0;
 	gKidsUnlocked = false;
 	AppState ret = (gSbReturnState == ST_SB_SETTINGS) ? ST_IDLE : gSbReturnState;
 	if (gKidsMode && (!kidsStateAllowed(ret) || ((ret == ST_SEARCH || ret == ST_SEARCH_INPUT) && !gPrefKidsSearch)))
@@ -2475,6 +3128,11 @@ static void sbDoUndo()
 }
 static void drawSBSettings()
 {
+	if (gKidsCatsOpen)
+	{
+		drawKidsCategoriesPage();
+		return;
+	}
 	gHits.clear();
 	drawPlainHeader("Settings", "Saved automatically");
 	const char* tabNames[5] = {"SponsorBlock", "Features", "Account", "Updates", "Kids"};
@@ -2921,13 +3579,26 @@ static void drawQualityMenu()
 static void drawPlaying()
 {
 	gHits.clear();
-	std::string right = std::to_string(gOfflinePlayback ? gOfflineQuality : gQuality) + "p";
-	if (gOfflinePlayback) right += "  Offline";
-	if (gPlayer.audioOnly()) right += "  Audio-only";
-	else if (!gMediaLoaded) right += "  Loading";
-	else if (gPlayer.buffering()) right += "  Buffering";
-	else if (gPlayer.paused()) right += "  Paused";
-	else right += "  Playing";
+	bool offlineMusic = gOfflinePlayback && gOfflineVideoPath.empty() && !gOfflineAudioPath.empty();
+	std::string right;
+	if (offlineMusic)
+	{
+		right = "Music";
+		if (!gMediaLoaded) right += "  Loading";
+		else if (gPlayer.buffering()) right += "  Buffering";
+		else if (gPlayer.paused()) right += "  Paused";
+		else right += "  Playing";
+	}
+	else
+	{
+		right = std::to_string(gOfflinePlayback ? gOfflineQuality : gQuality) + "p";
+		if (gOfflinePlayback) right += "  Offline";
+		if (gPlayer.audioOnly()) right += "  Audio-only";
+		else if (!gMediaLoaded) right += "  Loading";
+		else if (gPlayer.buffering()) right += "  Buffering";
+		else if (gPlayer.paused()) right += "  Paused";
+		else right += "  Playing";
+	}
 	drawPlainHeader("Now playing", right);
 	drawPlayTabs();
 
@@ -2953,7 +3624,7 @@ static void drawPlaying()
 		drawTextRight(gFSmall, fmtTime(dur), px + pw, 156, C_DIM);
 
 		if (!gMediaLoaded)
-			drawTextCentered(gFBig, "Loading video...", 320, 182, C_ACCENT);
+			drawTextCentered(gFBig, offlineMusic ? "Loading music..." : "Loading video...", 320, 182, C_ACCENT);
 		else if (gPlayer.buffering())
 			drawTextCentered(gFBig, "Buffering...", 320, 182, C_ACCENT);
 		else if (gPlayer.paused())
@@ -2979,29 +3650,49 @@ static void drawPlaying()
 			else
 				drawIconLabelButton(x, by, bw, bh, IC_STOP, labels[i].first, C_REDBG, C_RED, C_RED, gFMed, HA_STOP);
 		}
-		// row 2: speed / quality / player volume / audio-only / settings (6 buttons; SponsorBlock lives in Settings)
-		const int y2 = 278, h2 = 40, bw2 = bw;
+		// row 2: speed / quality / player volume (4 wide buttons; SponsorBlock lives in Settings)
+		const int y2 = 274, h2 = 36, bw2 = 150, gap2 = 4;
 		char sp[32];
 		snprintf(sp, sizeof sp, "Speed %.3gx", gPlayer.speed());
 		char qlbl[32];
-		snprintf(qlbl, sizeof qlbl, "%s %dp", gOfflinePlayback ? "Saved" : "Quality",
-		         gOfflinePlayback ? gOfflineQuality : gQuality);
+		if (offlineMusic)
+			snprintf(qlbl, sizeof qlbl, "Saved music");
+		else
+			snprintf(qlbl, sizeof qlbl, "%s %dp", gOfflinePlayback ? "Saved" : "Quality",
+			         gOfflinePlayback ? gOfflineQuality : gQuality);
 		drawButton(bx, y2, bw2, h2, sp, C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_SPEED);
-		drawButton(bx + (bw2 + gap), y2, bw2, h2, qlbl, gQualityMenu ? C_ACCENT : C_PANEL2, gQualityMenu ? C_DARK : C_ACCENT,
-		           gQualityMenu ? C_ACCENT : C_PANEL2, gFSmall, HA_QUALITY_OPEN);
-		drawButton(bx + 2 * (bw2 + gap), y2, bw2, h2, "Volume -", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_VOL_DOWN);
-		drawButton(bx + 3 * (bw2 + gap), y2, bw2, h2, "Volume +", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_VOL_UP);
+		SDL_Color qbg = (!offlineMusic && gQualityMenu) ? C_ACCENT : C_PANEL2;
+		SDL_Color qfg = offlineMusic ? C_DIM : (gQualityMenu ? C_DARK : C_ACCENT);
+		SDL_Color qbd = (!offlineMusic && gQualityMenu) ? C_ACCENT : C_PANEL2;
+		drawButton(bx + (bw2 + gap2), y2, bw2, h2, qlbl, qbg, qfg, qbd, gFSmall, HA_QUALITY_OPEN);
+		drawButton(bx + 2 * (bw2 + gap2), y2, bw2, h2, "Volume -", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_VOL_DOWN);
+		drawButton(bx + 3 * (bw2 + gap2), y2, bw2, h2, "Volume +", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_VOL_UP);
+		// row 3: Fit / Fill video size (two options), Audio-only, Settings
+		const int y3 = 316, h3 = 36, bw3 = 200, gap3 = 6, sw3 = 98;
+		bool fillOn = gVideoFill;
+		drawButton(bx, y3, sw3, h3, "Fit", fillOn ? C_PANEL2 : C_ACCENT, fillOn ? C_TEXT : C_DARK,
+		           fillOn ? C_PANEL2 : C_ACCENT, gFSmall, HA_VIDEO_ASPECT, 0);
+		drawButton(bx + sw3 + gap2, y3, sw3, h3, "Fill", fillOn ? C_ACCENT : C_PANEL2, fillOn ? C_DARK : C_TEXT,
+		           fillOn ? C_ACCENT : C_PANEL2, gFSmall, HA_VIDEO_ASPECT, 1);
 		bool ao = gPlayer.audioOnly();
-		drawButton(bx + 4 * (bw2 + gap), y2, bw2, h2, ao ? "Video" : "Audio only", ao ? C_ACCENT : C_PANEL2,
-		           ao ? C_DARK : C_TEXT, ao ? C_ACCENT : C_PANEL2, gFSmall, HA_AUDIO_ONLY);
-		drawButton(bx + 5 * (bw2 + gap), y2, bw2, h2, "Settings", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_SB_SETTINGS);
+		if (offlineMusic)
+			drawButton(bx + (bw3 + gap3), y3, bw3, h3, "Music only", C_PANEL2, C_DIM, C_PANEL2, gFSmall, 0);
+		else
+			drawButton(bx + (bw3 + gap3), y3, bw3, h3, ao ? "Show video" : "Audio only", ao ? C_ACCENT : C_PANEL2,
+			           ao ? C_DARK : C_TEXT, ao ? C_ACCENT : C_PANEL2, gFSmall, HA_AUDIO_ONLY);
+		drawButton(bx + 2 * (bw3 + gap3), y3, bw3, h3, "Settings", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_SB_SETTINGS);
 
 		if (!gNotice.empty())
-			drawTextCentered(gFMed, fitHead(gFMed, gNotice, 604), 320, 330, C_ACCENT);
+			drawTextCentered(gFMed, fitHead(gFMed, gNotice, 604), 320, 360, C_ACCENT);
 		if (!gSbToast.empty() && nowMs < gSbToastUntil)
-			drawTextCentered(gFMed, fitHead(gFMed, gSbToast, 604), 320, gNotice.empty() ? 330 : 354, C_ACCENT);
+			drawTextCentered(gFMed, fitHead(gFMed, gSbToast, 604), 320, gNotice.empty() ? 360 : 382, C_ACCENT);
 		drawVideoVolumeIndicator(nowMs);
-		if (gOfflinePlayback)
+		if (offlineMusic)
+			drawHints({
+				"A: pause   B: stop   Left/Right: -10/+10s   L2/R2: -30/+30s",
+				"X: undo skip   R: switch tab   L3: settings   SELECT: quit"
+			});
+		else if (gOfflinePlayback)
 			drawHints({
 				"A: pause   B: stop   Left/Right: -10/+10s   L2/R2: -30/+30s",
 				"X: undo skip   L: audio-only   R: switch tab   L3: settings   SELECT: quit"
@@ -3179,6 +3870,107 @@ static void recordHistory(const std::string& videoId, const std::string& title, 
 	gHistory.insert(gHistory.begin(), std::move(h));
 	if (gHistory.size() > 50) gHistory.resize(50);
 	saveHistory();
+}
+
+static std::string kidsHistoryFilePath()
+{
+	return gStateDir.empty() ? std::string() : gStateDir + "/kids_history.tsv";
+}
+static void kidsHistoryClear()
+{
+	gKidsHistActive = false;
+	std::string path = kidsHistoryFilePath();
+	if (!path.empty())
+	{
+		unlink(path.c_str());
+		unlink((path + ".tmp").c_str());
+	}
+}
+static void kidsHistoryStart(const std::string& videoId, const std::string& channelId, const std::string& category,
+                             double duration)
+{
+	if (!gKidsMode || !btValidVideoId(videoId)) return;
+	if (gKidsHistActive) kidsHistoryFinish(gPlayer.position());
+	gKidsHistActive = true;
+	gKidsHistVideo = videoId;
+	gKidsHistChannel = channelId;
+	gKidsHistCat = category.empty() ? "recommended" : category;
+	gKidsHistLevel = std::max(0, std::min(2, gPrefKidsLevel));
+	gKidsHistStartedAt = (long long)time(nullptr);
+	gKidsHistDuration = duration > 0 ? (int)std::lround(std::min(7200.0, duration)) : 0;
+}
+static void kidsHistoryFinish(double position)
+{
+	if (!gKidsHistActive) return;
+	gKidsHistActive = false;
+	std::string path = kidsHistoryFilePath();
+	if (gKidsMode && !path.empty() && btValidVideoId(gKidsHistVideo))
+	{
+		long long watched = 0;
+		if (std::isfinite(position) && position > 0) watched = (long long)std::lround(position);
+		watched = std::max(0LL, std::min(7200LL, watched));
+		int dur = gKidsHistDuration;
+		if (dur <= 0 && gMedia.videoId == gKidsHistVideo && gMedia.duration > 0)
+			dur = (int)std::lround(std::min(7200.0, gMedia.duration));
+		std::vector<std::string> old;
+		{
+			std::ifstream f(path);
+			std::string line;
+			while (std::getline(f, line) && old.size() < 399)
+			{
+				if (!line.empty() && line.back() == '\r') line.pop_back();
+				if (!line.empty() && line[0] != '#') old.push_back(line);
+			}
+		}
+		std::string tmp = path + ".tmp";
+		FILE* f = fopen(tmp.c_str(), "wb");
+		if (f)
+		{
+			fprintf(f, "# BananaTube local Kids watch activity (video, channel, category, level, started, watched, duration)\n");
+			fprintf(f, "%s\t%s\t%s\t%d\t%lld\t%lld\t%d\n", gKidsHistVideo.c_str(),
+			        sanitizeField(gKidsHistChannel).substr(0, 40).c_str(),
+			        sanitizeField(gKidsHistCat).substr(0, 32).c_str(), gKidsHistLevel,
+			        (long long)(gKidsHistStartedAt > 0 ? gKidsHistStartedAt : time(nullptr)), watched, dur);
+			for (const auto& line : old) fprintf(f, "%s\n", line.c_str());
+			fclose(f);
+			if (rename(tmp.c_str(), path.c_str()) == 0)
+				btLog("kids: watch activity saved (level=%d watched=%lld dur=%d)", gKidsHistLevel, watched, dur);
+			else unlink(tmp.c_str());
+		}
+	}
+	gKidsHistVideo.clear();
+	gKidsHistChannel.clear();
+	gKidsHistCat.clear();
+}
+static std::string kidsLookupChannelId(const std::string& videoId)
+{
+	for (const auto& it : gHomePage.items)
+		if (it.videoId == videoId && !it.channelId.empty()) return it.channelId;
+	for (const auto& it : gSearchPage.items)
+		if (it.videoId == videoId && !it.channelId.empty()) return it.channelId;
+	if (gDetailItem.videoId == videoId && !gDetailItem.channelId.empty()) return gDetailItem.channelId;
+	return "";
+}
+static std::string kidsLookupCategoryId(const std::string& videoId)
+{
+	for (const auto& it : gHomePage.items)
+		if (it.videoId == videoId && !it.kidsCategory.empty()) return it.kidsCategory;
+	for (const auto& it : gSearchPage.items)
+		if (it.videoId == videoId && !it.kidsCategory.empty()) return it.kidsCategory;
+	if (gDetailItem.videoId == videoId && !gDetailItem.kidsCategory.empty()) return gDetailItem.kidsCategory;
+	if (gPlaybackReturn == ST_SEARCH || gPlaybackReturn == ST_SEARCH_INPUT) return "search";
+	if (gPlaybackReturn == ST_HOME)
+	{
+		int n = std::max(1, homeTabCount());
+		int idx = std::max(0, std::min(n - 1, gHomeTopic));
+		if (idx > 0)
+		{
+			auto cats = kidsSelectedCategories(gPrefKidsLevel);
+			if (idx - 1 < (int)cats.size()) return cats[idx - 1]->id;
+		}
+		return "recommended";
+	}
+	return "recommended";
 }
 
 // ---------- Local profile: imported subscriptions / history and signed-out For You ----------
@@ -3483,9 +4275,21 @@ static std::string rydLineFor(const std::string& id)
 	return "Return YouTube Dislike: no data";
 }
 
+static void setVideoFillMode(bool on)
+{
+	if (gShortsMode) return;
+	if (gVideoFill == on) return;
+	if (!gPlayer.setFillMode(on)) return;
+	gVideoFill = on;
+	gVideoNeedsRedraw = true;
+	gBottomDirty = true;
+	btLog("player: screen mode %s", on ? "Fill" : "Fit");
+}
+
 static void toggleAudioOnly()
 {
 	if (gState != ST_PLAYING) return;
+	if (gOfflinePlayback && gOfflineVideoPath.empty() && !gOfflineAudioPath.empty()) return;
 	bool want = !gPlayer.audioOnly();
 	if (!gPlayer.setAudioOnly(want)) return;
 	gTopArtShown = want ? "#audioonly" : "#video";
@@ -3494,7 +4298,7 @@ static void toggleAudioOnly()
 		clearTopScreen();
 		gTopChromeKey.clear();
 		gTopOverlayDirty = true;
-		sbToastSet("Audio-only mode ON - video decode off; L or Video button restores", 3500);
+		sbToastSet("Audio-only mode ON - video decode off; L or Show video restores", 3500);
 	}
 	else
 	{
@@ -3520,11 +4324,7 @@ static const std::vector<YtItem>& homeItems()
 static int homeTabCount()
 {
 	if (gKidsMode)
-	{
-		int n = 0;
-		kidsTopics(&n);
-		return std::max(1, n);
-	}
+		return 1 + (int)kidsSelectedCategories(gPrefKidsLevel).size();
 	if (gAuth.signedIn()) return 1 + (int)gHomePage.sections.size();
 	return HOME_TOPIC_COUNT;
 }
@@ -3532,10 +4332,11 @@ static std::string homeTabName(int idx)
 {
 	if (gKidsMode)
 	{
-		int n = 0;
-		const KidsTopicDef* t = kidsTopics(&n);
-		if (idx >= 0 && idx < n) return t[idx].name;
-		return "Kids";
+		if (idx <= 0) return "Recommended";
+		auto cats = kidsSelectedCategories(gPrefKidsLevel);
+		int ci = idx - 1;
+		if (ci >= 0 && ci < (int)cats.size()) return cats[ci]->name;
+		return "Recommended";
 	}
 	if (idx <= 0) return signedOutForYouAvailable() ? "For You" : "All";
 	if (gAuth.signedIn())
@@ -3602,19 +4403,80 @@ static void selectHomeTopic(int idx, bool force)
 	gHomeTop = 0;
 	gHomeError.clear();
 	gHomeForYouLoaded = false;
+	homeChipEnsureVisible(idx);
 	if (gKidsMode)
 	{
-		int kn = 0;
-		const KidsTopicDef* kt = kidsTopics(&kn);
-		const char* kq = (idx >= 0 && idx < kn) ? kt[idx].query : "nursery rhymes kids songs";
 		gHomePage = YtPage{};
 		gHomeLoaded = false;
 		gHomeLoading = true;
 		gHomeAppending = false;
-		gKidsHomeAttempt = 0;
-		gKidsHomeServiceQuery = kq ? kq : "";
-		gHomeReq = gYt.search(gKidsHomeServiceQuery, "");
-		btLog("ui: kids home topic %d '%s' loading", idx, idx >= 0 && idx < kn ? kt[idx].name : "?");
+		gHomeReq = 0;
+		gHomeContReq = 0;
+		auto selected = kidsSelectedCategories(gPrefKidsLevel);
+		std::string activeId = (idx > 0 && idx - 1 < (int)selected.size()) ? selected[idx - 1]->id : "";
+		std::string mode = activeId.empty() ? "recommended" : "category";
+		std::string cacheKey = std::to_string(gPrefKidsLevel) + "|" + mode + "|" + (mode == "category" ? activeId : "*");
+		for (const KidsCategoryDef* c : selected)
+		{
+			cacheKey += "|";
+			cacheKey += c->id;
+		}
+		if (!force)
+		{
+			auto ci = gKidsFeedCache.find(cacheKey);
+			long long nowMs = btNowMs();
+			if (ci != gKidsFeedCache.end() && ci->second.atMs > 0 && nowMs >= ci->second.atMs &&
+			    nowMs - ci->second.atMs < KIDS_FEED_CACHE_TTL_MS && !ci->second.items.empty())
+			{
+				gHomePage = YtPage{};
+				gHomePage.items = ci->second.items;
+				gHomeLoaded = true;
+				gHomeLoading = false;
+				gHomeAppending = false;
+				gHomeError.clear();
+				gHomeReq = 0;
+				gHomeContReq = 0;
+				gKidsHomeReq = 0;
+				gKidsFeed.cancel();
+				gKidsFeedSeenVer = gKidsFeed.version();
+				gKidsPendingCacheKey.clear();
+				btLog("ui: kids home cached %zu items (%s)", gHomePage.items.size(), homeTabName(idx).c_str());
+				gBottomDirty = true;
+				return;
+			}
+		}
+		auto toFeedCat = [](const KidsCategoryDef* c) {
+			KidsFeedCategory rc;
+			rc.id = c->id;
+			rc.name = c->name;
+			for (const auto& b : c->buckets)
+			{
+				KidsFeedBucket rb;
+				rb.label = b.label ? b.label : "";
+				for (const char* ch : b.channels)
+					if (ch && *ch) rb.channels.emplace_back(ch);
+				for (const char* q : b.queries)
+					if (q && *q) rb.queries.emplace_back(q);
+				rb.searchOnly = b.searchOnly;
+				rc.buckets.push_back(std::move(rb));
+			}
+			return rc;
+		};
+		std::vector<KidsFeedCategory> reqCats;
+		if (mode == "recommended")
+		{
+			for (const KidsCategoryDef* c : selected) reqCats.push_back(toFeedCat(c));
+		}
+		else
+		{
+			for (const KidsCategoryDef* c : selected)
+				if (activeId == c->id) { reqCats.push_back(toFeedCat(c)); break; }
+		}
+		std::vector<std::string> allowed = kidsAllowedChannelsForLevel(gPrefKidsLevel);
+		long long nonce = (long long)time(nullptr) * 131 + (long long)(++gKidsFeedNonce) * 17 + (long long)gPrefKidsLevel;
+		gKidsPendingCacheKey = cacheKey;
+		gKidsHomeReq = gKidsFeed.request(gPrefKidsLevel, mode, mode == "category" ? activeId : "", reqCats, allowed, nonce);
+		btLog("ui: kids home '%s' loading (mode=%s)", homeTabName(idx).c_str(), mode.c_str());
 		gBottomDirty = true;
 		return;
 	}
@@ -3660,6 +4522,58 @@ static void selectHomeTopic(int idx, bool force)
 	gBottomDirty = true;
 }
 
+static void kidsPollFeed()
+{
+	gKidsFeed.poll();
+	uint64_t v = gKidsFeed.version();
+	if (v == gKidsFeedSeenVer) return;
+	gKidsFeedSeenVer = v;
+	uint64_t rid = gKidsFeed.resultId();
+	if (!gKidsMode || rid == 0 || rid != gKidsHomeReq) return;
+	gKidsHomeReq = 0;
+	gHomeLoading = false;
+	gHomeAppending = false;
+	gHomeReq = 0;
+	gHomeContReq = 0;
+	std::string cacheKey = gKidsPendingCacheKey;
+	gKidsPendingCacheKey.clear();
+	if (!gKidsFeed.resultError().empty())
+	{
+		gHomeError = gKidsFeed.resultError();
+		gHomeLoaded = false;
+		gHomePage = YtPage{};
+		gHomeSel = 0;
+		gHomeTop = 0;
+		btLog("ui: kids home failed: %s", gHomeError.c_str());
+	}
+	else
+	{
+		YtPage p;
+		std::unordered_set<std::string> seen;
+		for (const auto& it : gKidsFeed.resultItems())
+		{
+			if (!kidsItemAllowed(it)) continue;
+			if (!seen.insert(it.videoId).second) continue;
+			p.items.push_back(it);
+			if (p.items.size() >= MAX_LIST_ITEMS) break;
+		}
+		gHomePage = std::move(p);
+		gHomeSel = 0;
+		gHomeTop = 0;
+		gHomeLoaded = true;
+		gHomeError.clear();
+		if (!gHomePage.items.empty() && !cacheKey.empty())
+		{
+			KidsFeedCacheEntry entry;
+			entry.atMs = btNowMs();
+			entry.items = gHomePage.items;
+			gKidsFeedCache[cacheKey] = std::move(entry);
+		}
+		btLog("ui: kids home loaded %zu items (%s)", gHomePage.items.size(), homeTabName(gHomeTopic).c_str());
+	}
+	gBottomDirty = true;
+}
+
 static void onAuthChanged()
 {
 	bool s = gAuth.signedIn();
@@ -3694,7 +4608,9 @@ static void onAuthChanged()
 	gHomeTopic = 0;
 	gHomeSel = 0;
 	gHomeTop = 0;
-	gHomeChipStart = 0;
+	gHomeChipScroll = 0;
+	gHomeChipDragging = false;
+	if (gKidsMode) { gKidsHomeReq = 0; gKidsFeed.cancel(); gKidsFeedSeenVer = gKidsFeed.version(); gKidsPendingCacheKey.clear(); }
 	if (gState == ST_HOME || (gState == ST_SB_SETTINGS && gSbReturnState == ST_HOME))
 		selectHomeTopic(0, true);
 	if (gKidsMode) btLog("auth: signed %s; Kids Home reloaded", s ? "in" : "out");
@@ -3751,6 +4667,7 @@ static void goHome()
 {
 	gDockFocus = -1;
 	gNavStack.clear();
+	gDlDialogOpen = false;
 	gState = ST_HOME;
 	if (!gKidsMode && !gAuth.signedIn() && gHomeTopic == 0)
 	{
@@ -3932,6 +4849,7 @@ static void openDetails(const YtItem& it, AppState from)
 	if (gKidsMode && !kidsItemAllowed(it)) { btLog("kids: blocked details for %s", it.videoId.c_str()); return; }
 	gDockFocus = -1;
 	navPush(from);
+	gDlDialogOpen = false;
 	gDetailItem = it;
 	gDetailsReturnState = from;
 	gDetails = YtDetails{};
@@ -4307,29 +5225,6 @@ static void dispatchYtResult()
 			if (ok)
 			{
 				YtPage p = gYt.page();
-				if (gKidsMode)
-				{
-					size_t raw = p.items.size();
-					p = kidsFilterPage(p);
-					btLog("ui: kids home filter kept %zu of %zu items (level=%d)", p.items.size(), raw, gPrefKidsLevel);
-					if (!append && p.items.empty() && id == gHomeReq && gKidsHomeAttempt == 0)
-					{
-						int kn = 0;
-						const KidsTopicDef* kt = kidsTopics(&kn);
-						const char* fb = (gHomeTopic >= 0 && gHomeTopic < kn) ? kt[gHomeTopic].fallback : nullptr;
-						if (fb && *fb && gKidsHomeServiceQuery != fb)
-						{
-							gKidsHomeAttempt = 1;
-							gKidsHomeServiceQuery = fb;
-							gHomeReq = gYt.search(gKidsHomeServiceQuery, "");
-							gHomeLoading = true;
-							gHomeLoaded = false;
-							btLog("ui: kids home topic fallback '%s'", fb);
-							gBottomDirty = true;
-							return;
-						}
-					}
-				}
 				if (append)
 				{
 					for (auto& it : p.items)
@@ -4343,7 +5238,7 @@ static void dispatchYtResult()
 				else gHomePage = p;
 				gHomeLoaded = true;
 				gHomeError.clear();
-				btLog("ui: %s loaded %zu items (%s, append=%d)", gKidsMode ? "kids home" : "home", gHomePage.items.size(),
+				btLog("ui: home loaded %zu items (%s, append=%d)", gHomePage.items.size(),
 				      homeTabName(gHomeTopic).c_str(), append ? 1 : 0);
 			}
 			else
@@ -4790,8 +5685,9 @@ static std::string selectedBrowseVideoId()
 	}
 	else if (gState == ST_DOWNLOADS)
 	{
-		if (gDownloadsSel >= 0 && gDownloadsSel < (int)gDlItems.size() && btValidVideoId(gDlItems[gDownloadsSel].videoId))
-			return gDlItems[gDownloadsSel].videoId;
+		std::vector<DownloadEntry> vis = downloadsForTab(gDownloadsTab);
+		if (gDownloadsSel >= 0 && gDownloadsSel < (int)vis.size() && btValidVideoId(vis[gDownloadsSel].videoId))
+			return vis[gDownloadsSel].videoId;
 	}
 	return "";
 }
@@ -4937,9 +5833,10 @@ static void moveActiveSel(int dy)
 	}
 	else if (gState == ST_DOWNLOADS)
 	{
-		if (gDlItems.empty()) return;
-		gDownloadsSel = std::max(0, std::min((int)gDlItems.size() - 1, gDownloadsSel + dy));
-		clampListTop(gDownloadsTop, gDownloadsSel, (int)gDlItems.size(), LIB_VISIBLE);
+		int n = downloadVisibleCountForTab(gDownloadsTab);
+		if (n <= 0) return;
+		gDownloadsSel = std::max(0, std::min(n - 1, gDownloadsSel + dy));
+		clampListTop(gDownloadsTop, gDownloadsSel, n, LIB_VISIBLE);
 		gBottomDirty = true;
 	}
 	else if (gState == ST_DETAILS)
@@ -5025,10 +5922,11 @@ static void scrollActive(int steps)
 	}
 	else if (gState == ST_DOWNLOADS)
 	{
-		int maxTop = std::max(0, (int)gDlItems.size() - LIB_VISIBLE);
+		int n = downloadVisibleCountForTab(gDownloadsTab);
+		if (n <= 0) return;
+		int maxTop = std::max(0, n - LIB_VISIBLE);
 		gDownloadsTop = std::max(0, std::min(maxTop, gDownloadsTop + steps));
-		if (!gDlItems.empty())
-			gDownloadsSel = std::max(gDownloadsTop, std::min(gDownloadsTop + LIB_VISIBLE - 1, gDownloadsSel));
+		gDownloadsSel = std::max(gDownloadsTop, std::min(gDownloadsTop + LIB_VISIBLE - 1, gDownloadsSel));
 		gBottomDirty = true;
 	}
 	else if (gState == ST_DETAILS)
@@ -5233,44 +6131,100 @@ static std::string hintWithMore(const std::string& base, bool more)
 }
 
 // ---------- Home (All + account shelves, or generic topics when signed out) ----------
+static int homeChipWidth(int idx)
+{
+	return std::max(64, std::min(232, textWidth(gFMed, homeTabName(idx)) + 34));
+}
+static long long homeChipTotalWidth()
+{
+	int n = std::max(1, homeTabCount());
+	long long total = 0;
+	for (int i = 0; i < n; i++)
+	{
+		if (i) total += 8;
+		total += homeChipWidth(i);
+	}
+	return total;
+}
+static long long homeChipMaxScroll()
+{
+	return std::max(0LL, homeChipTotalWidth() - 620);
+}
+static void homeChipEnsureVisible(int idx)
+{
+	int n = std::max(1, homeTabCount());
+	idx = std::max(0, std::min(n - 1, idx));
+	long long maxScroll = homeChipMaxScroll();
+	if (maxScroll <= 0)
+	{
+		gHomeChipScroll = 0;
+		return;
+	}
+	long long lx = 0;
+	for (int i = 0; i < idx; i++) lx += homeChipWidth(i) + 8;
+	long long w = homeChipWidth(idx);
+	// Keep room for a visible slice of the next chip on the right so it is obvious the row scrolls.
+	long long peekReserve = (idx + 1 < n) ? 46 : 0;
+	long long maxRight = 620 - peekReserve;
+	if (lx - gHomeChipScroll < 0) gHomeChipScroll = lx;
+	else if (lx + w - gHomeChipScroll > maxRight) gHomeChipScroll = lx + w - maxRight;
+	gHomeChipScroll = std::max(0LL, std::min(maxScroll, gHomeChipScroll));
+}
+static void homeChipSnap()
+{
+	int n = std::max(1, homeTabCount());
+	long long maxScroll = homeChipMaxScroll();
+	gHomeChipScroll = std::max(0LL, std::min(maxScroll, gHomeChipScroll));
+	long long best = gHomeChipScroll, bestDist = -1;
+	auto consider = [&](long long v) {
+		v = std::max(0LL, std::min(maxScroll, v));
+		long long d = v >= gHomeChipScroll ? v - gHomeChipScroll : gHomeChipScroll - v;
+		if (bestDist < 0 || d < bestDist)
+		{
+			bestDist = d;
+			best = v;
+		}
+	};
+	consider(0);
+	long long lx = 0;
+	for (int i = 0; i < n; i++)
+	{
+		consider(lx);
+		lx += homeChipWidth(i) + 8;
+	}
+	consider(maxScroll);
+	gHomeChipScroll = best;
+}
 static void drawHome()
 {
 	gHits.clear();
 	drawTopBar(gKidsMode ? "BananaTube Kids" : "BananaTube", true);
 	int n = std::max(1, homeTabCount());
 	if (gHomeTopic >= n) gHomeTopic = 0;
-	if (gHomeChipStart < 0) gHomeChipStart = 0;
-	auto chipW = [&](int idx) {
-		return std::max(64, std::min(232, textWidth(gFMed, homeTabName(idx)) + 34));
-	};
-	if (gHomeChipStart > gHomeTopic) gHomeChipStart = gHomeTopic;
-	for (;;)
+	if (gHomeTopic < 0) gHomeTopic = 0;
+	gHomeChipScroll = std::max(0LL, std::min(homeChipMaxScroll(), gHomeChipScroll));
+	SDL_Rect chipClip{10, 42, 620, 36};
+	SDL_RenderSetClipRect(gRen, &chipClip);
+	long long pos = 0;
+	for (int i = 0; i < n; i++)
 	{
-		int tw = 0;
-		bool fits = false;
-		for (int i = gHomeChipStart; i < n; i++)
+		int w = homeChipWidth(i);
+		long long x = 10 + pos - gHomeChipScroll;
+		if (x >= 630) break;
+		if (x + w > 10)
 		{
-			int w = chipW(i);
-			if (i > gHomeChipStart) tw += 8;
-			if (tw + w > 620) break;
-			tw += w;
-			if (i == gHomeTopic) fits = true;
+			bool sel = i == gHomeTopic;
+			int ix = (int)x;
+			fillRoundBorder(ix, 45, w, 30, 15, sel ? C_ACCENT : C_PANEL2, sel ? C_ACCENT : C_PANEL);
+			std::string nm = fitHead(gFMed, homeTabName(i), w - 16);
+			drawText(gFMed, nm, ix + (w - textWidth(gFMed, nm)) / 2, 51, sel ? C_DARK : C_TEXT);
+			int hx = (int)std::max<long long>(10, x);
+			int hw = (int)std::min<long long>(630, x + w) - hx;
+			if (hw > 0) addHit(hx, 45, hw, 30, HA_TOPIC, i);
 		}
-		if (fits || gHomeChipStart >= gHomeTopic) break;
-		gHomeChipStart++;
+		pos += w + 8;
 	}
-	int x = 10;
-	for (int i = gHomeChipStart; i < n; i++)
-	{
-		int w = chipW(i);
-		if (x + w > 630) break;
-		bool sel = i == gHomeTopic;
-		fillRoundBorder(x, 45, w, 30, 15, sel ? C_ACCENT : C_PANEL2, sel ? C_ACCENT : C_PANEL);
-		std::string nm = fitHead(gFMed, homeTabName(i), w - 16);
-		drawText(gFMed, nm, x + (w - textWidth(gFMed, nm)) / 2, 51, sel ? C_DARK : C_TEXT);
-		addHit(x, 45, w, 30, HA_TOPIC, i);
-		x += w + 8;
-	}
+	SDL_RenderSetClipRect(gRen, nullptr);
 	const auto& items = homeItems();
 	if (gHomeLoading)
 	{
@@ -5496,6 +6450,11 @@ static void drawDetails()
 			drawTextRight(gFSmall, "updating...", 618, 202, C_ACCENT);
 		else if (gDetailsMaxScroll > 0)
 			drawTextRight(gFSmall, "Up/Down scroll", 618, 202, C_DIM);
+	}
+	if (gDlDialogOpen)
+	{
+		drawDownloadDialog();
+		return;
 	}
 	if (gKidsMode)
 		drawHints({"A: play   B: back   Y: refresh   Up/Down: scroll", "L3: parent controls   Touch: buttons, drag description   SELECT: quit"});
@@ -5916,6 +6875,27 @@ static int parseDurationSec(const std::string& s)
 	return any && total > 0 ? total : 0;
 }
 
+static bool downloadKindIsMusic(const DownloadEntry& e)
+{
+	return e.kind == DownloadKind::Music;
+}
+
+static int downloadVisibleCountForTab(int tab)
+{
+	int n = 0;
+	for (const auto& e : gDlItems)
+		if (downloadKindIsMusic(e) == (tab == 1)) n++;
+	return n;
+}
+
+static std::vector<DownloadEntry> downloadsForTab(int tab)
+{
+	std::vector<DownloadEntry> out;
+	for (const auto& e : gDlItems)
+		if (downloadKindIsMusic(e) == (tab == 1)) out.push_back(e);
+	return out;
+}
+
 static std::string downloadButtonLabel(const DownloadEntry& e)
 {
 	if (e.videoId.empty()) return "Download (R)";
@@ -5929,7 +6909,7 @@ static std::string downloadButtonLabel(const DownloadEntry& e)
 		snprintf(b, sizeof b, "Saving %d%%", std::max(0, std::min(99, e.progress)));
 		return b;
 	}
-	case DownloadState::Done: return "Downloaded";
+	case DownloadState::Done: return e.kind == DownloadKind::Music ? "Music saved" : "Downloaded";
 	case DownloadState::Failed: return "Retry (R)";
 	}
 	return "Download (R)";
@@ -5938,14 +6918,27 @@ static std::string downloadButtonLabel(const DownloadEntry& e)
 static void syncDownloadList()
 {
 	gDlItems = gDl.snapshot();
-	if (gDlItems.empty())
+	int n = downloadVisibleCountForTab(gDownloadsTab);
+	if (n <= 0)
 	{
 		gDownloadsSel = 0;
 		gDownloadsTop = 0;
 		return;
 	}
-	gDownloadsSel = std::max(0, std::min((int)gDlItems.size() - 1, gDownloadsSel));
-	clampListTop(gDownloadsTop, gDownloadsSel, (int)gDlItems.size(), LIB_VISIBLE);
+	gDownloadsSel = std::max(0, std::min(n - 1, gDownloadsSel));
+	clampListTop(gDownloadsTop, gDownloadsSel, n, LIB_VISIBLE);
+}
+
+static void selectDownloadsTab(int tab)
+{
+	tab = std::max(0, std::min(1, tab));
+	if (tab == gDownloadsTab) return;
+	gDownloadsTab = tab;
+	gDownloadsSel = 0;
+	gDownloadsTop = 0;
+	syncDownloadList();
+	gBottomDirty = true;
+	btLog("ui: downloads tab=%s", tab == 1 ? "music" : "videos");
 }
 
 static void openImport()
@@ -5980,7 +6973,9 @@ static void openDownloads()
 	btLog("ui: downloads open count=%zu", gDlItems.size());
 }
 
-static void downloadFromDetails()
+static const int DOWNLOAD_DIALOG_OPTIONS = 4;
+
+static void openDownloadDialog()
 {
 	if (gKidsMode) { btLog("kids: blocked download"); return; }
 	if (gState != ST_DETAILS) return;
@@ -5997,13 +6992,47 @@ static void downloadFromDetails()
 			return;
 		}
 	}
+	if (cur.videoId == id && cur.state == DownloadState::Failed)
+	{
+		if (cur.kind == DownloadKind::Music) gDlDialogSel = 3;
+		else gDlDialogSel = cur.quality == 360 ? 0 : (cur.quality == 720 ? 2 : 1);
+	}
+	else gDlDialogSel = gQuality == 360 ? 0 : (gQuality == 720 ? 2 : 1);
+	gDlDialogOpen = true;
+	gBottomDirty = true;
+	btLog("ui: download dialog open %s sel=%d", id.c_str(), gDlDialogSel);
+}
+
+static void confirmDownloadDialog()
+{
+	if (!gDlDialogOpen || gKidsMode) return;
+	if (gState != ST_DETAILS) { gDlDialogOpen = false; return; }
+	const std::string id = gDetailItem.videoId;
+	if (!btValidVideoId(id)) { gDlDialogOpen = false; gBottomDirty = true; return; }
+	bool music = gDlDialogSel == 3;
+	int quality = gDlDialogSel == 0 ? 360 : (gDlDialogSel == 1 ? 480 : 720);
+	if (music) quality = 0;
 	std::string title = !gDetails.title.empty() ? gDetails.title : gDetailItem.title;
 	if (title.empty()) title = id;
 	std::string channel = !gDetails.channel.empty() ? gDetails.channel : gDetailItem.channel;
-	bool ok = gDl.request(id, title, channel, gDetailItem.duration, gQuality);
+	bool ok = gDl.request(id, title, channel, gDetailItem.duration, quality, music ? DownloadKind::Music : DownloadKind::Video);
+	gDlDialogOpen = false;
 	syncDownloadList();
 	gBottomDirty = true;
-	btLog("dl: request %s -> %d (quality=%dp)", id.c_str(), ok ? 1 : 0, gQuality);
+	btLog("dl: request %s -> %d (%s)", id.c_str(), ok ? 1 : 0, music ? "music" : ("video " + std::to_string(quality) + "p").c_str());
+}
+
+static void cancelDownloadDialog()
+{
+	if (!gDlDialogOpen) return;
+	gDlDialogOpen = false;
+	gBottomDirty = true;
+	btLog("ui: download dialog cancel");
+}
+
+static void downloadFromDetails()
+{
+	openDownloadDialog();
 }
 
 static void showOfflineFileError(const DownloadEntry& e, const std::string& msg)
@@ -6035,17 +7064,30 @@ static void playDownloadedItem(const DownloadEntry& e)
 	if (gKidsMode) { btLog("kids: blocked offline playback"); return; }
 	if (!btValidVideoId(e.videoId) || e.state != DownloadState::Done) return;
 	struct stat vs, as;
-	if (e.videoPath.empty() || stat(e.videoPath.c_str(), &vs) != 0 || !S_ISREG(vs.st_mode) || vs.st_size <= 0)
+	bool music = e.kind == DownloadKind::Music;
+	if (music)
 	{
-		btLog("dl: saved video file missing for %s", e.videoId.c_str());
-		showOfflineFileError(e, "Saved video file is missing. Go back and download it again.");
-		return;
+		if (e.audioPath.empty() || stat(e.audioPath.c_str(), &as) != 0 || !S_ISREG(as.st_mode) || as.st_size <= 0)
+		{
+			btLog("dl: saved music file missing for %s", e.videoId.c_str());
+			showOfflineFileError(e, "Saved music file is missing. Go back and download it again.");
+			return;
+		}
 	}
-	if (!e.audioPath.empty() && (stat(e.audioPath.c_str(), &as) != 0 || !S_ISREG(as.st_mode) || as.st_size <= 0))
+	else
 	{
-		btLog("dl: saved audio file missing for %s", e.videoId.c_str());
-		showOfflineFileError(e, "Saved audio file is missing. Go back and download it again.");
-		return;
+		if (e.videoPath.empty() || stat(e.videoPath.c_str(), &vs) != 0 || !S_ISREG(vs.st_mode) || vs.st_size <= 0)
+		{
+			btLog("dl: saved video file missing for %s", e.videoId.c_str());
+			showOfflineFileError(e, "Saved video file is missing. Go back and download it again.");
+			return;
+		}
+		if (!e.audioPath.empty() && (stat(e.audioPath.c_str(), &as) != 0 || !S_ISREG(as.st_mode) || as.st_size <= 0))
+		{
+			btLog("dl: saved audio file missing for %s", e.videoId.c_str());
+			showOfflineFileError(e, "Saved audio file is missing. Go back and download it again.");
+			return;
+		}
 	}
 	ResolvedMedia m;
 	m.videoId = e.videoId;
@@ -6053,12 +7095,12 @@ static void playDownloadedItem(const DownloadEntry& e)
 	m.title = displayTitleFor(e.videoId, e.title.empty() ? e.videoId : e.title);
 	m.uploader = e.channel;
 	m.duration = (double)parseDurationSec(e.duration);
-	m.videoUrl = e.videoPath;
+	m.videoUrl = music ? std::string() : e.videoPath;
 	m.audioUrl = e.audioPath;
 	gPlaybackReturn = ST_DOWNLOADS;
 	gOfflinePlayback = true;
-	gOfflineQuality = e.quality;
-	gOfflineVideoPath = e.videoPath;
+	gOfflineQuality = music ? 0 : e.quality;
+	gOfflineVideoPath = music ? std::string() : e.videoPath;
 	gOfflineAudioPath = e.audioPath;
 	gMedia = m;
 	gUrlText = m.canonicalUrl;
@@ -6073,15 +7115,16 @@ static void playDownloadedItem(const DownloadEntry& e)
 	gPlayInfoScroll = 0;
 	gPlayRelSel = 0;
 	gPlayRelTop = 0;
-	btLog("dl: play offline %s quality=%dp bytes=%lld", e.videoId.c_str(), e.quality, e.bytes);
+	btLog("dl: play offline %s %s bytes=%lld", e.videoId.c_str(), music ? "music" : "video", e.bytes);
 	triggerPlay();
 }
 
 static void activateDownloadItem()
 {
 	if (gKidsMode) return;
-	if (gDownloadsSel < 0 || gDownloadsSel >= (int)gDlItems.size()) return;
-	DownloadEntry e = gDlItems[gDownloadsSel];
+	std::vector<DownloadEntry> vis = downloadsForTab(gDownloadsTab);
+	if (gDownloadsSel < 0 || gDownloadsSel >= (int)vis.size()) return;
+	DownloadEntry e = vis[gDownloadsSel];
 	if (e.state == DownloadState::Done)
 	{
 		playDownloadedItem(e);
@@ -6089,7 +7132,7 @@ static void activateDownloadItem()
 	}
 	if (e.state == DownloadState::Failed)
 	{
-		bool ok = gDl.request(e.videoId, e.title, e.channel, e.duration, e.quality);
+		bool ok = gDl.request(e.videoId, e.title, e.channel, e.duration, e.quality, e.kind);
 		syncDownloadList();
 		gBottomDirty = true;
 		btLog("dl: retry %s -> %d", e.videoId.c_str(), ok ? 1 : 0);
@@ -6099,16 +7142,23 @@ static void activateDownloadItem()
 static void deleteDownloadAt(int idx)
 {
 	if (gKidsMode) return;
-	if (idx < 0 || idx >= (int)gDlItems.size()) return;
-	DownloadEntry e = gDlItems[idx];
+	std::vector<DownloadEntry> vis = downloadsForTab(gDownloadsTab);
+	if (idx < 0 || idx >= (int)vis.size()) return;
+	DownloadEntry e = vis[idx];
 	bool active = e.state == DownloadState::Queued || e.state == DownloadState::Resolving ||
 	              e.state == DownloadState::Downloading;
 	gDl.remove(e.videoId);
 	syncDownloadList();
-	if (!gDlItems.empty())
+	int n = downloadVisibleCountForTab(gDownloadsTab);
+	if (n > 0)
 	{
-		gDownloadsSel = std::max(0, std::min((int)gDlItems.size() - 1, idx));
-		clampListTop(gDownloadsTop, gDownloadsSel, (int)gDlItems.size(), LIB_VISIBLE);
+		gDownloadsSel = std::max(0, std::min(n - 1, idx));
+		clampListTop(gDownloadsTop, gDownloadsSel, n, LIB_VISIBLE);
+	}
+	else
+	{
+		gDownloadsSel = 0;
+		gDownloadsTop = 0;
 	}
 	gBottomDirty = true;
 	btLog("dl: %s %s", active ? "cancel" : "delete", e.videoId.c_str());
@@ -6146,6 +7196,7 @@ static std::string downloadErrorText(const std::string& err)
 		return "Live streams can't be saved";
 	if (low.find("too large") != std::string::npos) return "File is too large to save";
 	if (low.find("free space") != std::string::npos) return "Not enough free storage";
+	if (low.find("audio-only") != std::string::npos) return "No audio-only stream found";
 	if (low.find("no downloadable") != std::string::npos) return "No downloadable streams found";
 	if (low.find("timed out") != std::string::npos || low.find("timeout") != std::string::npos) return "Video lookup timed out";
 	if (low.find("403") != std::string::npos || low.find("410") != std::string::npos || low.find("restricted") != std::string::npos)
@@ -6200,7 +7251,7 @@ static void drawDownloadRow(const DownloadEntry& e, int idx, int x, int y, int w
 		break;
 	case DownloadState::Downloading:
 	{
-		meta = "Saving " + std::to_string(e.progress) + "%";
+		meta = (e.kind == DownloadKind::Music ? "Saving music " : "Saving ") + std::to_string(e.progress) + "%";
 		if (e.bytesDone > 0 && e.totalBytes > e.bytesDone) meta += "  -  " + formatBytes(e.bytesDone) + " of " + formatBytes(e.totalBytes);
 		else if (e.bytesDone > 0) meta += "  -  " + formatBytes(e.bytesDone);
 		metaCol = C_ACCENT;
@@ -6216,7 +7267,8 @@ static void drawDownloadRow(const DownloadEntry& e, int idx, int x, int y, int w
 	default:
 		if (!e.channel.empty()) meta = e.channel;
 		if (!e.duration.empty()) meta += (meta.empty() ? "" : "  -  ") + e.duration;
-		meta += (meta.empty() ? "" : "  -  ") + std::to_string(e.quality) + "p";
+		if (e.kind == DownloadKind::Music) meta += (meta.empty() ? "" : "  -  ") + std::string("Music (M4A)");
+		else meta += (meta.empty() ? "" : "  -  ") + std::to_string(e.quality) + "p";
 		meta += "  -  " + formatBytes(e.bytes);
 		break;
 	}
@@ -6229,49 +7281,101 @@ static void drawDownloadRow(const DownloadEntry& e, int idx, int x, int y, int w
 	           HA_DOWNLOAD_DELETE, idx);
 }
 
+static void drawDownloadDialog()
+{
+	if (!gDlDialogOpen) return;
+	gHits.clear();
+	SDL_SetRenderDrawBlendMode(gRen, SDL_BLENDMODE_BLEND);
+	fillRect(0, 0, UI_W, UI_H, SDL_Color{0, 0, 0, 170});
+	SDL_SetRenderDrawBlendMode(gRen, SDL_BLENDMODE_NONE);
+	fillRoundBorder(40, 30, 560, 384, 18, C_ACCENT, C_PANEL);
+	drawText(gFBig, "Download options", 64, 44, C_TEXT);
+	std::string title = gDetails.title.empty() ? (gDetailItem.title.empty() ? gDetailItem.videoId : gDetailItem.title) : gDetails.title;
+	drawText(gFSmall, fitHead(gFSmall, title, 512), 64, 73, C_DIM);
+	static const char* const labels[DOWNLOAD_DIALOG_OPTIONS] = {"360p", "480p", "720p", "Music only"};
+	static const char* const notes[DOWNLOAD_DIALOG_OPTIONS] = {
+		"Video - smaller file", "Video - balanced", "Video - sharper", "Audio (M4A) - saved in Music"
+	};
+	for (int i = 0; i < DOWNLOAD_DIALOG_OPTIONS; i++)
+	{
+		int y = 100 + i * 52;
+		bool sel = gDlDialogSel == i;
+		fillRoundBorder(64, y, 512, 46, 10, sel ? C_ACCENT : C_PANEL2, sel ? C_PANEL2 : C_BG);
+		drawText(gFMed, labels[i], 82, y + 12, sel ? C_ACCENT : C_TEXT);
+		drawTextRight(gFSmall, notes[i], 558, y + 15, sel ? C_TEXT : C_DIM);
+		addHit(64, y, 512, 46, HA_DL_OPTION, i);
+	}
+	drawButton(64, 326, 160, 44, "Cancel", C_PANEL2, C_TEXT, C_PANEL2, gFMed, HA_DL_CANCEL);
+	std::string okLabel = gDlDialogSel == 3 ? "Download music" : (std::string("Download ") + labels[gDlDialogSel]);
+	drawButton(238, 326, 338, 44, okLabel, C_ACCENT, C_DARK, C_ACCENT, gFMed, HA_DL_CONFIRM);
+	drawHints({"D-pad Up/Down: choose   A/START: confirm   B: cancel",
+	           "Touch: option, Download, Cancel   SELECT: quit"});
+}
+
 static void drawDownloads()
 {
 	if (gKidsMode) return;
 	gHits.clear();
 	drawTopBar("Downloads", false);
 	syncDownloadList();
+	int totalV = 0, totalM = 0, activeCount = 0;
 	long long used = 0;
-	int doneCount = 0, activeCount = 0;
 	for (const auto& e : gDlItems)
 	{
-		if (e.state == DownloadState::Done) { used += e.bytes; doneCount++; }
+		if (e.kind == DownloadKind::Music) totalM++;
+		else totalV++;
+		if (e.state == DownloadState::Done) used += e.bytes;
 		else if (e.state != DownloadState::Failed) activeCount++;
 	}
-	std::string summary = std::to_string(doneCount) + (doneCount == 1 ? " video saved" : " videos saved");
+	if (gDownloadsTab > 1) gDownloadsTab = 0;
+	for (int i = 0; i < 2; i++)
+	{
+		bool sel = gDownloadsTab == i;
+		char lbl[48];
+		snprintf(lbl, sizeof lbl, "%s (%d)", i == 0 ? "Videos" : "Music", i == 0 ? totalV : totalM);
+		drawButton(12 + i * 114, 46, 106, 28, lbl, sel ? C_ACCENT : C_PANEL2, sel ? C_DARK : C_TEXT,
+		           sel ? C_ACCENT : C_PANEL2, gFSmall, HA_DOWNLOAD_TAB, i);
+	}
+	std::string summary = std::to_string(totalV) + (totalV == 1 ? " video" : " videos") + "  -  " +
+	                      std::to_string(totalM) + (totalM == 1 ? " song" : " songs");
 	if (activeCount > 0) summary += "  -  " + std::to_string(activeCount) + " active";
 	summary += "  -  " + formatBytes(used) + " used  -  " + formatBytes(gDl.freeBytes()) + " free";
-	drawText(gFSmall, fitHead(gFSmall, summary, 604), 14, 54, C_DIM);
-	if (gDlItems.empty())
+	drawTextRight(gFSmall, fitHead(gFSmall, summary, 392), 628, 52, C_DIM);
+	std::vector<DownloadEntry> vis = downloadsForTab(gDownloadsTab);
+	if (vis.empty())
 	{
-		drawListMessage("No downloads yet", "Open a video's Details page and press R or tap Download.", C_DIM, false,
-		                LIB_LIST_Y, LIB_VISIBLE);
-		drawHints({"D-pad: select   A/START: play offline   X: delete/cancel   B: back",
-		           "L3: settings   Touch: rows, Delete, dock   SELECT: quit"});
+		if (gDownloadsTab == 1)
+			drawListMessage("No music saved", "Open a video's Details page, press R and choose Music only.", C_DIM, false,
+			                LIB_LIST_Y, LIB_VISIBLE);
+		else
+			drawListMessage("No videos saved", "Open a video's Details page, press R and choose a video quality.", C_DIM, false,
+			                LIB_LIST_Y, LIB_VISIBLE);
+		drawHints({"D-pad: select   Left/Right: Videos/Music   A/START: play offline   X: delete/cancel   B: back",
+		           "L3: settings   Touch: tabs, rows, Delete, dock   SELECT: quit"});
 		return;
 	}
-	gDownloadsSel = std::max(0, std::min((int)gDlItems.size() - 1, gDownloadsSel));
-	clampListTop(gDownloadsTop, gDownloadsSel, (int)gDlItems.size(), LIB_VISIBLE);
+	int n = (int)vis.size();
+	gDownloadsSel = std::max(0, std::min(n - 1, gDownloadsSel));
+	clampListTop(gDownloadsTop, gDownloadsSel, n, LIB_VISIBLE);
 	addHit(CARD_X, LIB_LIST_Y, CARD_W, LIB_VISIBLE * CARD_PITCH, HA_LIST_DRAG, 0);
 	long long now = btNowMs();
 	for (int row = 0; row < LIB_VISIBLE; row++)
 	{
 		int idx = gDownloadsTop + row;
-		if (idx < 0 || idx >= (int)gDlItems.size()) break;
+		if (idx < 0 || idx >= n) break;
 		int cy = LIB_LIST_Y + row * CARD_PITCH;
 		addHit(CARD_X, cy, CARD_W, CARD_H, HA_CARD, idx);
-		drawDownloadRow(gDlItems[idx], idx, CARD_X, cy, CARD_W, idx == gDownloadsSel, now);
+		drawDownloadRow(vis[idx], idx, CARD_X, cy, CARD_W, idx == gDownloadsSel, now);
 	}
-	const DownloadEntry& sel = gDlItems[gDownloadsSel];
+	const DownloadEntry& sel = vis[gDownloadsSel];
 	std::string h1;
-	if (sel.state == DownloadState::Done) h1 = "D-pad: select   A/START: play offline   X: delete   B: back";
-	else if (sel.state == DownloadState::Failed) h1 = "D-pad: select   A/START: retry   X: remove   B: back";
-	else h1 = "D-pad: select   X: cancel download   B: back";
-	drawHints({h1, "L3: settings   Touch: rows, Delete, dock   SELECT: quit"});
+	if (sel.state == DownloadState::Done)
+		h1 = sel.kind == DownloadKind::Music
+		         ? "D-pad: select   L/R: tabs   A/START: play music   X: delete   B: back"
+		         : "D-pad: select   L/R: tabs   A/START: play offline   X: delete   B: back";
+	else if (sel.state == DownloadState::Failed) h1 = "D-pad: select   L/R: tabs   A/START: retry   X: remove   B: back";
+	else h1 = "D-pad: select   L/R: tabs   X: cancel download   B: back";
+	drawHints({h1, "L3: settings   Touch: tabs, rows, Delete, dock   SELECT: quit"});
 }
 
 static void drawImport()
@@ -7143,6 +8247,313 @@ static void drawShortsFrame()
 	gBottomDirty = false;
 }
 
+// ---------- Music visualizer (mirrored pill bars, bright thumbnail-derived palette) ----------
+static const int VIS_W = 640, VIS_H = 480;
+static const int VIS_BANDS = 64;
+static const int VIS_SPEC_W = 128, VIS_SPEC_H = 32;
+static const int VIS_SPEC_COLS = 124; // skip the silent top columns so all 64 bars carry signal
+static std::string gVisVideoId, gVisPaletteId;
+static float gVisLevels[VIS_BANDS] = {0};
+static bool gVisPaletteFromThumb = false;
+static unsigned int gVisSpecFbo = 0, gVisSpecGlTex = 0;
+static std::vector<uint8_t> gVisSpecPixels, gVisBg, gVisFrame;
+static uint8_t gVisColA[3] = {255, 220, 80};
+static uint8_t gVisColB[3] = {90, 220, 240};
+
+static void visHsvToRgb(float h, float s, float v, uint8_t out[3])
+{
+	h = fmodf(h, 1.0f);
+	if (h < 0) h += 1.0f;
+	float hh = h * 6.0f;
+	int i = (int)floorf(hh);
+	float f = hh - (float)i;
+	float p = v * (1.0f - s);
+	float q = v * (1.0f - s * f);
+	float t = v * (1.0f - s * (1.0f - f));
+	float r = 0, g = 0, b = 0;
+	switch (i % 6)
+	{
+	case 0: r = v; g = t; b = p; break;
+	case 1: r = q; g = v; b = p; break;
+	case 2: r = p; g = v; b = t; break;
+	case 3: r = p; g = q; b = v; break;
+	case 4: r = t; g = p; b = v; break;
+	default: r = v; g = p; b = q; break;
+	}
+	auto cv = [](float x) { return (uint8_t)std::max(0, std::min(255, (int)lroundf(x * 255.0f))); };
+	out[0] = cv(r);
+	out[1] = cv(g);
+	out[2] = cv(b);
+}
+
+static void visFallbackPalette(const std::string& id, uint8_t a[3], uint8_t b[3])
+{
+	uint32_t h = 2166136261u;
+	for (unsigned char c : id) { h ^= c; h *= 16777619u; }
+	float hue = (float)(h % 360u) / 360.0f;
+	visHsvToRgb(hue, 0.78f, 1.0f, a);
+	float hb = fmodf(hue + 0.14f + (float)((h >> 9) % 60u) / 1000.0f, 1.0f);
+	visHsvToRgb(hb, 0.68f, 1.0f, b);
+}
+
+static bool visPaletteFromImage(const ThumbImage& img, uint8_t a[3], uint8_t b[3])
+{
+	if (!img.ok()) return false;
+	float hist[24] = {0};
+	float wsum = 0;
+	int sx = std::max(1, img.w / 48), sy = std::max(1, img.h / 27);
+	for (int y = 0; y < img.h; y += sy)
+	{
+		for (int x = 0; x < img.w; x += sx)
+		{
+			size_t o = ((size_t)y * img.w + x) * 4;
+			float r = img.rgba[o] / 255.0f, g = img.rgba[o + 1] / 255.0f, bl = img.rgba[o + 2] / 255.0f;
+			float cmax = std::max(r, std::max(g, bl)), cmin = std::min(r, std::min(g, bl));
+			if (cmax < 0.25f || cmax <= 0.0f) continue;
+			float s = (cmax - cmin) / cmax;
+			if (s < 0.22f) continue;
+			float hue = 0;
+			float d = cmax - cmin;
+			if (cmax == r) hue = (g - bl) / d + (g < bl ? 6.0f : 0.0f);
+			else if (cmax == g) hue = (bl - r) / d + 2.0f;
+			else hue = (r - g) / d + 4.0f;
+			hue /= 6.0f;
+			int bin = std::max(0, std::min(23, (int)(hue * 24.0f)));
+			float w = s * cmax;
+			hist[bin] += w;
+			wsum += w;
+		}
+	}
+	if (wsum < 0.25f) return false;
+	int top = 0;
+	for (int i = 1; i < 24; i++)
+		if (hist[i] > hist[top]) top = i;
+	float hueA = ((float)top + 0.5f) / 24.0f;
+	int second = -1;
+	float bestW = 0;
+	for (int i = 0; i < 24; i++)
+	{
+		int d = std::abs(i - top);
+		d = std::min(d, 24 - d);
+		if ((float)d / 24.0f < 0.10f) continue;
+		if (hist[i] > bestW) { bestW = hist[i]; second = i; }
+	}
+	float hueB = second >= 0 && bestW > wsum * 0.04f ? ((float)second + 0.5f) / 24.0f : fmodf(hueA + 0.14f, 1.0f);
+	float hd = fabsf(hueA - hueB);
+	hd = std::min(hd, 1.0f - hd);
+	if (hd < 0.08f) hueB = fmodf(hueA + 0.13f, 1.0f);
+	// Always bright: full value, strong saturation.
+	visHsvToRgb(hueA, 0.82f, 1.0f, a);
+	visHsvToRgb(hueB, 0.72f, 1.0f, b);
+	return true;
+}
+
+static void visBuildBackground()
+{
+	gVisBg.resize((size_t)VIS_W * VIS_H * 4);
+	for (int y = 0; y < VIS_H; y++)
+	{
+		float vt = (float)y / (float)(VIS_H - 1);
+		for (int x = 0; x < VIS_W; x++)
+		{
+			float dx = ((float)x - VIS_W * 0.5f) / (VIS_W * 0.46f);
+			float dy = ((float)y - VIS_H * 0.5f) / (VIS_H * 0.42f);
+			float glow = 1.0f / (1.0f + 4.0f * (dx * dx + dy * dy));
+			float mixA = 0.17f * glow, mixB = 0.08f * glow * (float)x / (float)(VIS_W - 1);
+			float br = 10.0f - 5.0f * vt, bg = 12.0f - 6.0f * vt, bb = 16.0f - 7.0f * vt;
+			auto cv = [](float v) { return (uint8_t)std::max(0, std::min(255, (int)lroundf(v))); };
+			uint8_t* o = &gVisBg[((size_t)y * VIS_W + x) * 4];
+			o[0] = cv(br + gVisColA[0] * mixA + gVisColB[0] * mixB);
+			o[1] = cv(bg + gVisColA[1] * mixA + gVisColB[1] * mixB);
+			o[2] = cv(bb + gVisColA[2] * mixA + gVisColB[2] * mixB);
+			o[3] = 255;
+		}
+	}
+}
+
+static bool visUpdatePalette()
+{
+	if (gVisVideoId.empty()) return false;
+	const ThumbImage* img = gThumbs.smallImage(gVisVideoId);
+	if (!img) img = gThumbs.bigImage(gVisVideoId);
+	if (img && gVisPaletteId == gVisVideoId && gVisPaletteFromThumb) return false;
+	if (img)
+	{
+		uint8_t a[3], b[3];
+		if (visPaletteFromImage(*img, a, b))
+		{
+			if (!gVisPaletteFromThumb || gVisPaletteId != gVisVideoId || memcmp(a, gVisColA, 3) || memcmp(b, gVisColB, 3))
+			{
+				memcpy(gVisColA, a, 3);
+				memcpy(gVisColB, b, 3);
+				gVisPaletteId = gVisVideoId;
+				gVisPaletteFromThumb = true;
+				visBuildBackground();
+				return true;
+			}
+		}
+	}
+	if (gVisPaletteId != gVisVideoId)
+	{
+		visFallbackPalette(gVisVideoId, gVisColA, gVisColB);
+		gVisPaletteId = gVisVideoId;
+		gVisPaletteFromThumb = false;
+		visBuildBackground();
+		return true;
+	}
+	return false;
+}
+
+static void musicVisualizerBegin(const std::string& videoId)
+{
+	gVisVideoId = videoId;
+	memset(gVisLevels, 0, sizeof gVisLevels);
+	gVisPaletteId.clear();
+	gVisPaletteFromThumb = false;
+	if (!videoId.empty())
+	{
+		gThumbs.ensureSmall(videoId);
+		visFallbackPalette(videoId, gVisColA, gVisColB);
+		gVisPaletteId = videoId;
+		visBuildBackground();
+	}
+}
+
+static void visDrawFrame()
+{
+	if ((int)gVisBg.size() != VIS_W * VIS_H * 4) visBuildBackground();
+	if ((int)gVisFrame.size() != VIS_W * VIS_H * 4) gVisFrame.resize((size_t)VIS_W * VIS_H * 4);
+	memcpy(gVisFrame.data(), gVisBg.data(), gVisBg.size());
+	const int barW = 3, gap = 4;
+	const int total = VIS_BANDS * barW + (VIS_BANDS - 1) * gap;
+	const int startX = (VIS_W - total) / 2;
+	const float centerY = VIS_H * 0.5f;
+	for (int i = 0; i < VIS_BANDS; i++)
+	{
+		float lvl = std::max(0.0f, std::min(1.0f, gVisLevels[i]));
+		lvl = powf(lvl, 1.15f);
+		float h = 8.0f + (88.0f - 8.0f) * lvl;
+		float x0 = (float)(startX + i * (barW + gap));
+		float halfW = barW * 0.5f, halfH = h * 0.5f;
+		float r = halfW;
+		float t = (float)i / (float)(VIS_BANDS - 1);
+		uint8_t cr = (uint8_t)lroundf(gVisColA[0] * (1.0f - t) + gVisColB[0] * t);
+		uint8_t cg = (uint8_t)lroundf(gVisColA[1] * (1.0f - t) + gVisColB[1] * t);
+		uint8_t cb = (uint8_t)lroundf(gVisColA[2] * (1.0f - t) + gVisColB[2] * t);
+		cr = (uint8_t)std::min(255, (int)cr + 10);
+		cg = (uint8_t)std::min(255, (int)cg + 10);
+		cb = (uint8_t)std::min(255, (int)cb + 10);
+		int xMin = (int)floorf(x0 - 1.0f), xMax = (int)ceilf(x0 + barW + 1.0f);
+		int yMin = (int)floorf(centerY - halfH - 1.0f), yMax = (int)ceilf(centerY + halfH + 1.0f);
+		xMin = std::max(0, xMin); xMax = std::min(VIS_W - 1, xMax);
+		yMin = std::max(0, yMin); yMax = std::min(VIS_H - 1, yMax);
+		for (int py = yMin; py <= yMax; py++)
+		{
+			for (int px = xMin; px <= xMax; px++)
+			{
+				float cx = ((float)px + 0.5f) - (x0 + halfW);
+				float cy = ((float)py + 0.5f) - centerY;
+				float qx = fabsf(cx);
+				float qy = fabsf(cy) - std::max(0.0f, halfH - r);
+				float ax = std::max(qx, 0.0f), ay = std::max(qy, 0.0f);
+				float d = sqrtf(ax * ax + ay * ay) + std::min(std::max(qx, qy), 0.0f) - r;
+				if (d > 0.5f) continue;
+				uint8_t* o = &gVisFrame[((size_t)py * VIS_W + px) * 4];
+				float a = std::max(0.0f, std::min(1.0f, 0.5f - d));
+				o[0] = (uint8_t)lroundf(o[0] * (1.0f - a) + cr * a);
+				o[1] = (uint8_t)lroundf(o[1] * (1.0f - a) + cg * a);
+				o[2] = (uint8_t)lroundf(o[2] * (1.0f - a) + cb * a);
+				o[3] = 255;
+			}
+		}
+	}
+}
+
+static bool visEnsureSpectrumFbo()
+{
+	if (gVisSpecFbo && gVisSpecGlTex) return true;
+	if (!gTop || !gGl || !shortsGlLoad()) return false;
+	SDL_GL_MakeCurrent(gTop, gGl);
+	p_sglGenTextures(1, &gVisSpecGlTex);
+	p_sglBindTexture(SGL_TEXTURE_2D, gVisSpecGlTex);
+	p_sglTexParameteri(SGL_TEXTURE_2D, SGL_TEXTURE_MIN_FILTER, SGL_LINEAR);
+	p_sglTexParameteri(SGL_TEXTURE_2D, SGL_TEXTURE_MAG_FILTER, SGL_LINEAR);
+	p_sglTexParameteri(SGL_TEXTURE_2D, SGL_TEXTURE_WRAP_S, SGL_CLAMP_TO_EDGE);
+	p_sglTexParameteri(SGL_TEXTURE_2D, SGL_TEXTURE_WRAP_T, SGL_CLAMP_TO_EDGE);
+	p_sglTexImage2D(SGL_TEXTURE_2D, 0, SGL_RGBA, VIS_SPEC_W, VIS_SPEC_H, 0, SGL_RGBA, SGL_UNSIGNED_BYTE, nullptr);
+	p_sglGenFramebuffers(1, &gVisSpecFbo);
+	p_sglBindFramebuffer(SGL_FRAMEBUFFER, gVisSpecFbo);
+	p_sglFramebufferTexture2D(SGL_FRAMEBUFFER, SGL_COLOR_ATTACHMENT0, SGL_TEXTURE_2D, gVisSpecGlTex, 0);
+	SglUint status = p_sglCheckFramebufferStatus(SGL_FRAMEBUFFER);
+	p_sglBindFramebuffer(SGL_FRAMEBUFFER, 0);
+	if (status != SGL_FRAMEBUFFER_COMPLETE)
+	{
+		btLog("visualizer: spectrum FBO incomplete status=0x%x", status);
+		if (gVisSpecFbo) p_sglDeleteFramebuffers(1, &gVisSpecFbo);
+		if (gVisSpecGlTex) p_sglDeleteTextures(1, &gVisSpecGlTex);
+		gVisSpecFbo = gVisSpecGlTex = 0;
+		return false;
+	}
+	gVisSpecPixels.assign((size_t)VIS_SPEC_W * VIS_SPEC_H * 4, 0);
+	return true;
+}
+
+static bool visGrabSpectrum(bool block)
+{
+	if (!visEnsureSpectrumFbo()) return false;
+	SDL_GL_MakeCurrent(gTop, gGl);
+	p_sglBindFramebuffer(SGL_FRAMEBUFFER, gVisSpecFbo);
+	int rc = gPlayer.renderFrameToFbo(gVisSpecFbo, VIS_SPEC_W, VIS_SPEC_H, block);
+	p_sglBindFramebuffer(SGL_FRAMEBUFFER, gVisSpecFbo);
+	if (rc >= 0)
+		p_sglReadPixels(0, 0, VIS_SPEC_W, VIS_SPEC_H, SGL_RGBA, SGL_UNSIGNED_BYTE, gVisSpecPixels.data());
+	p_sglBindFramebuffer(SGL_FRAMEBUFFER, 0);
+	if (rc < 0) return false;
+	float col[VIS_SPEC_W] = {0};
+	for (int x = 0; x < VIS_SPEC_W; x++)
+	{
+		float sum = 0;
+		for (int y = 0; y < VIS_SPEC_H; y++)
+		{
+			const uint8_t* q = &gVisSpecPixels[((size_t)y * VIS_SPEC_W + x) * 4];
+			int v = std::max(q[0], std::max(q[1], q[2]));
+			sum += (float)v / 255.0f;
+		}
+		col[x] = sum / (float)VIS_SPEC_H;
+	}
+	for (int b = 0; b < VIS_BANDS; b++)
+	{
+		int c0 = b * VIS_SPEC_COLS / VIS_BANDS;
+		int c1 = (b + 1) * VIS_SPEC_COLS / VIS_BANDS;
+		if (c1 <= c0) c1 = c0 + 1;
+		float sum = 0, mx = 0;
+		for (int x = c0; x < c1 && x < VIS_SPEC_COLS; x++) { sum += col[x]; mx = std::max(mx, col[x]); }
+		float v = (sum / (float)std::max(1, c1 - c0)) * 0.6f + mx * 0.4f;
+		// Expand the useful showfreqs range: quiet detail falls to the baseline and only strong
+		// peaks reach the top, so bars stay lively instead of sitting near maximum.
+		float target = std::max(0.0f, std::min(1.0f, (v - 0.36f) / 0.56f));
+		float cur = gVisLevels[b];
+		float a = target > cur ? 0.70f : 0.28f;
+		gVisLevels[b] = cur + (target - cur) * a;
+		if (gVisLevels[b] < 0.02f) gVisLevels[b] = 0;
+	}
+	return true;
+}
+
+static void renderMusicVisualizer(bool force)
+{
+	if (!gTop || !gGl) return;
+	SDL_GL_MakeCurrent(gTop, gGl);
+	bool paletteChanged = visUpdatePalette();
+	bool due = force || gPlayer.frameDue();
+	if (due) visGrabSpectrum(!force);
+	if (!due && !paletteChanged) return;
+	visDrawFrame();
+	topGlShowRGBA(gVisFrame.data(), VIS_W, VIS_H);
+	SDL_GL_SwapWindow(gTop);
+	gPlayer.reportSwap();
+}
+
 static void drawBottom()
 {
 	gFrameHints.clear();
@@ -7208,6 +8619,11 @@ static void renderVideo(bool force)
 {
 	if (!gTop || !gGl) return;
 	if (gPlayer.audioOnly()) return;
+	if (gPlayer.visualizer())
+	{
+		renderMusicVisualizer(force);
+		return;
+	}
 	SDL_GL_MakeCurrent(gTop, gGl);
 	int w = 0, h = 0;
 	SDL_GL_GetDrawableSize(gTop, &w, &h);
@@ -7352,7 +8768,10 @@ static void openQualityMenu()
 	if (gState != ST_PLAYING) return;
 	if (gOfflinePlayback)
 	{
-		sbToastSet("Offline copy plays at " + std::to_string(gOfflineQuality) + "p", 2000);
+		if (gOfflineVideoPath.empty())
+			sbToastSet("Saved music plays offline", 2000);
+		else
+			sbToastSet("Offline copy plays at " + std::to_string(gOfflineQuality) + "p", 2000);
 		return;
 	}
 	gQualityMenu = true;
@@ -7410,22 +8829,39 @@ static void triggerPlay()
 		m.videoUrl = gOfflineVideoPath;
 		m.audioUrl = gOfflineAudioPath;
 		struct stat vs, as;
-		if (m.videoUrl.empty() || stat(m.videoUrl.c_str(), &vs) != 0 || !S_ISREG(vs.st_mode) || vs.st_size <= 0)
+		if (m.videoUrl.empty())
 		{
-			gState = ST_ERROR;
-			gErrorMsg = "Saved video file is missing. Go back and download it again.";
-			gBottomDirty = true;
-			btLog("offline: missing video file for %s", m.videoId.c_str());
-			return;
+			// Music-only download: play the saved audio file as the primary local file.
+			if (m.audioUrl.empty() || stat(m.audioUrl.c_str(), &as) != 0 || !S_ISREG(as.st_mode) || as.st_size <= 0)
+			{
+				gState = ST_ERROR;
+				gErrorMsg = "Saved music file is missing. Go back and download it again.";
+				gBottomDirty = true;
+				btLog("offline: missing music file for %s", m.videoId.c_str());
+				return;
+			}
+			m.videoUrl = m.audioUrl;
+			m.audioUrl.clear();
 		}
-		if (!m.audioUrl.empty() &&
-		    (stat(m.audioUrl.c_str(), &as) != 0 || !S_ISREG(as.st_mode) || as.st_size <= 0))
+		else
 		{
-			gState = ST_ERROR;
-			gErrorMsg = "Saved audio file is missing. Go back and download it again.";
-			gBottomDirty = true;
-			btLog("offline: missing audio file for %s", m.videoId.c_str());
-			return;
+			if (stat(m.videoUrl.c_str(), &vs) != 0 || !S_ISREG(vs.st_mode) || vs.st_size <= 0)
+			{
+				gState = ST_ERROR;
+				gErrorMsg = "Saved video file is missing. Go back and download it again.";
+				gBottomDirty = true;
+				btLog("offline: missing video file for %s", m.videoId.c_str());
+				return;
+			}
+			if (!m.audioUrl.empty() &&
+			    (stat(m.audioUrl.c_str(), &as) != 0 || !S_ISREG(as.st_mode) || as.st_size <= 0))
+			{
+				gState = ST_ERROR;
+				gErrorMsg = "Saved audio file is missing. Go back and download it again.";
+				gBottomDirty = true;
+				btLog("offline: missing audio file for %s", m.videoId.c_str());
+				return;
+			}
 		}
 		gSbSkip.clearVideo(true);
 		gSbSkip.setMaster(false);
@@ -7488,7 +8924,11 @@ static void triggerPlay()
 
 static void startPlayback(const ResolvedMedia& m, double startPos)
 {
+	// A new video always starts in Fit; quality/stream refresh for the same video keeps the chosen mode.
+	bool keepFill = (gState == ST_RESOLVING && !m.videoId.empty() && gMedia.videoId == m.videoId);
+	bool musicOnly = gOfflinePlayback && gOfflineVideoPath.empty() && !gOfflineAudioPath.empty();
 	gMedia = m;
+	if (!keepFill) gVideoFill = false;
 	gMediaLoaded = false;
 	gPendingSeek = startPos > 0.5 ? startPos : 0;
 	gState = ST_PLAYING;
@@ -7505,11 +8945,26 @@ static void startPlayback(const ResolvedMedia& m, double startPos)
 	gPlayRelSel = 0;
 	gPlayRelTop = 0;
 	recordHistory(m.videoId, m.title, m.uploader, m.duration);
+	if (gKidsMode)
+		kidsHistoryStart(m.videoId, kidsLookupChannelId(m.videoId), kidsLookupCategoryId(m.videoId), m.duration);
 	if (gBench) gLastBenchMs = btNowMs();
+	gPlayer.setFillMode(gVideoFill);
+	if (musicOnly) musicVisualizerBegin(m.videoId);
+	bool visOk = gPlayer.setVisualizer(musicOnly);
 	if (!gPlayer.load(m.videoUrl, m.audioUrl))
 	{
 		gState = ST_ERROR;
 		gErrorMsg = std::string("Could not start playback: ") + gHttp.takeLastError();
+	}
+	else if (musicOnly && !visOk)
+	{
+		// If the filter graph could not be applied, fall back to the clean audio-only screen.
+		gPlayer.setAudioOnly(true);
+		gTopArtShown = "#audioonly";
+		clearTopScreen();
+		gTopChromeKey.clear();
+		gTopOverlayDirty = true;
+		gVideoNeedsRedraw = false;
 	}
 	gBottomDirty = true;
 }
@@ -7563,6 +9018,7 @@ static void refreshStream(const std::string& why, bool markRetry)
 static void stopPlayback()
 {
 	bool offline = gOfflinePlayback;
+	if (gKidsMode) kidsHistoryFinish(gPlayer.position());
 	if (!offline) gWatch.finish(gPlayer.position());
 	gPlayer.stop();
 	clearTopScreen();
@@ -7596,6 +9052,7 @@ static void backToIdle()
 	if (gExtractor.status() == Extractor::Status::Running) gExtractor.cancel();
 	if (gState == ST_PLAYING)
 	{
+		if (gKidsMode) kidsHistoryFinish(gPlayer.position());
 		if (!gOfflinePlayback) gWatch.finish(gPlayer.position());
 		gPlayer.stop();
 	}
@@ -7949,6 +9406,8 @@ static void enterShortsMode(const std::string& seedVideoId)
 	gShortsReturnState = ret;
 	if (gExtractor.status() == Extractor::Status::Running) gExtractor.cancel();
 	gPlayer.stop();
+	gPlayer.setFillMode(false);
+	gPlayer.setVisualizer(false);
 	shortsSwapCleanup();
 	gPlayer.setVideoRotate(gShortsVideoOnBottom ? 0 : gShortsRot);
 	gPlayer.setLoopFile(true);
@@ -8026,6 +9485,8 @@ static void exitShortsMode()
 	gShortsPrefetch.stop();
 	if (gExtractor.status() == Extractor::Status::Running) gExtractor.cancel();
 	gPlayer.stop();
+	gPlayer.setFillMode(false);
+	gPlayer.setVisualizer(false);
 	gPlayer.setLoopFile(false);
 	gPlayer.setVideoRotate(0);
 	gPlayer.setPaused(false);
@@ -8562,6 +10023,7 @@ static void processExtractor()
 
 static void failPlayback(const std::string& msg)
 {
+	if (gKidsMode) kidsHistoryFinish(gPlayer.position());
 	if (!gOfflinePlayback) gWatch.finish(gPlayer.position());
 	gPlayer.stop();
 	clearTopScreen();
@@ -8667,6 +10129,7 @@ static void processPlayerEvents()
 			}
 			else
 			{
+				if (gKidsMode) kidsHistoryFinish(pos);
 				if (!gOfflinePlayback) gWatch.finish(pos);
 				gState = ST_ENDED;
 				gBottomDirty = true;
@@ -8816,7 +10279,7 @@ static bool activeSelAtBottom()
 	case ST_YOU: { int n = gKidsMode ? 2 : (gAuth.signedIn() ? 4 : 3); return gYouSel >= n - 1; }
 	case ST_LIBRARY: { const auto& v = activeLibrary(); return v.empty() || gLibSel >= (int)v.size() - 1; }
 	case ST_PLAYLIST: { const auto& v = gPlaylistItems.page.items; return v.empty() || gPlaylistSel >= (int)v.size() - 1; }
-	case ST_DOWNLOADS: return gDlItems.empty() || gDownloadsSel >= (int)gDlItems.size() - 1;
+	case ST_DOWNLOADS: { int n = downloadVisibleCountForTab(gDownloadsTab); return n <= 0 || gDownloadsSel >= n - 1; }
 	default: return false;
 	}
 }
@@ -8992,6 +10455,23 @@ static void pressButton(int b)
 	}
 	else if (gState == ST_SB_SETTINGS)
 	{
+		if (gKidsCatsOpen)
+		{
+			int n = 0;
+			kidsCategoryCatalog(gPrefKidsLevel, &n);
+			if (b == LB_UP) { if (gKidsCatSel >= 2) gKidsCatSel -= 2; }
+			else if (b == LB_DOWN) { if (gKidsCatSel + 2 < n) gKidsCatSel += 2; }
+			else if (b == LB_LEFT) { if ((gKidsCatSel & 1) != 0) gKidsCatSel--; }
+			else if (b == LB_RIGHT) { if ((gKidsCatSel & 1) == 0 && gKidsCatSel + 1 < n) gKidsCatSel++; }
+			else if (b == LB_A || b == LB_START) kidsToggleCategoryAt(gKidsCatSel);
+			else if (b == LB_Y) kidsResetCategoriesToDefaults();
+			else if (b == LB_X) kidsClearActivityAction();
+			else if (b == LB_B) { gKidsCatsOpen = false; }
+			else if (b == LB_L) { gKidsCatsOpen = false; settingsTabSet(gSettingsTab - 1); }
+			else if (b == LB_R) { gKidsCatsOpen = false; settingsTabSet(gSettingsTab + 1); }
+			gBottomDirty = true;
+			return;
+		}
 		if (b == LB_L) settingsTabSet(gSettingsTab - 1);
 		else if (b == LB_R) settingsTabSet(gSettingsTab + 1);
 		else if (b == LB_B || b == LB_X) sbCloseSettings();
@@ -9125,6 +10605,14 @@ static void pressButton(int b)
 	}
 	else if (gState == ST_DETAILS)
 	{
+		if (gDlDialogOpen)
+		{
+			if (b == LB_UP) { gDlDialogSel = (gDlDialogSel + DOWNLOAD_DIALOG_OPTIONS - 1) % DOWNLOAD_DIALOG_OPTIONS; gBottomDirty = true; }
+			else if (b == LB_DOWN) { gDlDialogSel = (gDlDialogSel + 1) % DOWNLOAD_DIALOG_OPTIONS; gBottomDirty = true; }
+			else if (b == LB_A || b == LB_START) confirmDownloadDialog();
+			else if (b == LB_B) cancelDownloadDialog();
+			return;
+		}
 		if (b == LB_UP) moveActiveSel(-1);
 		else if (b == LB_DOWN) moveActiveSel(1);
 		else if (b == LB_A || b == LB_START) playVideoFromDetails();
@@ -9266,6 +10754,8 @@ static void pressButton(int b)
 	{
 		if (b == LB_UP) moveActiveSel(-1);
 		else if (b == LB_DOWN) moveActiveSel(1);
+		else if (b == LB_LEFT) selectDownloadsTab(gDownloadsTab - 1);
+		else if (b == LB_RIGHT) selectDownloadsTab(gDownloadsTab + 1);
 		else if (b == LB_A || b == LB_START) activateDownloadItem();
 		else if (b == LB_X) deleteDownloadAt(gDownloadsSel);
 		else if (b == LB_B) navBackOrHome();
@@ -9409,6 +10899,9 @@ static void handleHit(const Hit& hit, int clickX)
 	case HA_AUDIO_ONLY:
 		if (gState == ST_PLAYING) toggleAudioOnly();
 		break;
+	case HA_VIDEO_ASPECT:
+		if (gState == ST_PLAYING && !gShortsMode) setVideoFillMode(hit.value != 0);
+		break;
 	case HA_OPEN_LIBRARY:
 		if (isBrowsingState(gState)) openLibrary();
 		break;
@@ -9420,6 +10913,22 @@ static void handleHit(const Hit& hit, int clickX)
 		break;
 	case HA_DETAILS_DOWNLOAD:
 		if (gState == ST_DETAILS && !gKidsMode) downloadFromDetails();
+		break;
+	case HA_DL_OPTION:
+		if (gState == ST_DETAILS && gDlDialogOpen && hit.value >= 0 && hit.value < DOWNLOAD_DIALOG_OPTIONS)
+		{
+			gDlDialogSel = hit.value;
+			gBottomDirty = true;
+		}
+		break;
+	case HA_DL_CONFIRM:
+		if (gState == ST_DETAILS && gDlDialogOpen) confirmDownloadDialog();
+		break;
+	case HA_DL_CANCEL:
+		if (gState == ST_DETAILS && gDlDialogOpen) cancelDownloadDialog();
+		break;
+	case HA_DOWNLOAD_TAB:
+		if (gState == ST_DOWNLOADS && !gKidsMode) selectDownloadsTab(hit.value);
 		break;
 	case HA_DOWNLOAD_DELETE:
 		if (gState == ST_DOWNLOADS && !gKidsMode) deleteDownloadAt(hit.value);
@@ -9517,11 +11026,26 @@ static void handleHit(const Hit& hit, int clickX)
 	case HA_KIDS_SEARCH:
 		if (gState == ST_SB_SETTINGS && gSettingsTab == 4) { gKidsSel = 2; kidsToggleSearch(); }
 		break;
+	case HA_KIDS_CATEGORIES:
+		if (gState == ST_SB_SETTINGS && gSettingsTab == 4) { gKidsSel = 3; kidsOpenCategoriesPage(); }
+		break;
+	case HA_KIDS_CAT_TOGGLE:
+		if (gState == ST_SB_SETTINGS && gKidsCatsOpen) { gKidsCatSel = hit.value; kidsToggleCategoryAt(hit.value); }
+		break;
+	case HA_KIDS_CAT_DEFAULTS:
+		if (gState == ST_SB_SETTINGS && gKidsCatsOpen) kidsResetCategoriesToDefaults();
+		break;
+	case HA_KIDS_CAT_CLEAR:
+		if (gState == ST_SB_SETTINGS && gKidsCatsOpen) kidsClearActivityAction();
+		break;
+	case HA_KIDS_CAT_BACK:
+		if (gState == ST_SB_SETTINGS && gKidsCatsOpen) { gKidsCatsOpen = false; gBottomDirty = true; }
+		break;
 	case HA_KIDS_PIN_CHANGE:
-		if (gState == ST_SB_SETTINGS && gSettingsTab == 4) { gKidsSel = 3; kidsStartPinChange(); }
+		if (gState == ST_SB_SETTINGS && gSettingsTab == 4) { gKidsSel = 4; kidsStartPinChange(); }
 		break;
 	case HA_KIDS_PIN_REMOVE:
-		if (gState == ST_SB_SETTINGS && gSettingsTab == 4) { gKidsSel = 4; kidsStartPinRemove(); }
+		if (gState == ST_SB_SETTINGS && gSettingsTab == 4) { gKidsSel = 5; kidsStartPinRemove(); }
 		break;
 	case HA_KIDS_BACK:
 		if (gState == ST_SB_SETTINGS && gSettingsTab == 4) sbCloseSettings();
@@ -9737,9 +11261,30 @@ static void handleTouchDown(int x, int y)
 {
 	gTouchDrag = false;
 	gTouchMoved = false;
+	gTouchHoriz = false;
 	gTouchHasPending = false;
 	gTouchAccum = 0;
+	gTouchAccumX = 0;
 	gTouchLastY = y;
+	gTouchLastX = x;
+	if (gState == ST_HOME && gPinPurpose == PIN_NONE && y >= 42 && y < 78)
+	{
+		// Horizontal category strip: tap selects a chip, drag scrolls it with a peek of the next chip.
+		gTouchDrag = true;
+		gTouchHoriz = true;
+		gHomeChipDragging = true;
+		for (auto it = gHits.rbegin(); it != gHits.rend(); ++it)
+		{
+			const SDL_Rect& r = it->r;
+			if (it->action == HA_TOPIC && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+			{
+				gTouchPending = *it;
+				gTouchHasPending = true;
+				break;
+			}
+		}
+		return;
+	}
 	for (auto it = gHits.rbegin(); it != gHits.rend(); ++it)
 	{
 		const SDL_Rect& r = it->r;
@@ -9762,8 +11307,22 @@ static void handleTouchDown(int x, int y)
 
 static void handleTouchMove(int x, int y)
 {
-	(void)x;
 	if (!gTouchDrag) return;
+	if (gTouchHoriz)
+	{
+		int dx = x - gTouchLastX;
+		gTouchLastX = x;
+		if (dx == 0) return;
+		gTouchAccumX += dx;
+		if (!gTouchMoved && std::abs(gTouchAccumX) >= 8) gTouchMoved = true;
+		if (!gTouchMoved) return;
+		long long maxScroll = homeChipMaxScroll();
+		gHomeChipScroll = std::max(0LL, std::min(maxScroll, gHomeChipScroll - (long long)gTouchAccumX));
+		gTouchAccumX = 0;
+		gBottomDirty = true;
+		return;
+	}
+	(void)x;
 	int dy = y - gTouchLastY;
 	gTouchLastY = y;
 	if (dy == 0) return;
@@ -9777,15 +11336,38 @@ static void handleTouchMove(int x, int y)
 
 static void handleTouchUp(int x, int y)
 {
+	if (gTouchDrag && gTouchHoriz)
+	{
+		gHomeChipDragging = false;
+		if (!gTouchMoved && gTouchHasPending)
+		{
+			const SDL_Rect& r = gTouchPending.r;
+			if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) handleHit(gTouchPending, x);
+		}
+		else if (gTouchMoved)
+		{
+			homeChipSnap();
+			gBottomDirty = true;
+		}
+		gTouchDrag = false;
+		gTouchHoriz = false;
+		gTouchHasPending = false;
+		gTouchMoved = false;
+		gTouchAccum = 0;
+		gTouchAccumX = 0;
+		return;
+	}
 	if (gTouchDrag && gTouchHasPending && !gTouchMoved)
 	{
 		const SDL_Rect& r = gTouchPending.r;
 		if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) handleHit(gTouchPending, x);
 	}
 	gTouchDrag = false;
+	gTouchHoriz = false;
 	gTouchHasPending = false;
 	gTouchMoved = false;
 	gTouchAccum = 0;
+	gTouchAccumX = 0;
 }
 
 // ---------- SDL callbacks ----------
@@ -9871,6 +11453,16 @@ static void autoUiRun(const std::string& a)
 			handleTouchUp(x, y);
 		}
 	}
+	else if (a.compare(0, 6, "swipe:") == 0)
+	{
+		int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+		if (sscanf(a.c_str() + 6, "%d:%d:%d:%d", &x1, &y1, &x2, &y2) == 4)
+		{
+			handleTouchDown(x1, y1);
+			for (int i = 1; i <= 8; i++) handleTouchMove(x1 + (x2 - x1) * i / 8, y1 + (y2 - y1) * i / 8);
+			handleTouchUp(x2, y2);
+		}
+	}
 	else if (a.compare(0, 7, "button:") == 0)
 	{
 		int b = autoButtonByName(a.substr(7));
@@ -9943,6 +11535,7 @@ int main(int argc, char** argv)
 	gLidGuard.configure(gStateDir);
 	gLidGuard.recover();
 	sbLoadSettings();
+	kidsValidateCatalog();
 	btLog("sb: prefs skip=%d categories=0x%02x", gSbPrefEnabled ? 1 : 0, gSbPrefMask);
 	pollBananaOsd(0); // remember the existing /run/banana/osd stamp so old levels are ignored
 	gYt.setAuth(&gAuth);
@@ -9955,6 +11548,8 @@ int main(int argc, char** argv)
 	syncDownloadList();
 	gDlSeenVersion = gDl.version();
 	gProfile.init(gAppRoot, gStateDir);
+	gKidsFeed.init(gAppRoot, gStateDir);
+	gKidsFeedSeenVer = gKidsFeed.version();
 	gProfileSeenVersion = gProfile.version();
 	gProfileRecSeenVersion = gProfile.recVersion();
 	gProfileUiSeenVersion = gProfile.uiVersion();
@@ -10333,6 +11928,7 @@ int main(int argc, char** argv)
 		if (gState == ST_PLAYING && gMediaLoaded && !gKidsMode && !gOfflinePlayback)
 			gWatch.progress(gPlayer.position(), !gPlayer.paused() && !gPlayer.buffering());
 		gProfile.poll(gState == ST_IMPORT);
+		kidsPollFeed();
 		if (!gShortsMode) refreshBrowsePoll();
 		shortsPollServices();
 		commentsPollNormal();
@@ -10894,12 +12490,14 @@ int main(int argc, char** argv)
 		}
 	}
 
+	if (gKidsMode) kidsHistoryFinish(gPlayer.position());
 	gLidGuard.release(lidClosedNow());
 	btLog("bananatube: shutting down");
 	int finalCode = gExitCode ? gExitCode : rc;
 	if (gShortsMode) exitShortsMode();
 	if (gState == ST_PLAYING || (gState == ST_SB_SETTINGS && gSbReturnState == ST_PLAYING))
 		if (!gKidsMode && !gOfflinePlayback) gWatch.finish(gPlayer.position());
+	gKidsFeed.shutdown();
 	gProfile.shutdown();
 	gDl.shutdown();
 	gUpdater.shutdown();

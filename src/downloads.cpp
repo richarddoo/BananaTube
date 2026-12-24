@@ -184,9 +184,11 @@ void DownloadService::init(const std::string& appRoot, const std::string& stateD
 	appRoot_ = appRoot;
 	stateDir_ = stateDir;
 	downloadsDir_ = stateDir_ + "/downloads";
+	musicDir_ = downloadsDir_ + "/music";
 	indexTemp_ = stateDir_ + "/downloads.tsv.tmp";
 	dlEnsureParents(stateDir_);
 	dlEnsureParents(downloadsDir_);
+	dlEnsureParents(musicDir_);
 	size_t saved = 0;
 	{
 		std::lock_guard<std::mutex> g(m_);
@@ -214,10 +216,31 @@ void DownloadService::init(const std::string& appRoot, const std::string& stateD
 				if (!btValidVideoId(id)) continue;
 				bool known = false;
 				for (const auto& it : items_)
-					if (it.videoId == id) { known = true; break; }
+					if (it.videoId == id && it.kind == DownloadKind::Video) { known = true; break; }
 				if (!known) unlink((downloadsDir_ + "/" + n).c_str());
 			}
 			closedir(d);
+		}
+		if (DIR* md = opendir(musicDir_.c_str()))
+		{
+			while (dirent* e = readdir(md))
+			{
+				std::string n = e->d_name;
+				if (n.size() > 5 && n.compare(n.size() - 5, 5, ".part") == 0)
+				{
+					unlink((musicDir_ + "/" + n).c_str());
+					continue;
+				}
+				bool mfile = n.size() == 15 && n.compare(11, 4, ".m4a") == 0;
+				if (!mfile) continue;
+				std::string id = n.substr(0, 11);
+				if (!btValidVideoId(id)) continue;
+				bool known = false;
+				for (const auto& it : items_)
+					if (it.videoId == id && it.kind == DownloadKind::Music) { known = true; break; }
+				if (!known) unlink((musicDir_ + "/" + n).c_str());
+			}
+			closedir(md);
 		}
 		unlink((stateDir_ + "/downloads.tsv.tmp").c_str());
 		inited_ = true;
@@ -311,25 +334,36 @@ void DownloadService::loadIndexLocked()
 		const std::string& id = fields[0];
 		if (!btValidVideoId(id)) continue;
 		int quality = atoi(fields[2].c_str());
-		if (quality != 360 && quality != 480 && quality != 720) quality = 480;
+		DownloadKind kind = (quality == 0) ? DownloadKind::Music : DownloadKind::Video;
+		if (kind == DownloadKind::Video && quality != 360 && quality != 480 && quality != 720) quality = 480;
 		long long storedBytes = atoll(fields[3].c_str());
 		DownloadEntry e;
 		e.videoId = id;
 		e.duration = fields[1];
-		e.quality = quality;
+		e.kind = kind;
+		e.quality = kind == DownloadKind::Music ? 0 : quality;
 		e.title = fields[4].empty() ? id : fields[4];
 		e.channel = fields[5];
-		e.videoPath = downloadsDir_ + "/" + id + ".v.mp4";
-		e.audioPath = downloadsDir_ + "/" + id + ".a.m4a";
 		struct stat vs, as;
-		if (stat(e.videoPath.c_str(), &vs) != 0 || !S_ISREG(vs.st_mode) || vs.st_size <= 0) continue;
-		// Muxed single-file downloads legitimately have no separate audio file.
-		if (stat(e.audioPath.c_str(), &as) == 0 && S_ISREG(as.st_mode) && as.st_size > 0)
-			e.bytes = (long long)vs.st_size + (long long)as.st_size;
+		if (kind == DownloadKind::Music)
+		{
+			e.audioPath = musicDir_ + "/" + id + ".m4a";
+			if (stat(e.audioPath.c_str(), &as) != 0 || !S_ISREG(as.st_mode) || as.st_size <= 0) continue;
+			e.bytes = (long long)as.st_size;
+		}
 		else
 		{
-			e.audioPath.clear();
-			e.bytes = (long long)vs.st_size;
+			e.videoPath = downloadsDir_ + "/" + id + ".v.mp4";
+			e.audioPath = downloadsDir_ + "/" + id + ".a.m4a";
+			if (stat(e.videoPath.c_str(), &vs) != 0 || !S_ISREG(vs.st_mode) || vs.st_size <= 0) continue;
+			// Muxed single-file downloads legitimately have no separate audio file.
+			if (stat(e.audioPath.c_str(), &as) == 0 && S_ISREG(as.st_mode) && as.st_size > 0)
+				e.bytes = (long long)vs.st_size + (long long)as.st_size;
+			else
+			{
+				e.audioPath.clear();
+				e.bytes = (long long)vs.st_size;
+			}
 		}
 		if (e.bytes <= 0) e.bytes = storedBytes;
 		e.bytesDone = e.bytes;
@@ -355,7 +389,8 @@ bool DownloadService::saveIndexLocked()
 	for (const auto& e : items_)
 	{
 		if (e.state != DownloadState::Done || !btValidVideoId(e.videoId)) continue;
-		if (fprintf(f, "%s\t%s\t%d\t%lld\t%s\t%s\n", e.videoId.c_str(), dlSanitize(e.duration).c_str(), e.quality,
+		int q = (e.kind == DownloadKind::Music) ? 0 : e.quality;
+		if (fprintf(f, "%s\t%s\t%d\t%lld\t%s\t%s\n", e.videoId.c_str(), dlSanitize(e.duration).c_str(), q,
 		            e.bytes, dlSanitize(e.title).c_str(), dlSanitize(e.channel).c_str()) < 0)
 		{
 			ok = false;
@@ -381,10 +416,13 @@ bool DownloadService::saveIndexLocked()
 }
 
 bool DownloadService::request(const std::string& videoId, const std::string& title, const std::string& channel,
-                              const std::string& duration, int quality)
+                              const std::string& duration, int quality, DownloadKind kind)
 {
 	if (!btValidVideoId(videoId)) return false;
-	if (quality != 360 && quality != 480 && quality != 720) quality = 480;
+	if (kind == DownloadKind::Music) quality = 0;
+	else if (quality != 360 && quality != 480 && quality != 720) quality = 480;
+	std::string vpath = kind == DownloadKind::Music ? std::string() : (downloadsDir_ + "/" + videoId + ".v.mp4");
+	std::string apath = kind == DownloadKind::Music ? (musicDir_ + "/" + videoId + ".m4a") : (downloadsDir_ + "/" + videoId + ".a.m4a");
 	std::lock_guard<std::mutex> g(m_);
 	if (stop_ || !inited_) return false;
 	for (auto& e : items_)
@@ -393,10 +431,13 @@ bool DownloadService::request(const std::string& videoId, const std::string& tit
 		if (e.state == DownloadState::Done || e.state == DownloadState::Queued || e.state == DownloadState::Resolving ||
 		    e.state == DownloadState::Downloading)
 			return false;
-		// Retry a failed download with a new job token.
+		// Retry a failed download with a new job token; allow choosing a different kind/quality.
 		e.jobId = ++nextJob_;
 		e.state = DownloadState::Queued;
+		e.kind = kind;
 		e.quality = quality;
+		e.videoPath = vpath;
+		e.audioPath = apath;
 		if (!title.empty()) e.title = title;
 		if (!channel.empty()) e.channel = channel;
 		if (!duration.empty()) e.duration = duration;
@@ -405,7 +446,8 @@ bool DownloadService::request(const std::string& videoId, const std::string& tit
 		e.progress = 0;
 		queue_.push_back(Job{videoId, e.jobId});
 		version_.fetch_add(1);
-		btLog("dl: queued %s quality=%dp (retry)", videoId.c_str(), quality);
+		btLog("dl: queued %s %s (retry)", videoId.c_str(),
+		      kind == DownloadKind::Music ? "music" : ("quality=" + std::to_string(quality) + "p").c_str());
 		cv_.notify_one();
 		return true;
 	}
@@ -414,15 +456,17 @@ bool DownloadService::request(const std::string& videoId, const std::string& tit
 	e.title = title.empty() ? videoId : title;
 	e.channel = channel;
 	e.duration = duration;
+	e.kind = kind;
 	e.quality = quality;
 	e.state = DownloadState::Queued;
 	e.jobId = ++nextJob_;
-	e.videoPath = downloadsDir_ + "/" + videoId + ".v.mp4";
-	e.audioPath = downloadsDir_ + "/" + videoId + ".a.m4a";
+	e.videoPath = vpath;
+	e.audioPath = apath;
 	items_.insert(items_.begin(), e);
 	queue_.push_back(Job{videoId, e.jobId});
 	version_.fetch_add(1);
-	btLog("dl: queued %s quality=%dp", videoId.c_str(), quality);
+	btLog("dl: queued %s %s", videoId.c_str(),
+	      kind == DownloadKind::Music ? "music" : ("quality=" + std::to_string(quality) + "p").c_str());
 	cv_.notify_one();
 	return true;
 }
@@ -438,6 +482,7 @@ bool DownloadService::remove(const std::string& videoId)
 		found = true;
 		std::string v = it->videoPath.empty() ? downloadsDir_ + "/" + videoId + ".v.mp4" : it->videoPath;
 		std::string a = it->audioPath.empty() ? downloadsDir_ + "/" + videoId + ".a.m4a" : it->audioPath;
+		std::string m = musicDir_ + "/" + videoId + ".m4a";
 		if (it->state == DownloadState::Done || it->state == DownloadState::Failed || it->state == DownloadState::Queued ||
 		    it->state == DownloadState::Resolving || it->state == DownloadState::Downloading)
 		{
@@ -445,6 +490,9 @@ bool DownloadService::remove(const std::string& videoId)
 			unlink(a.c_str());
 			unlink((v + ".part").c_str());
 			unlink((a + ".part").c_str());
+			unlink(m.c_str());
+			unlink((m + ".part").c_str());
+			cleanupFiles(videoId);
 		}
 		items_.erase(it);
 		break;
@@ -533,6 +581,8 @@ void DownloadService::cleanupFiles(const std::string& id) const
 	unlink((downloadsDir_ + "/" + id + ".a.m4a.part").c_str());
 	unlink((downloadsDir_ + "/" + id + ".v.mp4").c_str());
 	unlink((downloadsDir_ + "/" + id + ".a.m4a").c_str());
+	unlink((musicDir_ + "/" + id + ".m4a.part").c_str());
+	unlink((musicDir_ + "/" + id + ".m4a").c_str());
 }
 
 bool DownloadService::downloadRange(const Job& job, const std::string& url, const std::string& path, long long maxBytes,
@@ -747,10 +797,12 @@ void DownloadService::processJob(const Job& job)
 {
 	const std::string id = job.videoId;
 	int quality = 480;
+	DownloadKind kind = DownloadKind::Video;
 	{
 		DownloadEntry e;
 		if (!currentState(id, job.jobId, &e)) return;
 		quality = e.quality;
+		kind = e.kind;
 	}
 	{
 		std::lock_guard<std::mutex> g(m_);
@@ -768,12 +820,16 @@ void DownloadService::processJob(const Job& job)
 		if (!found) return;
 		version_.fetch_add(1);
 	}
-	btLog("dl: resolving %s quality=%dp", id.c_str(), quality);
+	if (kind == DownloadKind::Music)
+		btLog("dl: resolving %s music (audio only)", id.c_str());
+	else
+		btLog("dl: resolving %s quality=%dp", id.c_str(), quality);
 	long long t0 = btNowMs();
 	std::string lastErr;
 	bool done = false;
 	std::string finalV = downloadsDir_ + "/" + id + ".v.mp4";
-	std::string finalA = downloadsDir_ + "/" + id + ".a.m4a";
+	std::string finalA = kind == DownloadKind::Music ? (musicDir_ + "/" + id + ".m4a") : (downloadsDir_ + "/" + id + ".a.m4a");
+	int resolveQuality = kind == DownloadKind::Music ? 480 : quality;
 
 	for (int attempt = 0; attempt < 2 && !done; attempt++)
 	{
@@ -782,7 +838,7 @@ void DownloadService::processJob(const Job& job)
 		ResolvedMedia media;
 		std::string rerr;
 		long long resolveMs = 0;
-		bool rok = resolve(job, quality, attempt == 0 ? 0 : 1, rerr, media, resolveMs);
+		bool rok = resolve(job, resolveQuality, attempt == 0 ? 0 : 1, rerr, media, resolveMs);
 		if (!isCurrent(id, job.jobId))
 		{
 			cleanupFiles(id);
@@ -799,7 +855,16 @@ void DownloadService::processJob(const Job& job)
 			lastErr = "Live videos can't be downloaded";
 			break;
 		}
-		if (!dlHttps(media.videoUrl) || (!media.audioUrl.empty() && !dlHttps(media.audioUrl)))
+		if (kind == DownloadKind::Music)
+		{
+			if (media.audioUrl.empty() || !dlHttps(media.audioUrl))
+			{
+				lastErr = "No audio-only stream found";
+				if (attempt == 0) continue;
+				break;
+			}
+		}
+		else if (!dlHttps(media.videoUrl) || (!media.audioUrl.empty() && !dlHttps(media.audioUrl)))
 		{
 			lastErr = "No downloadable streams found";
 			break;
@@ -832,30 +897,47 @@ void DownloadService::processJob(const Job& job)
 		long long vbytes = 0, abytes = 0;
 		bool cancelled = false;
 		std::string derr;
-		bool vok = downloadRange(job, media.videoUrl, finalV, kMaxVideoBytes, false, 0, vbytes, derr, cancelled);
-		if (!vok)
+		if (kind == DownloadKind::Music)
 		{
-			cleanupFiles(id);
-			if (cancelled || !isCurrent(id, job.jobId)) return;
-			lastErr = derr.empty() ? "Could not download video" : derr;
-			btLog("dl: video download attempt %d failed for %s: %s", attempt + 1, id.c_str(), lastErr.c_str());
-			if (attempt == 0 && dlRetryableUrlError(lastErr)) continue;
-			break;
-		}
-		if (!media.audioUrl.empty())
-		{
-			bool aok = downloadRange(job, media.audioUrl, finalA, kMaxAudioBytes, true, vbytes, abytes, derr, cancelled);
+			bool aok = downloadRange(job, media.audioUrl, finalA, kMaxAudioBytes, false, 0, abytes, derr, cancelled);
 			if (!aok)
 			{
 				cleanupFiles(id);
 				if (cancelled || !isCurrent(id, job.jobId)) return;
-				lastErr = derr.empty() ? "Could not download audio" : derr;
-				btLog("dl: audio download attempt %d failed for %s: %s", attempt + 1, id.c_str(), lastErr.c_str());
+				lastErr = derr.empty() ? "Could not download music" : derr;
+				btLog("dl: music download attempt %d failed for %s: %s", attempt + 1, id.c_str(), lastErr.c_str());
 				if (attempt == 0 && dlRetryableUrlError(lastErr)) continue;
 				break;
 			}
 		}
-		// Both required files exist (downloadRange renamed .part files); a muxed stream has video only.
+		else
+		{
+			bool vok = downloadRange(job, media.videoUrl, finalV, kMaxVideoBytes, false, 0, vbytes, derr, cancelled);
+			if (!vok)
+			{
+				cleanupFiles(id);
+				if (cancelled || !isCurrent(id, job.jobId)) return;
+				lastErr = derr.empty() ? "Could not download video" : derr;
+				btLog("dl: video download attempt %d failed for %s: %s", attempt + 1, id.c_str(), lastErr.c_str());
+				if (attempt == 0 && dlRetryableUrlError(lastErr)) continue;
+				break;
+			}
+			if (!media.audioUrl.empty())
+			{
+				bool aok = downloadRange(job, media.audioUrl, finalA, kMaxAudioBytes, true, vbytes, abytes, derr, cancelled);
+				if (!aok)
+				{
+					cleanupFiles(id);
+					if (cancelled || !isCurrent(id, job.jobId)) return;
+					lastErr = derr.empty() ? "Could not download audio" : derr;
+					btLog("dl: audio download attempt %d failed for %s: %s", attempt + 1, id.c_str(), lastErr.c_str());
+					if (attempt == 0 && dlRetryableUrlError(lastErr)) continue;
+					break;
+				}
+			}
+		}
+		// Required files exist (downloadRange renamed .part files); a muxed video has video only,
+		// and a Music download has only the audio file under downloads/music.
 		long long total = vbytes + abytes;
 		bool finalOk = false;
 		{
@@ -870,13 +952,16 @@ void DownloadService::processJob(const Job& job)
 				{
 					if (e.videoId != id || e.jobId != job.jobId) continue;
 					e.state = DownloadState::Done;
+					e.kind = kind;
+					e.quality = kind == DownloadKind::Music ? 0 : quality;
 					e.bytes = total;
 					e.bytesDone = total;
 					e.totalBytes = total;
 					e.progress = 100;
 					e.error.clear();
-					e.videoPath = finalV;
-					e.audioPath = media.audioUrl.empty() ? std::string() : finalA;
+					e.videoPath = kind == DownloadKind::Music ? std::string() : finalV;
+					if (kind == DownloadKind::Music) e.audioPath = finalA;
+					else e.audioPath = media.audioUrl.empty() ? std::string() : finalA;
 					if (saveIndexLocked())
 					{
 						version_.fetch_add(1);
@@ -898,7 +983,10 @@ void DownloadService::processJob(const Job& job)
 		}
 		if (finalOk)
 		{
-			btLog("dl: complete %s bytes=%lld quality=%dp in %lld ms", id.c_str(), total, quality, btNowMs() - t0);
+			if (kind == DownloadKind::Music)
+				btLog("dl: complete %s bytes=%lld music in %lld ms", id.c_str(), total, btNowMs() - t0);
+			else
+				btLog("dl: complete %s bytes=%lld quality=%dp in %lld ms", id.c_str(), total, quality, btNowMs() - t0);
 			done = true;
 		}
 		else

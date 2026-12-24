@@ -11,6 +11,7 @@
 #include <vector>
 
 enum class DownloadState { Queued, Resolving, Downloading, Done, Failed };
+enum class DownloadKind { Video, Music };
 
 struct ResolvedMedia;
 
@@ -20,6 +21,7 @@ struct DownloadEntry
 	std::string title;
 	std::string channel;
 	std::string duration;
+	DownloadKind kind = DownloadKind::Video;
 	int quality = 480;
 	DownloadState state = DownloadState::Queued;
 	long long bytes = 0;       // completed size (video + audio)
@@ -42,7 +44,7 @@ public:
 
 	// Starts a download (or retries a failed one). Returns false if already saved or active.
 	bool request(const std::string& videoId, const std::string& title, const std::string& channel, const std::string& duration,
-	             int quality);
+	             int quality, DownloadKind kind = DownloadKind::Video);
 	// Cancels an active/queued download or deletes a saved/failed item and its files.
 	bool remove(const std::string& videoId);
 
@@ -72,7 +74,7 @@ private:
 	bool currentState(const std::string& id, uint64_t jobId, DownloadEntry* out) const;
 	friend struct DownloadCurlCtx;
 
-	std::string appRoot_, stateDir_, downloadsDir_;
+	std::string appRoot_, stateDir_, downloadsDir_, musicDir_;
 	std::string indexTemp_;
 	mutable std::mutex m_;
 	std::condition_variable cv_;

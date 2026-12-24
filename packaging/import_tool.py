@@ -1532,13 +1532,19 @@ def build_recommendations(state_dir):
 
 
 # ---------------------------------------------------------------------------
+# Kids home feed lives in the standalone kids_feed.py helper (minimal imports for fast startup).
+# The `kids` command mode delegates there so existing scripts keep working.
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
 # command line
 # ---------------------------------------------------------------------------
 
 def main():
     args = sys.argv[1:]
     if not args:
-        print('usage: import_tool.py server <stateDir> <statusFile> [parentPid] | recommend <stateDir> [parentPid] | parse <file> <outDir>', file=sys.stderr)
+        print('usage: import_tool.py server <stateDir> <statusFile> [parentPid] | recommend <stateDir> | kids <stateDir> <request.json> <out.tsv> | parse <file> <outDir>', file=sys.stderr)
         return 2
     mode = args[0]
     if mode == 'server' and len(args) >= 3:
@@ -1552,6 +1558,16 @@ def main():
             return 0
         except Exception as e:
             print('recommend failed: %s' % e, file=sys.stderr)
+            return 1
+    if mode == 'kids' and len(args) >= 4:
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import kids_feed
+            res = kids_feed.build_kids_feed(args[1], args[2], args[3])
+            print(json.dumps(res))
+            return 0
+        except Exception as e:
+            print('kids feed failed: %s' % e, file=sys.stderr)
             return 1
     if mode == 'parse' and len(args) >= 3:
         try:

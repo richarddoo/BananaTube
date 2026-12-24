@@ -26,7 +26,8 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 - **Language / UI:** C++17, SDL2, SDL2_ttf (Inter Regular/Bold), SDL_image (thumbnails), system libcurl,
   OpenSSL via system libs for HTTPS, libmpv (FFmpeg/LGPL build) bundled in `BananaTube/lib`.
 - **Panels:** SDL2 KMSDRM gives one window per display; `launch.sh` sets `SDL_KMSDRM_FIRST` to the top
-  connector (`BANANA_TOP`, default `DSI-2`) and keeps `/run/banana/panel-off` as required by `run-port`.
+  connector (`BANANA_TOP`, default `DSI-2`), removes `/run/banana/panel-off` and lights the bottom backlight so
+  bananad does not darken it on wake/lid-open.
 - **State:** `${XDG_CONFIG_HOME:-/data/home/.config}/bananatube/`. The app never stores user state inside the
   app folder, so updates can replace `BananaTube/` safely.
 
@@ -34,16 +35,17 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 
 | Path | Purpose |
 |---|---|
-| `src/main.cpp` | App states, dual-screen UI (Home, Search, Details, Channel, Subscriptions, You, History, Library, Playlist, Downloads, Import, player, Settings, Updates), input, drawing, local history/library/profile views, autotest hooks |
+| `src/main.cpp` | App states, dual-screen UI (Home, Search, Details, Channel, Subscriptions, You, History, Library, Playlist, Downloads, Import, player, Settings, Updates, Kids categories/feed), Music visualizer (64 rounded pill bars from a `showfreqs` FBO, bright thumbnail-derived palette), input, drawing, local history/library/profile views, autotest hooks |
 | `src/youtube.{h,cpp}` | InnerTube metadata client (WEB for search/details/channels; TVHTML5 Bearer for Home/account feeds), continuation paging, parsing, limits |
 | `src/auth.{h,cpp}` | Opt-in Google TV device-code OAuth, token storage/refresh/revoke (`account.conf`) |
 | `src/watchtrack.{h,cpp}` | Signed-in watch-history reporting via TVHTML5 playbackTracking URLs (strict `*.youtube.com` validation on stats hosts) |
-| `src/downloads.{h,cpp}` | Local offline downloads: separate video/audio files in the state folder, HTTPS Range chunks with size/free-space caps, atomic `.part` files, progress/cancel/delete, `downloads.tsv` index |
+| `src/downloads.{h,cpp}` | Local offline downloads: per-download quality/kind (`Video` 360p/480p/720p or audio-only `Music`), separate video/audio files in the state folder (`downloads/` for videos, `downloads/music/` for M4A audio), HTTPS Range chunks with size/free-space caps, atomic `.part` files, progress/cancel/delete, `downloads.tsv` index (quality 0 = Music, backward-compatible with existing video rows) |
 | `src/lidsleep.{h,cpp}` | Lid-sleep guard while playing: writes `lid-restore` note and edits `/data/banana/bananad.conf` only, restores on stop/crash/exit, pokes bananad; lid-switch polling and backlight relight helper |
 | `src/localprofile.{h,cpp}` | Local Takeout profile: `imported_subs.tsv` (sorted), `imported_history.tsv`, `recommended.tsv`; upload-helper process lifecycle, status polling, merge/clear, For You worker |
+| `src/kidsfeed.{h,cpp}` | Kids Home feed helper lifecycle: writes the anonymous request JSON (trusted channel whitelist, categories/buckets incl. `searchOnly`, nonce), spawns `tools/kids_feed.py` with timeout/cancel, logs helper latency, parses and atomically consumes the temporary `kids_feed.tsv` result |
 | `src/extractor.{h,cpp}` | Fast resolver subprocess + yt-dlp fallback (`posix_spawn`, no shell), output parsing, timeouts; optional portrait/Shorts format tier |
 | `src/http_stream.{h,cpp}` | mpv custom stream callback `bthttps://` (256 KiB curl Range requests, HTTPS only) |
-| `src/player.{h,cpp}` | libmpv wrapper, hardened options, render API (video rotation/local paths/loop for Shorts); external audio attached per-file via `loadfile` options so sound and video start together |
+| `src/player.{h,cpp}` | libmpv wrapper, hardened options, render API (video rotation/local paths/loop for Shorts, Fit/Fill `panscan` sizing, Music visualizer `lavfi-complex`/`showfreqs` analysis graph); external audio attached per-file via `loadfile` options so sound and video start together |
 | `src/shorts.{h,cpp}` | Shorts mode services: signed-in TVHTML5 Shorts feed with anonymous fallback + early first-item publish, signed-out seed from local profile (not inserted as an item; generic fallback), rotated-UI D-pad mapping, in-process fast prefetch resolver plus three parallel prefetch workers, audio-first prefetch + bounded video download (1 MiB HTTPS Range chunks, priority order, downloads paused during swipes, cancel/evict/cleanup), read-only comments + on-demand reply threads (bounded in-memory cache) |
 | `src/thumbs.{h,cpp}` | Background thumbnail download/decode/cache |
 | `src/sponsorblock.{h,cpp}`, `src/extras.{h,cpp}` | SponsorBlock skip engine + RYD/DeArrow read-only clients |
@@ -55,7 +57,8 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 | `packaging/launch.sh` | Ports launcher; applies staged updates via a `mktemp` helper copy; lights the bottom backlight and removes `/run/banana/panel-off` so bananad cannot darken it on wake/lid-open; crash-safe `lid_restore` restricted to `/data/banana/bananad.conf` |
 | `packaging/apply-update.py` | Validates/extracts/swaps a staged update ZIP, logs to `update.log`, restarts `launch.sh` |
 | `packaging/extract_fast.py` | Fast anonymous InnerTube resolver (Python stdlib, cached visitor ID): visionOS player client, with anonymous iOS producer fallback for made-for-kids videos; validates stream URLs, HTTPS-only redirects, bounded gzip/response caps |
-| `packaging/import_tool.py` | Local profile helper (Python stdlib): temporary Wi-Fi Takeout upload page/parser (token+Host/Origin checks, ZIP/CSV/JSON/streamed-HTML limits), anonymous For You builder (concurrent Next/RSS requests, gzip, no account token) |
+| `packaging/import_tool.py` | Local profile helper (Python stdlib): temporary Wi-Fi Takeout upload page/parser (token+Host/Origin checks, ZIP/CSV/JSON/streamed-HTML limits), anonymous For You builder (concurrent Next/RSS requests, gzip, no account token); its `kids` CLI mode delegates to `kids_feed.py` for compatibility |
+| `packaging/kids_feed.py` | Standalone minimal-import anonymous Kids Home feed helper: app-supplied trusted channels/categories, local `kids_history.tsv`, up to 8 concurrent channel browse/topic search/watch-next sources (plus 2 related seeds), 4 s HTTP timeout with one retry and 4 s overall deadline, strict channel/duration/Short filtering, search-only buckets for Bluey clips, diversity quotas and nonce rotation |
 | `packaging/BananaTube.sh`, `packaging/BananaTube-icon.png` | Ports entry script and 256×256 BananaOS shelf icon |
 | `tools/build/*.py` | Cross-compile (`build_app.py`), package (`assemble.py`), fetch tools/headers/dev libs |
 
@@ -130,13 +133,14 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
 - The optional `autotest.conf` in the state folder is **inert unless** `BT_AUTOTEST=1` is set in the
   environment. `launch.sh` does not set it in normal builds. With both present it can script a start page
   (`startpage=home|search|input|details|channel|url|subs|history|library|playlist|you|settings|...`), query, video, settings `tab=features|account|updates|kids`,
-  `uiactions=<ms>:<action>,...` (`tap:x:y`, `button:<name>`, `pin:<digits>`, `pinclear`, `pinback`, `pincancel` for Kids mode
+  `uiactions=<ms>:<action>,...` (`tap:x:y`, `swipe:x1:y1:x2:y2`, `button:<name>`, `pin:<digits>`, `pinclear`, `pinback`, `pincancel` for Home strip, Kids mode
   and parent-PIN tests),
   `more=1` to auto-load one continuation page on list tests, playback actions (`actions=<ms>:refresh|pause|tab1|...`), and updater tests:
   - `update=download` — when a newer release is available, download and stage it (then inspect `update/`).
   - `update=install` — download, stage, and exit with code 42 so `launch.sh` applies it and restarts.
 - `BT_DEBUG=1` adds verbose logs (including `http_stream` range diagnostics; account tokens are never
   logged). `BT_MPV_LOG=info` raises mpv's log level.
+
 - Screenshots in `docs/img/` are limited to the screens shown in README (`home.png`, `home-signedin.png`,
   `search.png`, `details.png`, `player.png`, `comments.png`, `you.png`, `shorts.png`, `kids-home.png`,
   `kids-pin.png`). They were captured from the device framebuffer with `startpage=...` autotest pages
@@ -149,13 +153,41 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
   scanline/tearing artifacts, the top-screen video frame for video and Shorts screenshots is captured
   while the player is paused (the bottom UI frame is captured while playing). The signed-out `you.png`
   and `details.png` screenshots (showing Import YouTube and Download controls) were refreshed for the
-  0.9.6 layout; screens that did not visibly change were left as-is.
+  0.9.6 layout. For **0.9.8** the four visibly changed screens were refreshed on the device from a fresh
+  temporary state (signed-out `home.png`, `kids-home.png` showing Recommended first, `player.png` showing
+  the three-row Controls page with Fit | Fill) and the signed-in `home-signedin.png` was refreshed from
+  the normal signed-in Home (no account details in frame; real account/settings/history/library/downloads
+  hashes verified unchanged); screens that did not visibly change were left as-is.
   Landscape screenshots are composed vertically (top screen above bottom screen, 640×960); Shorts
   screenshots are composed in the rotated orientation side by side (left = top panel, right = bottom panel,
   each 480×640, canvas 960×640), showing the **Home** header button on the touchscreen. Signed-out
   screenshots are captured with a temporary `XDG_CONFIG_HOME` state folder so the real account token is
   never moved or read.
 
+
+### Kids feed helper
+
+`packaging/kids_feed.py <stateDir> <request.json> <out.tsv>` (also reachable as `packaging/import_tool.py
+kids <stateDir> <request.json> <out.tsv>`) builds one anonymous Kids Home feed page. It is a standalone helper
+with minimal imports so device startup is fast; the C++ `KidsFeedService` manages the process and cleans up
+its temporary files. The request JSON contains `level`, `mode` (`recommended` or `category`), `category`,
+`nonce`, `limit`, `allowed` (trusted channel IDs for the active level) and `categories` (`id`, `name`,
+`buckets` with `label`, `channels`, optional `queries` and optional `searchOnly`). A `searchOnly` bucket does
+not fetch direct channel uploads; it runs its queries and filters results to the bucket's channel list (used
+for Bluey clips from official Bluey/ABC Kids/CBeebies since the official channel's upload feed is empty).
+
+The helper reads local `kids_history.tsv` for the same level (recency/completion affinity, watched video
+penalties, watch-next seeds), fetches up to 8 channel upload feeds / topic searches plus up to 2 related
+lists over anonymous HTTPS InnerTube WEB requests. Each source runs in a daemon thread; every request has a
+4 s timeout with one 0.15 s retry, and the whole fetch has a 4 s deadline so a stalled source cannot hold the
+feed open. Partial results are used when other sources succeed; if every source fails the helper exits
+non-zero so the app shows a load error instead of an empty category. Every item must match the app-supplied
+channel whitelist with a valid non-live duration and no `#short`; output is balanced across
+categories/buckets/channels with quotas, round-robin and nonce rotation (including category bucket order).
+It writes TSV columns `videoId, title, channel, channelId, duration, views, published, category_id,
+group_label` atomically to `<out.tsv>`. The app validates every returned item against the whitelist again,
+caches non-empty tab feeds in memory for 5 minutes (tab switches are instant; **Y** triggers a fresh load)
+and discards the request/result/log files when the helper finishes, cancels or exits.
 ## Release checklist
 
 1. Bump **both**:

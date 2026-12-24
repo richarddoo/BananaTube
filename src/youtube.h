@@ -26,6 +26,7 @@ struct YtItem
 	double resumeSeconds = 0;
 	std::string subscribers;
 	std::string description;
+	std::string kidsCategory;
 };
 
 struct YtSection

@@ -34,6 +34,12 @@ public:
 	double volume() const { return volumeVal; }
 	bool setAudioOnly(bool on);
 	bool audioOnly() const { return audioOnlyVal; }
+	// Screen fit (letterbox, default) vs fill (zoom/crop to remove black bars) for normal video.
+	bool setFillMode(bool on);
+	bool fillMode() const { return fillModeVal; }
+	// Spectrum analysis visualizer for audio-only Music playback (mpv lavfi-complex).
+	bool setVisualizer(bool on);
+	bool visualizer() const { return visualizerVal; }
 	// Shorts mode helpers: rotate the rendered video clockwise and loop the current file.
 	bool setVideoRotate(int deg);
 	bool setLoopFile(bool on);
@@ -65,4 +71,6 @@ private:
 	int64_t voDropCount = 0, decDropCount = 0;
 	double speedVal = 1.0, volumeVal = 100.0;
 	bool audioOnlyVal = false;
+	bool fillModeVal = false;
+	bool visualizerVal = false;
 };
