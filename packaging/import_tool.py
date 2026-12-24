@@ -1403,9 +1403,134 @@ def load_profile_inputs(state_dir):
     return subs, hist, local
 
 
+def subscription_feed_weights(subs, hist, local):
+    by_id = {}
+    by_title = {}
+    for i, h in enumerate(hist[:160]):
+        cid = h.get('channelId') or ''
+        if valid_channel_id(cid):
+            by_id[cid] = by_id.get(cid, 0.0) + max(1.0, 12.0 - i * 0.08)
+    for i, h in enumerate(local[:60]):
+        ch = (h.get('channel') or '').strip().lower()
+        cid = h.get('channelId') or ''
+        if valid_channel_id(cid):
+            by_id[cid] = by_id.get(cid, 0.0) + max(1.0, 12.0 - i * 0.3)
+        elif ch:
+            by_title[ch] = by_title.get(ch, 0.0) + max(1.0, 13.0 - i * 0.3)
+    for s in subs:
+        t = (s.get('title') or '').strip().lower()
+        if t and t in by_title:
+            by_id[s['channelId']] = by_id.get(s['channelId'], 0.0) + min(16.0, by_title[t])
+    return by_id
+
+
+def build_subscription_feed(state_dir, subs, hist, local, rss_cache=None):
+    now = int(time.time())
+    out_path = os.path.join(state_dir, 'subscription_feed.tsv')
+    tmp = out_path + '.tmp'
+    if not subs:
+        with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+            f.write('# built=%d subs=0 channels=0 items=0\n' % now)
+        os.replace(tmp, out_path)
+        return {'items': 0, 'channels': 0}
+    weights = subscription_feed_weights(subs, hist, local)
+    ranked = sorted(subs, key=lambda s: (-weights.get(s['channelId'], 0.0),
+                                         (s.get('title') or '').lower(), s['channelId']))
+    selected = []
+    seen_ch = set()
+    for s in ranked:
+        cid = s['channelId']
+        if cid in seen_ch:
+            continue
+        seen_ch.add(cid)
+        selected.append(s)
+        if len(selected) >= 180:
+            break
+    cache = dict(rss_cache or {})
+    missing = [s for s in selected if s['channelId'] not in cache]
+    if missing:
+        def safe_rss(channel_id):
+            try:
+                return fetch_rss(channel_id)
+            except Exception:
+                return []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
+            futs = {ex.submit(safe_rss, s['channelId']): s['channelId'] for s in missing}
+            for fut in concurrent.futures.as_completed(futs):
+                cid = futs[fut]
+                try:
+                    cache[cid] = fut.result()
+                except Exception:
+                    cache[cid] = []
+    watched = set()
+    for h in local:
+        if valid_video_id(h.get('videoId')):
+            watched.add(h['videoId'])
+    for h in hist:
+        if valid_video_id(h.get('videoId')):
+            watched.add(h['videoId'])
+    cand = []
+    seen_v = set()
+    for s in selected:
+        cid = s['channelId']
+        entries = cache.get(cid) or []
+        entries = [e for e in entries if isinstance(e, dict) and valid_video_id(e.get('videoId'))]
+        entries.sort(key=lambda x: -(x.get('epoch', 0) or 0))
+        aff = min(15.0, weights.get(cid, 0.0) * 0.55)
+        for j, e in enumerate(entries):
+            vid = e['videoId']
+            if vid in watched or vid in seen_v:
+                continue
+            seen_v.add(vid)
+            ep = e.get('epoch', 0) or 0
+            age_days = max(0.0, (now - ep) / 86400.0) if ep else 30.0
+            freshness = max(0.0, 12.0 - age_days * 0.8)
+            rank_bonus = 3.0 if j == 0 else (1.5 if j == 1 else (0.6 if j == 2 else 0.0))
+            score = aff + freshness + rank_bonus + max(0.0, (min(len(entries), 10) - j) * 0.04)
+            item = dict(e)
+            item['channelId'] = cid
+            item['channel'] = clean_field(s.get('title') or e.get('channel', ''), 200)
+            item['published'] = fmt_relative(ep) if ep else clean_field(e.get('published', ''), 80)
+            cand.append((score, ep, item))
+    cand.sort(key=lambda x: (-x[0], -x[1], x[2]['videoId']))
+    picked = []
+    picked_ids = set()
+    per_ch = {}
+    for score, ep, item in cand:
+        if len(picked) >= 60:
+            break
+        cid = item['channelId']
+        if per_ch.get(cid, 0) >= 3 or item['videoId'] in picked_ids:
+            continue
+        picked_ids.add(item['videoId'])
+        per_ch[cid] = per_ch.get(cid, 0) + 1
+        picked.append(item)
+    if len(picked) < 60:
+        for score, ep, item in cand:
+            if len(picked) >= 60:
+                break
+            if item['videoId'] in picked_ids:
+                continue
+            picked_ids.add(item['videoId'])
+            picked.append(item)
+    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('# built=%d subs=%d channels=%d items=%d\n' % (now, len(subs), len(selected), len(picked)))
+        for c in picked:
+            f.write('%s\t%s\t%s\t%s\t%s\t%s\t%s\n' % (
+                c['videoId'], clean_field(c.get('title', ''), 300), clean_field(c.get('channel', ''), 200),
+                clean_field(c.get('channelId', ''), 40), '', clean_field(c.get('views', ''), 60),
+                clean_field(c.get('published', ''), 80)))
+    os.replace(tmp, out_path)
+    return {'items': len(picked), 'channels': len(selected)}
+
+
 def build_recommendations(state_dir):
     subs, hist, local = load_profile_inputs(state_dir)
     if not subs and not hist:
+        try:
+            build_subscription_feed(state_dir, subs, hist, local, {})
+        except Exception:
+            pass
         return {'subs': len(subs), 'history': len(hist), 'items': 0}
     # Newest watched seeds: local device history first, then imported history.
     watched = set()
@@ -1465,6 +1590,7 @@ def build_recommendations(state_dir):
     # refresh time is the slowest request instead of two sequential thread-pool rounds.
     rel_lists = []
     rss_lists = []
+    rss_cache = {}
     if seeds or ordered:
         def safe_result(fut):
             try:
@@ -1477,6 +1603,9 @@ def build_recommendations(state_dir):
             rss_futs = [ex.submit(fetch_rss, s['channelId']) for s in ordered]
             rel_lists = [safe_result(f) for f in rel_futs]
             rss_lists = [safe_result(f) for f in rss_futs]
+        for si, entries in enumerate(rss_lists):
+            if si < len(ordered):
+                rss_cache[ordered[si]['channelId']] = entries
 
     # 1) Watch-next related videos seeded by recent watch history.
     for si, rel in enumerate(rel_lists):
@@ -1528,7 +1657,13 @@ def build_recommendations(state_dir):
                 clean_field(c.get('channelId', ''), 40), clean_field(c.get('duration', ''), 20),
                 clean_field(c.get('views', ''), 60), clean_field(c.get('published', ''), 80)))
     os.replace(tmp, out_path)
-    return {'subs': len(subs), 'history': len(hist), 'related_seeds': len(seeds), 'channels': len(ordered), 'items': len(items)}
+    sub_res = {'items': 0, 'channels': 0}
+    try:
+        sub_res = build_subscription_feed(state_dir, subs, hist, local, rss_cache)
+    except Exception as e:
+        print('subscription feed build failed: %s' % e, file=sys.stderr)
+    return {'subs': len(subs), 'history': len(hist), 'related_seeds': len(seeds), 'channels': len(ordered),
+            'items': len(items), 'subfeed_items': sub_res.get('items', 0), 'subfeed_channels': sub_res.get('channels', 0)}
 
 
 # ---------------------------------------------------------------------------

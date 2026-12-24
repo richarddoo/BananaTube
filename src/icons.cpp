@@ -202,6 +202,12 @@ bool iconInside(BtIcon ic, float x, float y)
 		       sdCapsule(x, y, 7.2f, 10.2f, 12.f, 15.0f, 1.45f) <= 0.f ||
 		       sdCapsule(x, y, 16.8f, 10.2f, 12.f, 15.0f, 1.45f) <= 0.f ||
 		       sdCapsule(x, y, 4.4f, 19.2f, 19.6f, 19.2f, 1.45f) <= 0.f;
+	case IC_DELETE:
+		return sdCapsule(x, y, 4.2f, 6.2f, 19.8f, 6.2f, 1.25f) <= 0.f ||
+		       sdRoundBox(x, y, 12.f, 4.4f, 3.2f, 1.15f, 0.8f) <= 0.f ||
+		       std::fabs(sdRoundBox(x, y, 12.f, 14.3f, 5.4f, 6.6f, 1.4f)) <= 1.05f ||
+		       sdCapsule(x, y, 9.9f, 10.3f, 9.9f, 17.8f, 0.75f) <= 0.f ||
+		       sdCapsule(x, y, 14.1f, 10.3f, 14.1f, 17.8f, 0.75f) <= 0.f;
 	default: return false;
 	}
 }

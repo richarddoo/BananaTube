@@ -4,6 +4,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -15,6 +16,7 @@ struct YtItem
 	std::string title;
 	std::string channel;
 	std::string channelId;
+	std::string avatarUrl; // channel avatar/thumbnail image URL when known
 	std::string duration;
 	std::string views;
 	std::string published;
@@ -27,6 +29,14 @@ struct YtItem
 	std::string subscribers;
 	std::string description;
 	std::string kidsCategory;
+	std::string removeToken; // account watch-history feedback token (not persisted/logged)
+};
+
+struct YtFeedbackResult
+{
+	uint64_t id = 0;
+	bool ok = false;
+	std::string error;
 };
 
 struct YtSection
@@ -72,7 +82,7 @@ class GoogleAuthService;
 class YouTubeService
 {
 public:
-	enum Kind { None = 0, Search = 1, Next = 2, Channel = 3, HomeFeed = 4, AccountBrowse = 5 };
+	enum Kind { None = 0, Search = 1, Next = 2, Channel = 3, HomeFeed = 4, AccountBrowse = 5, ClearHistory = 6 };
 	enum Status { Idle = 0, Fetching = 1, Ready = 2, Failed = 3 };
 
 	YouTubeService();
@@ -89,6 +99,13 @@ public:
 	uint64_t homeFeed();
 	// Signed-in TVHTML5 browse for FEsubscriptions / FEhistory / FEplaylist_aggregation / VL<playlist>.
 	uint64_t accountBrowse(const std::string& browseId, const std::string& continuation = "");
+	// Signed-in TVHTML5 action that asks YouTube to clear the account's watch history.
+	uint64_t clearWatchHistory();
+	// Signed-in account feedback action (used with removeToken to remove one watch-history entry).
+	// Runs on its own worker so page loads/deletes never cancel queued removals.
+	uint64_t feedback(const std::string& token);
+	uint64_t feedbackVersion() const { return feedbackVersion_.load(); }
+	std::vector<YtFeedbackResult> takeFeedbackResults();
 
 	uint64_t version() const { return version_.load(); }
 	uint64_t resultId() const { return resultId_.load(); }
@@ -111,9 +128,18 @@ private:
 
 	uint64_t enqueue(Kind k, const std::string& key, const std::string& extra);
 	void workerLoop();
+	void feedbackLoop();
 	bool perform(const Job& job, std::string& err);
+	bool performFeedback(const std::string& token, std::string& err);
+
+	struct FeedbackJob
+	{
+		uint64_t id = 0;
+		std::string token;
+	};
 
 	std::thread worker_;
+	std::thread feedbackWorker_;
 	mutable std::mutex m_;
 	std::condition_variable cv_;
 	bool stop_ = false;
@@ -124,6 +150,13 @@ private:
 	std::atomic<uint64_t> cancelGen_{0};
 	std::atomic<uint64_t> latestId_{0};
 
+	mutable std::mutex feedbackM_;
+	std::condition_variable feedbackCv_;
+	std::deque<FeedbackJob> feedbackQueue_;
+	std::vector<YtFeedbackResult> feedbackResults_;
+	bool feedbackStop_ = false;
+	uint64_t feedbackNextId_ = 0;
+
 	std::string error_;
 	YtPage page_;
 	YtDetails details_;
@@ -132,6 +165,7 @@ private:
 	std::atomic<int> resultKind_{None};
 	std::atomic<uint64_t> resultId_{0};
 	std::atomic<uint64_t> version_{0};
+	std::atomic<uint64_t> feedbackVersion_{0};
 	std::atomic<bool> hideShorts_{true};
 	GoogleAuthService* auth_ = nullptr;
 	void* curl_ = nullptr;

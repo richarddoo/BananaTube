@@ -1,14 +1,17 @@
 // BananaTube Phase 5 - thumbnail downloader/decoder/cache.
 #include "thumbs.h"
 #include "common.h"
+#include "json_min.h"
 #include <SDL_image.h>
 #include <curl/curl.h>
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <dirent.h>
+#include <functional>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -18,8 +21,107 @@ namespace {
 
 constexpr int SMALL_W = 192, SMALL_H = 108;
 constexpr int BIG_W = 960, BIG_H = 540;
+constexpr int AVATAR_W = 160, AVATAR_H = 160;
 constexpr const char* UA = "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+constexpr const char* TV_UA =
+	"Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)";
+constexpr const char* TV_CLIENT_VERSION = "7.20260707.07.00";
 constexpr size_t MAX_IMG = 3 * 1024 * 1024;
+
+bool validChannelKey(const std::string& id)
+{
+	if (id.size() != 24 || id.compare(0, 2, "UC") != 0) return false;
+	for (size_t i = 2; i < id.size(); i++)
+	{
+		unsigned char c = (unsigned char)id[i];
+		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+			return false;
+	}
+	return true;
+}
+
+bool hostEndsWith(const std::string& h, const char* suffix)
+{
+	size_t n = strlen(suffix);
+	return h.size() >= n && h.compare(h.size() - n, n, suffix) == 0;
+}
+
+std::string normalizeAvatarUrl(std::string u)
+{
+	if (u.size() > 1500) return "";
+	if (u.rfind("//", 0) == 0) u = "https:" + u;
+	else if (u.rfind("http://", 0) == 0) u = "https://" + u.substr(7);
+	if (u.rfind("https://", 0) != 0) return "";
+	for (unsigned char c : u)
+		if (c <= 32 || c == 127 || c == '\\' || c == '"' || c == '\'') return "";
+	size_t slash = u.find('/', 8);
+	if (slash == std::string::npos || slash <= 8) return "";
+	std::string host = u.substr(8, slash - 8);
+	for (char& c : host) c = (char)tolower((unsigned char)c);
+	if (host != "yt3.googleusercontent.com" && host != "yt3.ggpht.com" &&
+	    !hostEndsWith(host, ".googleusercontent.com") && !hostEndsWith(host, ".ggpht.com"))
+		return "";
+	return u;
+}
+
+const JsonValue* findKeyRec(const JsonValue& v, const char* key, int depth = 0)
+{
+	if (depth > 30) return nullptr;
+	if (v.type == JsonValue::Object)
+	{
+		if (const JsonValue* x = v.get(key)) return x;
+		for (const auto& kv : v.obj)
+			if (const JsonValue* r = findKeyRec(kv.second, key, depth + 1)) return r;
+	}
+	else if (v.type == JsonValue::Array)
+	{
+		for (const auto& x : v.arr)
+			if (const JsonValue* r = findKeyRec(x, key, depth + 1)) return r;
+	}
+	return nullptr;
+}
+
+bool avatarUrlFromNode(const JsonValue* node, std::string& out)
+{
+	if (!node || node->type != JsonValue::Object) return false;
+	const JsonValue* thumbs = node->get("thumbnails");
+	if (!thumbs || thumbs->type != JsonValue::Array || thumbs->arr.empty()) return false;
+	std::string best;
+	for (const auto& t : thumbs->arr)
+		if (const std::string* u = t.getStr("url")) best = *u;
+	best = normalizeAvatarUrl(best);
+	if (best.empty()) return false;
+	out = std::move(best);
+	return true;
+}
+
+bool findAvatarUrl(const JsonValue& root, std::string& out)
+{
+	if (const JsonValue* hdr = findKeyRec(root, "channelHeaderRenderer"))
+		if (const JsonValue* av = hdr->get("avatar"))
+			if (avatarUrlFromNode(av, out)) return true;
+	if (const JsonValue* cm = findKeyRec(root, "channelMetadataRenderer"))
+		if (const JsonValue* av = cm->get("avatar"))
+			if (avatarUrlFromNode(av, out)) return true;
+	std::function<bool(const JsonValue&, int)> walk = [&](const JsonValue& v, int depth) -> bool {
+		if (depth > 24) return false;
+		if (v.type == JsonValue::Object)
+		{
+			for (const auto& kv : v.obj)
+			{
+				if (kv.first == "avatar" && avatarUrlFromNode(&kv.second, out)) return true;
+				if (walk(kv.second, depth + 1)) return true;
+			}
+		}
+		else if (v.type == JsonValue::Array)
+		{
+			for (const auto& x : v.arr)
+				if (walk(x, depth + 1)) return true;
+		}
+		return false;
+	};
+	return walk(root, 0);
+}
 
 void mkdirP(const std::string& path)
 {
@@ -150,15 +252,22 @@ void Thumbs::enqueue(const std::string& id, bool wantSmall, bool wantBig)
 	{
 		std::lock_guard<std::mutex> g(m_);
 		if (stop_) return;
-		jobs_.push_back(Job{id, wantSmall, wantBig});
+		Job job;
+		job.id = id;
+		job.wantSmall = wantSmall;
+		job.wantBig = wantBig;
+		jobs_.push_back(std::move(job));
 	}
 	cv_.notify_one();
 }
 
 std::string Thumbs::smallPath(const std::string& id) const { return dir_ + "/" + id + "_mq.jpg"; }
 std::string Thumbs::bigPath(const std::string& id) const { return dir_ + "/" + id + "_big.jpg"; }
+std::string Thumbs::avatarPath(const std::string& channelId) const { return dir_ + "/avatar_" + channelId + ".jpg"; }
+std::string Thumbs::avatarUrlPath(const std::string& channelId) const { return dir_ + "/avatar_" + channelId + ".url"; }
 
-bool Thumbs::fetchUrl(const std::string& url, std::string& bytes, const char*& err)
+bool Thumbs::fetchUrl(const std::string& url, std::string& bytes, const char*& err,
+                      const std::string& postBody, bool tvJson)
 {
 	struct CurlHolder
 	{
@@ -177,18 +286,42 @@ bool Thumbs::fetchUrl(const std::string& url, std::string& bytes, const char*& e
 	ctx.owner = this;
 	ctx.cancel = &cancel_;
 	struct curl_slist* hs = nullptr;
-	hs = curl_slist_append(hs, "Accept: image/jpeg,image/*;q=0.8,*/*;q=0.5");
+	if (tvJson)
+	{
+		hs = curl_slist_append(hs, "Content-Type: application/json");
+		hs = curl_slist_append(hs, "Accept: application/json");
+		hs = curl_slist_append(hs, "Accept-Language: en-US,en;q=0.9");
+		hs = curl_slist_append(hs, "X-YouTube-Client-Name: 7");
+		hs = curl_slist_append(hs, (std::string("X-YouTube-Client-Version: ") + TV_CLIENT_VERSION).c_str());
+		hs = curl_slist_append(hs, "Origin: https://www.youtube.com");
+		hs = curl_slist_append(hs, "Referer: https://www.youtube.com/tv");
+	}
+	else
+	{
+		hs = curl_slist_append(hs, "Accept: image/jpeg,image/*;q=0.8,*/*;q=0.5");
+	}
 	curl_easy_setopt(c, CURLOPT_URL, url.c_str());
-	curl_easy_setopt(c, CURLOPT_USERAGENT, UA);
+	curl_easy_setopt(c, CURLOPT_USERAGENT, tvJson ? TV_UA : UA);
 	curl_easy_setopt(c, CURLOPT_HTTPHEADER, hs);
+	if (tvJson)
+	{
+		curl_easy_setopt(c, CURLOPT_POST, 1L);
+		curl_easy_setopt(c, CURLOPT_POSTFIELDS, postBody.data());
+		curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)postBody.size());
+		curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+		curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
+	}
+	else
+	{
+		curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+	}
 	curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https");
 	curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https");
 	curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);
 	curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L);
-	curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
 	curl_easy_setopt(c, CURLOPT_MAXREDIRS, 3L);
 	curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 4L);
-	curl_easy_setopt(c, CURLOPT_TIMEOUT, 7L);
+	curl_easy_setopt(c, CURLOPT_TIMEOUT, tvJson ? 9L : 7L);
 	curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, writeCb);
 	curl_easy_setopt(c, CURLOPT_WRITEDATA, &ctx);
@@ -269,6 +402,84 @@ bool Thumbs::loadOrFetch(const std::string& id, bool big, ThumbImage& out, std::
 	return true;
 }
 
+bool Thumbs::loadOrFetchAvatar(const std::string& channelId, const std::string& suppliedUrl, ThumbImage& out, std::string& how)
+{
+	if (!validChannelKey(channelId)) return false;
+	long long t0 = btNowMs();
+	const std::string path = avatarPath(channelId);
+	const std::string urlPath = avatarUrlPath(channelId);
+	std::string bytes;
+	if (readFile(path, bytes) && decodeScaled(bytes, AVATAR_W, AVATAR_H, out))
+	{
+		how = "disk";
+		return true;
+	}
+	std::string url = normalizeAvatarUrl(suppliedUrl);
+	if (url.empty())
+	{
+		std::string cached;
+		if (readFile(urlPath, cached))
+		{
+			while (!cached.empty() && (cached.back() == '\n' || cached.back() == '\r' || cached.back() == ' ')) cached.pop_back();
+			url = normalizeAvatarUrl(cached);
+		}
+	}
+	auto resolveUrl = [&]() -> bool {
+		std::string meta;
+		const char* merr = "";
+		std::string body = std::string("{\"context\":{\"client\":{\"hl\":\"en\",\"gl\":\"US\",\"clientName\":\"TVHTML5\",\"clientVersion\":\"") +
+		                   TV_CLIENT_VERSION + "\"}},\"browseId\":\"" + channelId + "\"}";
+		if (!fetchUrl("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false", meta, merr, body, true))
+		{
+			btLog("thumbs: avatar lookup %s failed: %s", channelId.c_str(), merr);
+			return false;
+		}
+		JsonValue root;
+		std::string perr;
+		if (!btParseJson(meta, root, perr))
+		{
+			btLog("thumbs: avatar lookup %s invalid JSON", channelId.c_str());
+			return false;
+		}
+		std::string found;
+		if (!findAvatarUrl(root, found))
+		{
+			btLog("thumbs: avatar lookup %s returned no avatar URL", channelId.c_str());
+			return false;
+		}
+		url = std::move(found);
+		writeFileAtomic(urlPath, url + "\n");
+		return true;
+	};
+	bool resolved = false;
+	if (url.empty())
+	{
+		if (!resolveUrl()) return false;
+		resolved = true;
+	}
+	const char* ferr = "";
+	bool fetched = fetchUrl(url, bytes, ferr);
+	if (!fetched && !resolved && resolveUrl())
+	{
+		// A cached/account avatar URL may have expired; refresh the channel metadata once.
+		fetched = fetchUrl(url, bytes, ferr);
+	}
+	if (!fetched)
+	{
+		btLog("thumbs: avatar %s download failed: %s", channelId.c_str(), ferr);
+		return false;
+	}
+	if (!decodeScaled(bytes, AVATAR_W, AVATAR_H, out))
+	{
+		btLog("thumbs: avatar %s decode failed (%zu bytes)", channelId.c_str(), bytes.size());
+		return false;
+	}
+	writeFileAtomic(path, bytes);
+	btLog("thumbs: avatar %s fetched (%zu bytes, %lld ms)", channelId.c_str(), bytes.size(), btNowMs() - t0);
+	how = "net";
+	return true;
+}
+
 void Thumbs::workerLoop()
 {
 #ifdef __linux__
@@ -285,7 +496,9 @@ void Thumbs::workerLoop()
 			std::unique_lock<std::mutex> lk(m_);
 			cv_.wait(lk, [&] { return stop_ || !jobs_.empty(); });
 			if (stop_) break;
-			auto it = std::find_if(jobs_.begin(), jobs_.end(), [](const Job& j) { return j.wantSmall; });
+			// Video thumbnails first, then avatars, then any pending large image.
+			auto it = std::find_if(jobs_.begin(), jobs_.end(), [](const Job& j) { return j.wantSmall && !j.avatar; });
+			if (it == jobs_.end()) it = std::find_if(jobs_.begin(), jobs_.end(), [](const Job& j) { return j.avatar; });
 			if (it == jobs_.end()) it = jobs_.begin();
 			job = *it;
 			jobs_.erase(it);
@@ -293,17 +506,26 @@ void Thumbs::workerLoop()
 		if (cancel_.load()) break;
 		Result r;
 		r.id = job.id;
-		if (job.wantSmall)
+		if (job.avatar)
 		{
 			std::string how;
 			r.smallTried = true;
-			r.smallOk = loadOrFetch(job.id, false, r.small, how);
+			r.smallOk = loadOrFetchAvatar(job.id.substr(3), job.url, r.small, how);
 		}
-		if (job.wantBig)
+		else
 		{
-			std::string how;
-			r.bigTried = true;
-			r.bigOk = loadOrFetch(job.id, true, r.big, how);
+			if (job.wantSmall)
+			{
+				std::string how;
+				r.smallTried = true;
+				r.smallOk = loadOrFetch(job.id, false, r.small, how);
+			}
+			if (job.wantBig)
+			{
+				std::string how;
+				r.bigTried = true;
+				r.bigOk = loadOrFetch(job.id, true, r.big, how);
+			}
 		}
 		{
 			std::lock_guard<std::mutex> g(m_);
@@ -338,6 +560,33 @@ void Thumbs::ensureBig(const std::string& videoId)
 	ensureSmall(videoId);
 	bigPending_.insert(videoId);
 	enqueue(videoId, false, true);
+}
+
+void Thumbs::ensureAvatar(const std::string& channelId, const std::string& url)
+{
+	if (!validChannelKey(channelId) || !worker_.joinable()) return;
+	const std::string key = "av:" + channelId;
+	auto it = entries_.find(key);
+	if (it != entries_.end() && it->second.small.ok()) return;
+	if (smallFailed_.count(key) || smallPending_.count(key)) return;
+	smallPending_.insert(key);
+	{
+		std::lock_guard<std::mutex> g(m_);
+		if (stop_) return;
+		Job job;
+		job.id = key;
+		job.wantSmall = true;
+		job.avatar = true;
+		job.url = normalizeAvatarUrl(url);
+		jobs_.push_back(std::move(job));
+	}
+	cv_.notify_one();
+}
+
+SDL_Texture* Thumbs::avatarTexture(const std::string& channelId, SDL_Renderer* ren)
+{
+	if (!validChannelKey(channelId)) return nullptr;
+	return smallTexture("av:" + channelId, ren);
 }
 
 void Thumbs::poll(SDL_Renderer* ren)

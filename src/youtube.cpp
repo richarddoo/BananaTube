@@ -229,6 +229,8 @@ std::string thumbnailFromClassic(const JsonValue* thumb)
 	std::string best;
 	for (const auto& t : arr->arr)
 		if (const std::string* u = t.getStr("url")) best = *u;
+	if (best.rfind("//", 0) == 0) best = "https:" + best;
+	else if (best.rfind("http://", 0) == 0) best = "https://" + best.substr(7);
 	return best;
 }
 
@@ -315,6 +317,7 @@ bool parseChannelRenderer(const JsonValue& cr, YtItem& it)
 	it.channelId = *id;
 	it.title = jtext(cr.get("title"));
 	it.channel = it.title;
+	it.avatarUrl = thumbnailFromClassic(cr.get("thumbnail"));
 	it.subscribers = jtext(cr.get("subscriberCountText"));
 	if (it.subscribers.empty()) it.subscribers = jtext(cr.get("videoCountText"));
 	it.description = jtext(cr.get("descriptionSnippet"));
@@ -444,11 +447,59 @@ void readTileEndpoint(const JsonValue* ep, TileEndpoint& out)
 	}
 }
 
-// TVHTML5 home/subscriptions/history use tileRenderer instead of WEB renderers.
+// TVHTML5 home/subscriptions/history/channels use tileRenderer instead of WEB renderers.
 bool parseTileRenderer(const JsonValue& tile, YtItem& it, bool& isShort)
 {
 	isShort = false;
 	const std::string* ct = tile.getStr("contentType");
+	if (ct && *ct == "TILE_CONTENT_TYPE_CHANNEL")
+	{
+		TileEndpoint ep;
+		if (const JsonValue* osc = tile.get("onSelectCommand")) readTileEndpoint(osc, ep);
+		if (ep.videoId.empty()) if (const JsonValue* nav = tile.get("navigationEndpoint")) readTileEndpoint(nav, ep);
+		std::string cid = ep.channelId;
+		if (cid.empty() && ep.browseId.size() >= 10 && ep.browseId.compare(0, 2, "UC") == 0) cid = ep.browseId;
+		if (cid.empty()) if (const std::string* id = tile.getStr("contentId")) if (id->size() >= 10 && id->compare(0, 2, "UC") == 0) cid = *id;
+		if (cid.size() < 10 || cid.compare(0, 2, "UC") != 0) return false;
+		it = YtItem{};
+		it.isChannel = true;
+		it.channelId = cid;
+		if (const JsonValue* hd = tile.get("header"))
+			if (const JsonValue* th = hd->get("tileHeaderRenderer"))
+				if (const JsonValue* thumb = th->get("thumbnail")) it.avatarUrl = thumbnailFromClassic(thumb);
+		const JsonValue* md = tile.get("metadata");
+		const JsonValue* tm = md ? md->get("tileMetadataRenderer") : nullptr;
+		if (tm)
+		{
+			it.title = jtext(tm->get("title"));
+			if (const JsonValue* lines = tm->get("lines"); lines && lines->type == JsonValue::Array)
+			{
+				for (const auto& line : lines->arr)
+				{
+					const JsonValue* lr = line.get("lineRenderer");
+					if (!lr) continue;
+					const JsonValue* items = lr->get("items");
+					if (!items || items->type != JsonValue::Array) continue;
+					for (const auto& item : items->arr)
+						if (const JsonValue* li = item.get("lineItemRenderer"))
+						{
+							std::string t = jtext(li->get("text"));
+							if (t.empty()) continue;
+							std::string low = t;
+							for (char& c : low) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+							if (low.find("subscriber") != std::string::npos)
+							{
+								if (it.subscribers.empty()) it.subscribers = t;
+							}
+							else if (it.description.empty()) it.description = t;
+						}
+				}
+			}
+		}
+		if (it.title.empty()) it.title = it.channelId;
+		it.channel = it.title;
+		return true;
+	}
 	if (!ct || (*ct != "TILE_CONTENT_TYPE_VIDEO" && *ct != "TILE_CONTENT_TYPE_REEL" &&
 	             *ct != "TILE_CONTENT_TYPE_SHORTS" && *ct != "TILE_CONTENT_TYPE_PLAYLIST"))
 		return false;
@@ -577,6 +628,114 @@ bool parseTileRenderer(const JsonValue& tile, YtItem& it, bool& isShort)
 	return true;
 }
 
+// Recursively find a feedbackToken (directly or under feedbackEndpoint) in an endpoint/menu item.
+std::string findFeedbackTokenValue(const JsonValue& v, int depth = 0)
+{
+	if (depth > 24) return "";
+	if (v.type == JsonValue::Object)
+	{
+		if (const JsonValue* fe = v.get("feedbackEndpoint"))
+		{
+			if (fe->type == JsonValue::Object)
+				if (const std::string* t = fe->getStr("feedbackToken"))
+					if (!t->empty()) return *t;
+		}
+		if (const std::string* t = v.getStr("feedbackToken"))
+			if (!t->empty()) return *t;
+		for (const auto& kv : v.obj)
+		{
+			std::string r = findFeedbackTokenValue(kv.second, depth + 1);
+			if (!r.empty()) return r;
+		}
+	}
+	else if (v.type == JsonValue::Array)
+	{
+		for (const auto& x : v.arr)
+		{
+			std::string r = findFeedbackTokenValue(x, depth + 1);
+			if (!r.empty()) return r;
+		}
+	}
+	return "";
+}
+
+bool jsonLooksLikeRemoveHistory(const JsonValue& v, int depth = 0)
+{
+	if (depth > 16) return false;
+	if (v.type == JsonValue::String)
+	{
+		const std::string& s = v.str;
+		if (s == "DELETE" || s == "REMOVE_FROM_HISTORY") return true;
+		if (s.size() >= 16 && s.size() <= 80)
+		{
+			std::string low;
+			low.reserve(s.size());
+			for (unsigned char c : s) low += (char)tolower(c);
+			if (low.find("remove from history") != std::string::npos ||
+			    low.find("delete from history") != std::string::npos ||
+			    low.find("remove from watch history") != std::string::npos)
+				return true;
+		}
+		return false;
+	}
+	if (v.type == JsonValue::Object)
+	{
+		for (const auto& kv : v.obj)
+			if (jsonLooksLikeRemoveHistory(kv.second, depth + 1)) return true;
+	}
+	else if (v.type == JsonValue::Array)
+	{
+		for (const auto& x : v.arr)
+			if (jsonLooksLikeRemoveHistory(x, depth + 1)) return true;
+	}
+	return false;
+}
+
+// Find the "Remove from history" feedback token in a history item (TV tile long-press menu,
+// WEB videoRenderer menu or lockup sheet menu).
+std::string findHistoryRemoveToken(const JsonValue& root)
+{
+	std::string found, fallback;
+	bool hasFound = false;
+	std::function<void(const JsonValue&, int)> walk = [&](const JsonValue& v, int depth) {
+		if (hasFound || depth > 24) return;
+		if (v.type == JsonValue::Object)
+		{
+			for (const auto& kv : v.obj)
+			{
+				const std::string& k = kv.first;
+				if (k == "menuServiceItemRenderer" || k == "toggleMenuServiceItemRenderer" ||
+				    k == "listItemViewModel" || k == "listItemRenderer" || k == "menuServiceItemViewModel")
+				{
+					std::string tok = findFeedbackTokenValue(kv.second);
+					if (!tok.empty())
+					{
+						if (jsonLooksLikeRemoveHistory(kv.second))
+						{
+							found = tok;
+							hasFound = true;
+							return;
+						}
+						if (fallback.empty()) fallback = tok;
+					}
+				}
+				walk(kv.second, depth + 1);
+				if (hasFound) return;
+			}
+		}
+		else if (v.type == JsonValue::Array)
+		{
+			for (const auto& x : v.arr)
+			{
+				walk(x, depth + 1);
+				if (hasFound) return;
+			}
+		}
+	};
+	walk(root, 0);
+	return hasFound ? found : fallback;
+}
+
 std::vector<YtItem> collectItems(const JsonValue& root, const std::string& skipVideoId, size_t maxItems, bool hideShorts)
 {
 	std::vector<YtItem> out;
@@ -590,10 +749,14 @@ std::vector<YtItem> collectItems(const JsonValue& root, const std::string& skipV
 				if (const JsonValue* vr = v.get(key))
 				{
 					YtItem it;
-					if (parseClassicVideo(*vr, it) && it.videoId != skipVideoId && seen.insert("v:" + it.videoId).second)
+					if (parseClassicVideo(*vr, it))
 					{
-						out.push_back(std::move(it));
-						if (out.size() >= maxItems) return;
+						it.removeToken = findHistoryRemoveToken(*vr);
+						if (it.videoId != skipVideoId && seen.insert("v:" + it.videoId).second)
+						{
+							out.push_back(std::move(it));
+							if (out.size() >= maxItems) return;
+						}
 					}
 					return;
 				}
@@ -602,32 +765,53 @@ std::vector<YtItem> collectItems(const JsonValue& root, const std::string& skipV
 			{
 				YtItem it;
 				bool shortTile = false;
-				if (parseTileRenderer(*tile, it, shortTile) && !(shortTile && hideShorts) &&
-				    it.videoId != skipVideoId && seen.insert("v:" + it.videoId).second)
+				if (parseTileRenderer(*tile, it, shortTile))
 				{
-					out.push_back(std::move(it));
-					if (out.size() >= maxItems) return;
+					if (it.isChannel)
+					{
+						if (seen.insert("c:" + it.channelId).second)
+						{
+							out.push_back(std::move(it));
+							if (out.size() >= maxItems) return;
+						}
+					}
+					else
+					{
+						it.removeToken = findHistoryRemoveToken(*tile);
+						if (!(shortTile && hideShorts) && it.videoId != skipVideoId && seen.insert("v:" + it.videoId).second)
+						{
+							out.push_back(std::move(it));
+							if (out.size() >= maxItems) return;
+						}
+					}
 				}
 				return;
 			}
 			if (const JsonValue* lv = v.get("lockupViewModel"))
 			{
 				YtItem it;
-				if (parseLockup(*lv, it) && it.videoId != skipVideoId && seen.insert("v:" + it.videoId).second)
+				if (parseLockup(*lv, it))
 				{
-					out.push_back(std::move(it));
-					if (out.size() >= maxItems) return;
+					it.removeToken = findHistoryRemoveToken(*lv);
+					if (it.videoId != skipVideoId && seen.insert("v:" + it.videoId).second)
+					{
+						out.push_back(std::move(it));
+						if (out.size() >= maxItems) return;
+					}
 				}
 				return;
 			}
-			if (const JsonValue* cr = v.get("channelRenderer"))
+			for (const char* ckey : {"channelRenderer", "gridChannelRenderer"})
 			{
-				YtItem it;
-				if (parseChannelRenderer(*cr, it) && seen.insert("c:" + it.channelId).second)
+				if (const JsonValue* cr = v.get(ckey))
 				{
-					out.push_back(std::move(it));
+					YtItem it;
+					if (parseChannelRenderer(*cr, it) && seen.insert("c:" + it.channelId).second)
+					{
+						out.push_back(std::move(it));
+					}
+					return;
 				}
-				return;
 			}
 			if (const JsonValue* sl = v.get("shortsLockupViewModel"))
 			{
@@ -722,11 +906,11 @@ std::vector<YtSection> collectShelves(const JsonValue& root, size_t maxPerShelf,
 	return out;
 }
 
-bool parsePage(const JsonValue& root, bool hideShorts, YtPage& page, std::string& err)
+bool parsePage(const JsonValue& root, bool hideShorts, YtPage& page, std::string& err, size_t maxItems = MAX_ITEMS)
 {
 	if (root.type != JsonValue::Object) { err = "unexpected response"; return false; }
 	YtPage p;
-	p.items = collectItems(root, "", MAX_ITEMS, hideShorts);
+	p.items = collectItems(root, "", maxItems, hideShorts);
 	p.sections = collectShelves(root, 20, hideShorts);
 	p.continuation = continuationToken(root);
 	page = std::move(p);
@@ -831,6 +1015,9 @@ std::string postBody(YouTubeService::Kind kind, const std::string& key, const st
 		else body += ",\"browseId\":\"" + jsonEscape(key) + "\"}";
 		return body;
 	}
+	case YouTubeService::ClearHistory:
+		return std::string("{\"context\":{\"client\":{\"hl\":\"en\",\"gl\":\"US\",\"clientName\":\"TVHTML5\",\"clientVersion\":\"") +
+		       TV_CLIENT_VERSION + "\"}}}";
 	default:
 		return "{}";
 	}
@@ -845,6 +1032,7 @@ const char* apiPath(YouTubeService::Kind kind)
 	case YouTubeService::Channel: return "browse";
 	case YouTubeService::HomeFeed: return "browse";
 	case YouTubeService::AccountBrowse: return "browse";
+	case YouTubeService::ClearHistory: return "history/clear_watch_history";
 	default: return "browse";
 	}
 }
@@ -877,6 +1065,7 @@ int xferCb(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
 YouTubeService::YouTubeService()
 {
 	worker_ = std::thread(&YouTubeService::workerLoop, this);
+	feedbackWorker_ = std::thread(&YouTubeService::feedbackLoop, this);
 }
 
 YouTubeService::~YouTubeService()
@@ -886,6 +1075,13 @@ YouTubeService::~YouTubeService()
 
 void YouTubeService::shutdown()
 {
+	{
+		std::lock_guard<std::mutex> g(feedbackM_);
+		feedbackStop_ = true;
+		feedbackQueue_.clear();
+	}
+	feedbackCv_.notify_all();
+	if (feedbackWorker_.joinable()) feedbackWorker_.join();
 	{
 		std::lock_guard<std::mutex> g(m_);
 		if (stop_) return;
@@ -942,6 +1138,31 @@ uint64_t YouTubeService::accountBrowse(const std::string& browseId, const std::s
 	return enqueue(AccountBrowse, browseId, continuation);
 }
 
+uint64_t YouTubeService::clearWatchHistory()
+{
+	return enqueue(ClearHistory, "", "");
+}
+
+uint64_t YouTubeService::feedback(const std::string& token)
+{
+	uint64_t id = 0;
+	{
+		std::lock_guard<std::mutex> g(feedbackM_);
+		id = ++feedbackNextId_;
+		feedbackQueue_.push_back(FeedbackJob{id, token});
+	}
+	feedbackCv_.notify_one();
+	return id;
+}
+
+std::vector<YtFeedbackResult> YouTubeService::takeFeedbackResults()
+{
+	std::lock_guard<std::mutex> g(feedbackM_);
+	std::vector<YtFeedbackResult> out;
+	out.swap(feedbackResults_);
+	return out;
+}
+
 std::string YouTubeService::error() const
 {
 	std::lock_guard<std::mutex> g(m_);
@@ -979,18 +1200,23 @@ bool YouTubeService::perform(const Job& job, std::string& err)
 	// requests so each metadata fetch skips a fresh TLS handshake. Options are reset per request.
 	curl_easy_reset(c);
 	bool isHome = job.kind == HomeFeed || job.kind == AccountBrowse;
+	bool isClear = job.kind == ClearHistory;
+	bool tvAuth = isHome || isClear;
 	std::string bearer;
-	if (isHome)
+	if (tvAuth)
 	{
 		bearer = auth_ ? auth_->accessToken() : "";
 		if (bearer.empty())
 		{
-			err = job.kind == HomeFeed ? "sign in to load For You" : "sign in to load account feed";
+			err = isClear ? "sign in to clear watch history"
+			    : (job.kind == HomeFeed ? "sign in to load For You" : "sign in to load account feed");
 			return false;
 		}
 	}
-	std::string url = isHome ? "https://youtubei.googleapis.com/youtubei/v1/browse?prettyPrint=false"
-	                         : std::string("https://www.youtube.com/youtubei/v1/") + apiPath(job.kind) + "?prettyPrint=false";
+	std::string url;
+	if (isClear) url = "https://www.youtube.com/youtubei/v1/history/clear_watch_history?prettyPrint=false";
+	else if (isHome) url = "https://youtubei.googleapis.com/youtubei/v1/browse?prettyPrint=false";
+	else url = std::string("https://www.youtube.com/youtubei/v1/") + apiPath(job.kind) + "?prettyPrint=false";
 	std::string body = postBody(job.kind, job.key, job.extra);
 	CurlSink sink;
 	sink.gen = job.id;
@@ -999,12 +1225,18 @@ bool YouTubeService::perform(const Job& job, std::string& err)
 	hdrs = curl_slist_append(hdrs, "Content-Type: application/json");
 	hdrs = curl_slist_append(hdrs, "Accept: application/json");
 	hdrs = curl_slist_append(hdrs, "Accept-Language: en-US,en;q=0.9");
-	if (isHome)
+	if (tvAuth)
 	{
-		// Authenticated TVHTML5 on youtubei.googleapis.com: Bearer token matched to the TV OAuth client.
+		// Authenticated TVHTML5 (OAuth bearer, matched to the TV client): home, account lists and
+		// clearing the account's watch history.
 		hdrs = curl_slist_append(hdrs, "X-YouTube-Client-Name: 7");
 		hdrs = curl_slist_append(hdrs, (std::string("X-YouTube-Client-Version: ") + TV_CLIENT_VERSION).c_str());
 		hdrs = curl_slist_append(hdrs, (std::string("Authorization: Bearer ") + bearer).c_str());
+		if (isClear)
+		{
+			hdrs = curl_slist_append(hdrs, "Origin: https://www.youtube.com");
+			hdrs = curl_slist_append(hdrs, "Referer: https://www.youtube.com/tv");
+		}
 	}
 	else
 	{
@@ -1017,7 +1249,7 @@ bool YouTubeService::perform(const Job& job, std::string& err)
 	curl_easy_setopt(c, CURLOPT_POSTFIELDS, body.data());
 	curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)body.size());
 	curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdrs);
-	curl_easy_setopt(c, CURLOPT_USERAGENT, isHome ? TV_UA : UA);
+	curl_easy_setopt(c, CURLOPT_USERAGENT, tvAuth ? TV_UA : UA);
 	curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, ""); // gzip/deflate: metadata JSON compresses well
 	// Every endpoint is HTTPS; never follow redirects off HTTPS. Authenticated (TVHTML5) requests carry a
 	// Bearer token, so they also refuse redirects entirely instead of relying on libcurl's header stripping.
@@ -1025,7 +1257,7 @@ bool YouTubeService::perform(const Job& job, std::string& err)
 	curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https");
 	curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);
 	curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L);
-	curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, isHome ? 0L : 1L);
+	curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, tvAuth ? 0L : 1L);
 	curl_easy_setopt(c, CURLOPT_MAXREDIRS, 3L);
 	curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 4L);
 	curl_easy_setopt(c, CURLOPT_TIMEOUT, 10L);
@@ -1042,7 +1274,12 @@ bool YouTubeService::perform(const Job& job, std::string& err)
 	if (cancelGen_.load() != job.id) { err = "cancelled"; return false; }
 	if (rc != CURLE_OK) { err = std::string("network: ") + curl_easy_strerror(rc); return false; }
 	if (sink.overflow) { err = "response too large"; return false; }
-	if (code != 200) { err = "HTTP " + std::to_string(code); return false; }
+	if (code != 200 && !(isClear && code == 204)) { err = "HTTP " + std::to_string(code); return false; }
+	if (isClear)
+	{
+		// history/clear_watch_history answers with HTTP 200/204 (body may be empty or JSON).
+		return true;
+	}
 	JsonValue root;
 	std::string perr;
 	if (!btParseJson(sink.data, root, perr)) { err = "invalid JSON: " + perr; return false; }
@@ -1075,7 +1312,8 @@ bool YouTubeService::perform(const Job& job, std::string& err)
 	case AccountBrowse:
 	{
 		YtPage p;
-		ok = parsePage(root, hideShorts, p, err);
+		size_t maxItems = (job.kind == AccountBrowse && job.key == "FEchannels") ? 1000 : MAX_ITEMS;
+		ok = parsePage(root, hideShorts, p, err, maxItems);
 		if (ok) { std::lock_guard<std::mutex> g(m_); page_ = std::move(p); }
 		break;
 	}
@@ -1110,13 +1348,16 @@ void YouTubeService::workerLoop()
 		}
 		const char* kn = job.kind == Search ? "search"
 		                : (job.kind == Next ? "next"
-		                : (job.kind == HomeFeed ? "home" : (job.kind == AccountBrowse ? "account" : "channel")));
+		                : (job.kind == HomeFeed ? "home"
+		                : (job.kind == AccountBrowse ? "account"
+		                : (job.kind == ClearHistory ? "history clear" : "channel"))));
 		// Never write raw search queries or titles into the on-device log (only their lengths).
 		if (ok)
 		{
 			size_t n = 0;
 			std::lock_guard<std::mutex> g(m_);
-			if (job.kind == Search || job.kind == HomeFeed || job.kind == AccountBrowse) n = page_.items.size();
+			if (job.kind == ClearHistory) n = 0;
+			else if (job.kind == Search || job.kind == HomeFeed || job.kind == AccountBrowse) n = page_.items.size();
 			else if (job.kind == Next) n = 1 + details_.related.size();
 			else n = channel_.items.size();
 			if (job.kind == Search) btLog("yt: search (query_len=%zu) done in %lld ms (%zu items)", job.key.size(), btNowMs() - t0, n);
@@ -1128,4 +1369,99 @@ void YouTubeService::workerLoop()
 			else btLog("yt: %s failed after %lld ms: %s", kn, btNowMs() - t0, err.c_str());
 		}
 	}
+}
+
+void YouTubeService::feedbackLoop()
+{
+	for (;;)
+	{
+		FeedbackJob job;
+		{
+			std::unique_lock<std::mutex> lk(feedbackM_);
+			feedbackCv_.wait(lk, [&] { return feedbackStop_ || !feedbackQueue_.empty(); });
+			if (feedbackStop_) break;
+			job = feedbackQueue_.front();
+			feedbackQueue_.pop_front();
+		}
+		long long t0 = btNowMs();
+		std::string err;
+		bool ok = performFeedback(job.token, err);
+		if (ok) btLog("yt: feedback done in %lld ms", btNowMs() - t0);
+		else btLog("yt: feedback failed after %lld ms: %s", btNowMs() - t0, err.c_str());
+		{
+			std::lock_guard<std::mutex> g(feedbackM_);
+			feedbackResults_.push_back(YtFeedbackResult{job.id, ok, err});
+		}
+		feedbackVersion_.fetch_add(1);
+	}
+}
+
+bool YouTubeService::performFeedback(const std::string& token, std::string& err)
+{
+	if (token.empty() || token.size() > 8192) { err = "invalid feedback token"; return false; }
+	std::string bearer = auth_ ? auth_->accessToken() : "";
+	if (bearer.empty()) { err = "sign in to change account watch history"; return false; }
+	CURL* c = curl_easy_init();
+	if (!c) { err = "curl init failed"; return false; }
+	std::string url = "https://www.youtube.com/youtubei/v1/feedback?prettyPrint=false";
+	std::string body = std::string("{\"context\":{\"client\":{\"hl\":\"en\",\"gl\":\"US\",\"clientName\":\"TVHTML5\",\"clientVersion\":\"") +
+	                   TV_CLIENT_VERSION + "\"}},\"feedbackTokens\":[\"" + jsonEscape(token) +
+	                   "\"],\"isFeedbackTokenUnencrypted\":false,\"shouldMerge\":false}";
+	CurlSink sink;
+	struct curl_slist* hdrs = nullptr;
+	hdrs = curl_slist_append(hdrs, "Content-Type: application/json");
+	hdrs = curl_slist_append(hdrs, "Accept: application/json");
+	hdrs = curl_slist_append(hdrs, "Accept-Language: en-US,en;q=0.9");
+	hdrs = curl_slist_append(hdrs, "X-YouTube-Client-Name: 7");
+	hdrs = curl_slist_append(hdrs, (std::string("X-YouTube-Client-Version: ") + TV_CLIENT_VERSION).c_str());
+	hdrs = curl_slist_append(hdrs, (std::string("Authorization: Bearer ") + bearer).c_str());
+	hdrs = curl_slist_append(hdrs, "Origin: https://www.youtube.com");
+	hdrs = curl_slist_append(hdrs, "Referer: https://www.youtube.com/tv");
+	curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+	curl_easy_setopt(c, CURLOPT_POST, 1L);
+	curl_easy_setopt(c, CURLOPT_POSTFIELDS, body.data());
+	curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)body.size());
+	curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdrs);
+	curl_easy_setopt(c, CURLOPT_USERAGENT, TV_UA);
+	curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+	curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https");
+	curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+	curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);
+	curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L);
+	curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
+	curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 4L);
+	curl_easy_setopt(c, CURLOPT_TIMEOUT, 10L);
+	curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+	curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, writeCb);
+	curl_easy_setopt(c, CURLOPT_WRITEDATA, &sink);
+	CURLcode rc = curl_easy_perform(c);
+	long code = 0;
+	curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+	curl_slist_free_all(hdrs);
+	curl_easy_cleanup(c);
+	if (rc != CURLE_OK) { err = std::string("network: ") + curl_easy_strerror(rc); return false; }
+	if (sink.overflow) { err = "response too large"; return false; }
+	if (code != 200) { err = "HTTP " + std::to_string(code); return false; }
+	if (sink.data.empty()) return true;
+	JsonValue root;
+	std::string perr;
+	if (!btParseJson(sink.data, root, perr)) return true; // HTTP 200 with an unexpected/empty body
+	if (const JsonValue* fr = root.get("feedbackResponses"))
+	{
+		if (fr->type == JsonValue::Array)
+		{
+			for (const auto& r : fr->arr)
+			{
+				if (const JsonValue* p = r.get("isProcessed"))
+				{
+					if (p->type == JsonValue::Bool && !p->b)
+					{
+						err = "YouTube did not accept the request";
+						return false;
+					}
+				}
+			}
+		}
+	}
+	return true;
 }

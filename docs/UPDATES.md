@@ -29,7 +29,7 @@ leave an update half-installed: installation itself only happens at restart and 
 
 **Never touched:** `/data/home/.config/bananatube/` — your `account.conf`, `settings.conf`, `history.tsv`,
 `kids_history.tsv`, `library.tsv`, imported data (`imported_subs.tsv`, `imported_history.tsv`,
-`recommended.tsv`), thumbnails/segments cache and logs. You do not need to sign in again after an update.
+`subscription_feed.tsv`, `recommended.tsv`), thumbnails/segments cache and logs. You do not need to sign in again after an update.
 
 ### Verification and safety
 

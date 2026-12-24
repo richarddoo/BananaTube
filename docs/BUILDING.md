@@ -157,7 +157,10 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
   temporary state (signed-out `home.png`, `kids-home.png` showing Recommended first, `player.png` showing
   the three-row Controls page with Fit | Fill) and the signed-in `home-signedin.png` was refreshed from
   the normal signed-in Home (no account details in frame; real account/settings/history/library/downloads
-  hashes verified unchanged); screens that did not visibly change were left as-is.
+  hashes verified unchanged); screens that did not visibly change were left as-is. For **0.9.9** the one
+  visibly changed README screen was refreshed on the device from a temporary Kids state: `kids-home.png`
+  now shows the tiny right-edge arrow on the category strip when more categories remain to the right. No
+  new screenshots were added; the other README screens were unchanged.
   Landscape screenshots are composed vertically (top screen above bottom screen, 640×960); Shorts
   screenshots are composed in the rotated orientation side by side (left = top panel, right = bottom panel,
   each 480×640, canvas 960×640), showing the **Home** header button on the touchscreen. Signed-out

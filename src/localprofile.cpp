@@ -24,6 +24,7 @@ namespace {
 constexpr size_t MAX_SUBS = 5000;
 constexpr size_t MAX_HIST = 5000;
 constexpr long long REC_STALE_SEC = 6 * 3600;
+constexpr long long SUB_FEED_STALE_SEC = 30 * 60;
 
 std::string profSanitize(const std::string& s)
 {
@@ -129,6 +130,38 @@ std::vector<std::string> splitTabs(const std::string& line)
 		p = t + 1;
 	}
 	return out;
+}
+
+bool loadFeedFile(const std::string& path, std::vector<YtItem>& out, long long& built)
+{
+	out.clear();
+	built = 0;
+	std::ifstream f(path);
+	if (!f) return false;
+	std::string line;
+	while (std::getline(f, line))
+	{
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		if (line.empty()) continue;
+		if (line[0] == '#')
+		{
+			size_t p = line.find("built=");
+			if (p != std::string::npos) built = atoll(line.c_str() + p + 6);
+			continue;
+		}
+		auto p = splitTabs(line);
+		if (p.size() < 7 || !btValidVideoId(p[0])) continue;
+		YtItem it;
+		it.videoId = p[0];
+		it.title = p[1].empty() ? p[0] : p[1];
+		it.channel = p[2];
+		it.channelId = validChannelId(p[3]) ? p[3] : "";
+		it.duration = p[4];
+		it.views = p[5];
+		it.published = p[6];
+		out.push_back(std::move(it));
+	}
+	return true;
 }
 
 bool spawnTool(const std::string& appRoot, const std::string& stateDir, const std::vector<std::string>& extraArgs,
@@ -244,20 +277,23 @@ void LocalProfileService::init(const std::string& appRoot, const std::string& st
 		loadSubsLocked();
 		loadHistoryLocked();
 		loadRecsLocked();
+		loadSubFeedLocked();
 		version_.fetch_add(1);
 		recVersion_.fetch_add(1);
 		uiVersion_.fetch_add(1);
 		if (!subs_.empty() || !hist_.empty())
 		{
 			long long now = (long long)time(nullptr);
-			if (recBuiltAt_ <= 0 || now - recBuiltAt_ > REC_STALE_SEC)
+			bool recStale = recBuiltAt_ <= 0 || now - recBuiltAt_ > REC_STALE_SEC;
+			bool feedStale = !subs_.empty() && (subFeedBuiltAt_ <= 0 || now - subFeedBuiltAt_ > SUB_FEED_STALE_SEC);
+			if (recStale || feedStale)
 			{
 				recWant_ = true;
 				recWantForce_ = false;
 			}
 		}
 	}
-	btLog("profile: loaded subs=%zu history=%zu recs=%zu", subsCount(), historyCount(), recCount());
+	btLog("profile: loaded subs=%zu history=%zu recs=%zu feed=%zu", subsCount(), historyCount(), recCount(), subFeed_.size());
 }
 
 void LocalProfileService::shutdown()
@@ -405,6 +441,18 @@ std::vector<YtItem> LocalProfileService::subscriptionItems() const
 	return out;
 }
 
+std::vector<YtItem> LocalProfileService::subscriptionFeed() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return subFeed_;
+}
+
+long long LocalProfileService::subFeedBuiltAt() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return subFeedBuiltAt_;
+}
+
 std::vector<YtItem> LocalProfileService::recommendations() const
 {
 	std::lock_guard<std::mutex> g(m_);
@@ -531,42 +579,25 @@ bool LocalProfileService::saveHistoryLocked() const
 
 void LocalProfileService::loadRecsLocked()
 {
-	recs_.clear();
-	recBuiltAt_ = 0;
-	std::ifstream f(stateDir_ + "/recommended.tsv");
-	std::string line;
-	while (std::getline(f, line))
-	{
-		if (!line.empty() && line.back() == '\r') line.pop_back();
-		if (line.empty()) continue;
-		if (line[0] == '#')
-		{
-			size_t p = line.find("built=");
-			if (p != std::string::npos) recBuiltAt_ = atoll(line.c_str() + p + 6);
-			continue;
-		}
-		auto p = splitTabs(line);
-		if (p.size() < 7 || !btValidVideoId(p[0])) continue;
-		YtItem it;
-		it.videoId = p[0];
-		it.title = p[1].empty() ? p[0] : p[1];
-		it.channel = p[2];
-		it.channelId = p[3];
-		it.duration = p[4];
-		it.views = p[5];
-		it.published = p[6];
-		if (!validChannelId(it.channelId)) it.channelId.clear();
-		recs_.push_back(std::move(it));
-	}
+	loadFeedFile(stateDir_ + "/recommended.tsv", recs_, recBuiltAt_);
+}
+
+void LocalProfileService::loadSubFeedLocked()
+{
+	loadFeedFile(stateDir_ + "/subscription_feed.tsv", subFeed_, subFeedBuiltAt_);
 }
 
 void LocalProfileService::clearRecsLocked()
 {
 	recs_.clear();
 	recBuiltAt_ = 0;
+	subFeed_.clear();
+	subFeedBuiltAt_ = 0;
 	recError_.clear();
 	unlink((stateDir_ + "/recommended.tsv").c_str());
 	unlink((stateDir_ + "/recommended.tsv.tmp").c_str());
+	unlink((stateDir_ + "/subscription_feed.tsv").c_str());
+	unlink((stateDir_ + "/subscription_feed.tsv.tmp").c_str());
 	recVersion_.fetch_add(1);
 }
 
@@ -684,6 +715,35 @@ void LocalProfileService::removePreviews()
 		}
 	}
 	closedir(d);
+}
+
+void LocalProfileService::clearImportedHistory()
+{
+	std::lock_guard<std::mutex> g(m_);
+	hist_.clear();
+	unlink((stateDir_ + "/imported_history.tsv").c_str());
+	version_.fetch_add(1);
+	uiVersion_.fetch_add(1);
+	btLog("profile: cleared imported history");
+}
+
+bool LocalProfileService::removeImportedHistory(const std::string& videoId)
+{
+	if (!btValidVideoId(videoId)) return false;
+	std::lock_guard<std::mutex> g(m_);
+	bool removed = false;
+	for (auto it = hist_.begin(); it != hist_.end();)
+	{
+		if (it->videoId == videoId) { it = hist_.erase(it); removed = true; }
+		else ++it;
+	}
+	if (!removed) return false;
+	if (hist_.empty()) unlink((stateDir_ + "/imported_history.tsv").c_str());
+	else saveHistoryLocked();
+	version_.fetch_add(1);
+	uiVersion_.fetch_add(1);
+	btLog("profile: removed imported history item");
+	return true;
 }
 
 void LocalProfileService::clearImported()
@@ -879,10 +939,10 @@ void LocalProfileService::runRecommendationTool(uint64_t gen)
 {
 	pid_t pid = -1;
 	std::string err;
-	std::vector<YtItem> loaded;
-	long long built = 0;
+	std::vector<YtItem> loaded, loadedFeed;
+	long long built = 0, feedBuilt = 0;
 	if (!spawnTool(appRoot_, stateDir_, {"recommend", stateDir_}, stateDir_ + "/profile_tool.log", pid))
-		err = "Could not start recommendation helper";
+		err = "Could not start subscription feed helper";
 	else
 	{
 		recChild_.store(pid);
@@ -897,37 +957,16 @@ void LocalProfileService::runRecommendationTool(uint64_t gen)
 		recChild_.store(0);
 		if (gen == recGen_.load() && WIFEXITED(st) && WEXITSTATUS(st) == 0)
 		{
-			std::ifstream f(stateDir_ + "/recommended.tsv");
-			std::string line;
-			while (std::getline(f, line))
-			{
-				if (!line.empty() && line.back() == '\r') line.pop_back();
-				if (line.empty()) continue;
-				if (line[0] == '#')
-				{
-					size_t p = line.find("built=");
-					if (p != std::string::npos) built = atoll(line.c_str() + p + 6);
-					continue;
-				}
-				auto p = splitTabs(line);
-				if (p.size() < 7 || !btValidVideoId(p[0])) continue;
-				YtItem it;
-				it.videoId = p[0];
-				it.title = p[1].empty() ? p[0] : p[1];
-				it.channel = p[2];
-				it.channelId = validChannelId(p[3]) ? p[3] : "";
-				it.duration = p[4];
-				it.views = p[5];
-				it.published = p[6];
-				loaded.push_back(std::move(it));
-			}
+			bool recOk = loadFeedFile(stateDir_ + "/recommended.tsv", loaded, built);
+			bool feedOk = loadFeedFile(stateDir_ + "/subscription_feed.tsv", loadedFeed, feedBuilt);
+			if (!recOk || !feedOk) err = "Could not read subscription feed";
 		}
 		else if (gen == recGen_.load())
 		{
-			err = "Could not build For You recommendations";
+			err = "Could not build subscriptions feed";
 		}
 	}
-	size_t builtN = loaded.size();
+	size_t builtN = loaded.size(), feedN = loadedFeed.size();
 	{
 		std::lock_guard<std::mutex> g(m_);
 		if (gen == recGen_.load())
@@ -939,15 +978,18 @@ void LocalProfileService::runRecommendationTool(uint64_t gen)
 			}
 			else
 			{
+				long long now = (long long)time(nullptr);
 				recs_ = std::move(loaded);
-				recBuiltAt_ = built > 0 ? built : (long long)time(nullptr);
+				recBuiltAt_ = built > 0 ? built : now;
+				subFeed_ = std::move(loadedFeed);
+				subFeedBuiltAt_ = feedBuilt > 0 ? feedBuilt : now;
 				recError_.clear();
-				btLog("profile: For You built (%zu items)", builtN);
+				btLog("profile: For You built (%zu items), subscription feed built (%zu items)", builtN, feedN);
 			}
 		}
 		else
 		{
-			btLog("profile: discarded stale For You build");
+			btLog("profile: discarded stale feed build");
 		}
 		recBuilding_ = false;
 		recVersion_.fetch_add(1);
@@ -969,8 +1011,13 @@ void LocalProfileService::startRecIfNeeded()
 		if (!recWant_ || recBuilding_ || stop_) return;
 		bool should = false;
 		if (recWantForce_) should = true;
-		else if (recs_.empty() || recBuiltAt_ == 0) should = true;
-		else if ((long long)time(nullptr) - recBuiltAt_ > REC_STALE_SEC) should = true;
+		else
+		{
+			long long now = (long long)time(nullptr);
+			bool recStale = recs_.empty() || recBuiltAt_ <= 0 || now - recBuiltAt_ > REC_STALE_SEC;
+			bool feedStale = !subs_.empty() && (subFeedBuiltAt_ <= 0 || now - subFeedBuiltAt_ > SUB_FEED_STALE_SEC);
+			should = recStale || feedStale;
+		}
 		recWant_ = false;
 		recWantForce_ = false;
 		if (should && (!subs_.empty() || !hist_.empty()))

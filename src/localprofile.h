@@ -41,6 +41,8 @@ public:
 	bool toggleSubscription(const std::string& channelId, const std::string& title);
 	std::vector<LocalHistoryInfo> history() const;
 	std::vector<YtItem> subscriptionItems() const;
+	std::vector<YtItem> subscriptionFeed() const;
+	long long subFeedBuiltAt() const;
 	std::vector<YtItem> recommendations() const;
 	std::vector<std::string> shortsSeedIds(size_t max) const;
 	size_t subsCount() const;
@@ -67,6 +69,10 @@ public:
 
 	void refreshRecommendations(bool force);
 	void clearImported();
+	// Removes only the imported watch history (keeps imported subscriptions and recommendations).
+	void clearImportedHistory();
+	// Removes one video from imported watch history; returns true if an entry was removed.
+	bool removeImportedHistory(const std::string& videoId);
 	// Call frequently from the UI loop. Stops the upload server when the Import screen is closed,
 	// reads uploader status/preview files, merges imports, and drives recommendation refreshes.
 	void poll(bool importScreenOpen);
@@ -76,6 +82,7 @@ private:
 	void loadSubsLocked();
 	void loadHistoryLocked();
 	void loadRecsLocked();
+	void loadSubFeedLocked();
 	bool saveSubsLocked() const;
 	bool saveHistoryLocked() const;
 	void clearRecsLocked();
@@ -89,7 +96,9 @@ private:
 	std::vector<LocalSubInfo> subs_;
 	std::vector<LocalHistoryInfo> hist_;
 	std::vector<YtItem> recs_;
+	std::vector<YtItem> subFeed_;
 	long long recBuiltAt_ = 0;
+	long long subFeedBuiltAt_ = 0;
 	bool recBuilding_ = false;
 	bool recWant_ = false, recWantForce_ = false;
 	std::string recError_;

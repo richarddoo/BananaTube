@@ -26,9 +26,10 @@ New here? Start with [INSTALL.md](INSTALL.md). Updating is covered in [UPDATES.m
 ```
 
 The dock has **Home**, **Shorts**, **Subscriptions** and **You**. Shorts sits between Home and
-Subscriptions. When signed in, Subscriptions shows your YouTube channels; signed out it lists your
-imported channels and any channels you subscribed to locally. In **Kids mode** the dock is reduced to
-**Home** and **You**. Press **Down** when you reach the end of a list (or scroll to the bottom) to move focus into
+Subscriptions. **Subscriptions** shows recommended new videos from your subscribed channels — your
+YouTube account's subscription feed when signed in, or a locally built feed from imported/local
+subscriptions when signed out — and its **View Channels** button opens all subscribed channels. In
+**Kids mode** the dock is reduced to **Home** and **You**. Press **Down** when you reach the end of a list (or scroll to the bottom) to move focus into
 the dock; **Left/Right** move between dock items, **A** activates one, and **Up** or **B** returns to the
 list. On Home you can also press **R** to open Shorts directly. In **Kids mode** the dock is reduced to
 **Home** and **You**.
@@ -38,10 +39,10 @@ list. On Home you can also press **R** to open Shorts directly. In **Kids mode**
 | Where | Controls |
 |---|---|
 | Home / Search / lists | **D-pad / left stick** move selection; **A** open Details; **START** play the selected video immediately; **Y** refresh (Home and lists; new search on Search); **X** open Search on Home/Search; **L** open Library from Home; **R** open Shorts from Home (or use the Shorts dock button); **L3** Settings; **B** back / go Home; **SELECT** quit |
-| Home tabs | **Left / Right** switch between **All** and the other tabs (signed in: your account shelves such as *Recommended*, *Recently uploaded*; signed out: topic chips such as *All*, *Music*, *Gaming*, *Tech*…). The strip scrolls automatically to keep the selected chip and the next one peeking on the right, so it is clear more tabs are available. Touch a chip directly or drag the strip sideways with a finger. In **Kids mode** the first tab is **Recommended** and the rest are the parent-selected Kids categories. |
+| Home tabs | **Left / Right** switch between **All** and the other tabs (signed in: your account shelves such as *Recommended*, *Recently uploaded*; signed out: topic chips such as *All*, *Music*, *Gaming*, *Tech*…). The strip scrolls automatically to keep the selected chip and the next one peeking on the right, so it is clear more tabs are available. Touch a chip directly or drag the strip sideways with a finger. In **Kids mode** the first tab is **Recommended** and the rest are the parent-selected Kids categories in their custom order; a tiny right-edge arrow appears while more categories remain to the right and disappears at the end. |
 | Channels and playlists | In lists, **A** opens Details for a video, or opens a channel/playlist card. In a channel or playlist, **B** returns to the previous page. |
 | Touch | Tap cards to open, tap the dock, tabs and Search box. Drag the Home category strip sideways to reveal more tabs, then tap a chip to switch. Drag lists and the Details description to scroll; swipe through pages. |
-| Load more | On **Subscriptions**, **History** and **Channel** pages, a **Load more (R)** bar appears at the bottom when YouTube has another page. Press **R** or tap the bar; items are appended below without moving your selection, and **R** is ignored while a page is loading. When everything is loaded the bar shows **End of list**. |
+| Load more | On **Subscriptions**, **History** and **Channel** pages, a **Load more (R)** bar appears at the bottom when YouTube has another page. Press **R** or tap the bar; items are appended below without moving your selection, and **R** is ignored while a page is loading. When everything is loaded the bar shows **End of list**. On the signed-out Subscriptions feed a partial next-video card peeks above the dock instead; tap it to open that video. |
 | Lists | Rows show thumbnails, title, channel/views/age and duration; the selected row has a yellow outline and plays/opens on **A**. |
 | Details | **A** play · **X** open the video's channel · **L2 / R2** Like / Save (signed out; stored only on this device) · **Y** reload details · **B** back. Drag or **Up/Down** the description box to scroll. |
 | Search | Open with **X** on Home (or tap the Search pill). Type a query, a YouTube URL, or an 11-character video ID. **Y/START** or **Done** submits; a URL/ID opens its Details directly. On results, **X** or the Search bar opens the keyboard again to edit, **Y** refreshes, **B** goes back. |
@@ -55,15 +56,24 @@ list. On Home you can also press **R** to open Shorts directly. In **Kids mode**
 - **Home (signed in)** shows **All** — your personalised YouTube TV home feed — and one tab per shelf the
   feed returned (for example *Recommended*, *Recently uploaded*, *Continue watching*, *Movies & TV for you*),
   up to 20 items per shelf.
-- **Subscriptions** lists your YouTube channels when signed in, or your imported/local channels when signed
-  out (sorted alphabetically). Open a channel to browse its videos; signed out, **L2** subscribes or
-  unsubscribes locally.
+- **Subscriptions** shows recommended new videos from your subscribed channels. Signed in, it uses
+  YouTube's account subscription feed; signed out, it builds a local feed from imported/local
+  subscriptions ranked by your watching and freshness (it refreshes automatically in the background and
+  on **Y**). A partial next video peeks at the bottom when more items exist. The top-right **View Channels**
+  button (or **X**) opens the full channel list, with a **Back** button/Search pill and **B** returning to
+  the video feed. Signed-in channels are pulled from your YouTube account; signed-out channels come from
+  imported/local subscriptions. Both lists are sorted using viewing history and the current subscription
+  feed, and show real channel avatars (also used on channel cards in Search/Home). Open a channel to browse
+  its videos; signed out, **L2** subscribes or unsubscribes locally.
 - **You** shows your account card when signed in (with History, Library and Settings). Signed out it shows
   the sign-in prompt with **Import YouTube**, plus History, Library and Settings rows. Imported Subscriptions
   and local/imported History are available without signing in.
-- **History** (signed in) is your YouTube watch history (latest 30 videos). Signed out, **History**
-  combines up to 50 videos played on this handheld with up to 5,000 imported watch-history entries;
-  **Y** reloads it and *Recent* on Home shows the same local + imported list.
+- **History** (signed in) is your YouTube watch history; signed out, **History** combines local plays with
+  imported watch-history entries. The top-right **Clear history** button (**X**) clears local/imported
+  history, or asks YouTube to clear your account history when signed in. Swipe a row left to reveal the red
+  delete icon and tap it, or use the row's 3-dot menu → **Remove from history**, to delete one video (signed
+  in removes it from your YouTube watch history too). **Y** reloads it and *Recent* on Home shows the same
+  local + imported list.
 - **Library**:
   - signed in → your YouTube playlists; **A** opens one, **Y** refreshes.
   - signed out → local **Liked** and **Saved** videos. **Left/Right** or the tabs switch between them; items are
@@ -85,8 +95,10 @@ BananaTube can build a local profile from a Google Takeout export instead of a G
 
 What happens:
 
-- **Subscriptions** are stored locally, sorted alphabetically, and listed in the signed-out **Subscriptions**
-  tab. Open a channel and press **L2** to subscribe or unsubscribe locally.
+- **Subscriptions** are stored locally and also generate a signed-out recommended-videos feed from their
+  latest uploads, ranked by viewing history and freshness, plus a **View Channels** list. Open a channel
+  and press **L2** to subscribe or unsubscribe locally. Existing imports are picked up automatically on
+  update — there is no need to clear or reimport.
 - **History**: up to 5,000 newest watch-history entries are imported (large HTML histories are streamed).
   The signed-out **History** screen and **Recent** Home topic combine these with local `history.tsv`.
 - **For You**: when subscriptions or history exist, Home's first tab becomes **For You** with up to 60
@@ -111,8 +123,9 @@ Kids mode gives children a smaller, curated YouTube experience while keeping the
 Turn it on under **Settings › Kids** (see [Settings › Kids tab](#kids-tab)). While it is on:
 
 - **Home** becomes **BananaTube Kids** with **Recommended** always first, followed by the parent-selected
-  category tabs for the chosen content level. The category strip peeks the next chip on the right and can be
-  scrolled with a finger or **Left/Right**. Videos come from **trusted kids channels only** (for example
+  category tabs for the chosen content level in their custom order. The category strip peeks the next chip
+  on the right, shows a tiny right-edge arrow while more categories remain (hiding it at the end), and can
+  be scrolled with a finger or **Left/Right**. Videos come from **trusted kids channels only** (for example
   Super Simple Songs, CoComelon, Little Baby Bum, Pinkfong, Little Angel, Ms Rachel, Sesame Street, Bluey,
   Peppa Pig, PBS KIDS, Numberblocks, Alphablocks, CBeebies, Blippi, Nat Geo Kids, SciShow Kids, Wild Kratts,
   Art for Kids Hub, StoryBots, NASA Space Place, Science Max, Operation Ouch, Horrible Histories, BBC Earth
@@ -139,9 +152,9 @@ Turn it on under **Settings › Kids** (see [Settings › Kids tab](#kids-tab)).
   - **Older (9–11)** — default tabs: Science, Space, Animals, History, Engineering, Math, Body, Drawing,
     Cartoons, Gaming, Anime. Optional tabs: Nature & Earth, Coding & Tech, Puzzles & Riddles,
     World & Geography.
-  - Each level remembers its own category selection. Open **Settings › Kids › Kids Home categories** to
-    toggle categories; **Recommended** is always first and cannot be removed, and at least one category must
-    stay selected.
+  - Each level remembers its own category selection and order. Open **Settings › Kids › Kids Home
+    categories** to toggle and reorder categories; **Recommended** is always first and cannot be removed,
+    and at least one category must stay selected.
 - **Search** is a parent switch. When allowed, the Search box and **X** open a kids-only search: only videos
   from the trusted kids channels for the current level are shown, and URLs / video IDs cannot be opened.
   When turned off, the Search box disappears and **X** does nothing.
@@ -372,7 +385,7 @@ URL, one-time code, Cancel, Back), or the signed-in account card with **Sign out
 
 See [UPDATES.md](UPDATES.md). The tab shows:
 
-- **Installed: v0.9.8** and **Latest: vX.Y.Z** (once a check finishes).
+- **Installed: v0.9.9** and **Latest: vX.Y.Z** (once a check finishes).
 - Status line: checking / update available / downloading progress / update downloaded and verified / up to
   date / error.
 - **Check for updates** and a primary button that changes with state: **Download & install** → **Restart &
@@ -406,13 +419,20 @@ hash (not plaintext) and never appears in logs or screenshots.
 #### Kids Home categories
 
 **Kids Home categories** opens a two-column toggle page for the current content level. **Recommended** is
-always the first Home tab and is not listed in the picker; the selected categories appear after it, in the
-order shown. Changes save automatically as `kids_cats_0`, `kids_cats_1` and `kids_cats_2` in
-`settings.conf`, and reload Kids Home if Kids mode is on.
+always the first Home tab and is not listed in the picker; the selected categories appear after it in the
+same order as this page. Every row has a 3-line drag handle on the left. Changes save automatically: the
+selected order is stored as `kids_cats_0`, `kids_cats_1` and `kids_cats_2`, and the full category page order
+as `kids_cat_order_0`, `kids_cat_order_1` and `kids_cat_order_2` in `settings.conf`. Reordering reloads Kids
+Home if Kids mode is on.
 
-- **D-pad** moves between rows/columns; **A** or a tap toggles the focused category. At least one category
-  must stay selected.
-- **Y** or **Defaults** restores that level's default category set.
+- **Touch reorder**: press and drag a category's 3-line handle. The card lifts and follows your finger, its
+  destination slot highlights, and categories reorder live; release to save. A just-tapped handle selects
+  the row without dragging.
+- **Controller/keyboard reorder**: select a category with the **D-pad**, then press **L2** / **R2** to move
+  it one position earlier or later.
+- **Toggle**: **A** or a tap on the row body toggles the focused category. At least one category must stay
+  selected. Disabled categories keep their place in the order for when they are turned on again.
+- **Y** or **Defaults** restores that level's default category set and default order.
 - **X** or **Clear activity** clears local Kids watch activity after a second tap/press within 4 seconds. This
   resets Kids recommendations by deleting `kids_history.tsv`; normal `history.tsv`, the liked/saved library
   and your YouTube account are not touched.
@@ -475,15 +495,16 @@ You shows History, Library, Settings and the Import button.
 | `/data/roms/ports/BananaTube.sh` | Ports shelf launcher |
 | `/data/roms/ports/BananaTube/` | App, libraries, tools, fonts and licences |
 | `/data/roms/ports/media/box/BananaTube.png` | Shelf picture (256×256) |
-| `/data/home/.config/bananatube/settings.conf` | SponsorBlock/feature/quality/Kids preferences, content level, Search switch, per-level Kids Home category selections (`kids_cats_0/1/2`) and salted+hashed parent PIN |
+| `/data/home/.config/bananatube/settings.conf` | SponsorBlock/feature/quality/Kids preferences, content level, Search switch, per-level Kids Home category selections (`kids_cats_0/1/2`) and full category order (`kids_cat_order_0/1/2`), and salted+hashed parent PIN |
 | `/data/home/.config/bananatube/history.tsv` | Local Recently played list (video ID/title/channel/duration); not written during Kids mode; kept when imported data is cleared |
 | `/data/home/.config/bananatube/kids_history.tsv` | Kids-only watch activity (video ID/channel ID/category/level/start/watched/duration seconds) used only to personalise Kids Home; never read by normal mode or sent to YouTube; deleted by **Clear activity** |
-| `/data/home/.config/bananatube/imported_subs.tsv` | Imported Takeout subscriptions (removed by Clear imported data) |
+| `/data/home/.config/bananatube/imported_subs.tsv` | Imported Takeout subscriptions plus local subscriptions (removed by Clear imported data) |
 | `/data/home/.config/bananatube/imported_history.tsv` | Imported Takeout watch history, up to 5,000 entries (removed by Clear imported data) |
+| `/data/home/.config/bananatube/subscription_feed.tsv` | Cached signed-out Subscriptions feed from subscribed channels' latest uploads, ranked by viewing history/freshness (rebuilt automatically; removed by Clear imported data) |
 | `/data/home/.config/bananatube/recommended.tsv` | Local For You recommendations and build timestamp (removed by Clear imported data) |
 | `/data/home/.config/bananatube/library.tsv` | Local Liked/Saved library (signed out; unavailable in Kids mode) |
 | `/data/home/.config/bananatube/account.conf` | Optional Google refresh token + display name |
-| `/data/home/.config/bananatube/cache/` | Thumbnails, SponsorBlock segments, RYD/DeArrow metadata, anonymous resolver visitor ID |
+| `/data/home/.config/bananatube/cache/` | Thumbnails, channel avatars (including resolved local subscription avatar URLs), SponsorBlock segments, RYD/DeArrow metadata, anonymous resolver visitor ID |
 | `/data/home/.config/bananatube/update/` | Staged in-app update (`pending.zip`, checksum, version) |
 | `/data/home/.config/bananatube/update.log` | Installer log for in-app updates |
 | `/data/home/.config/bananatube/log.txt` | Current run log (`log.prev.txt` = previous run); parent PIN digits are never logged |

@@ -26,10 +26,14 @@ public:
 	void shutdown();
 	void ensureSmall(const std::string& videoId);
 	void ensureBig(const std::string& videoId);
+	// Channel avatars are square images keyed by channel ID. url may be empty; the worker then resolves
+	// the channel's avatar URL from public YouTube metadata and caches it on disk.
+	void ensureAvatar(const std::string& channelId, const std::string& url = "");
 	void poll(SDL_Renderer* ren);
 	// Returns a texture (owned by Thumbs) or nullptr if not ready.
 	SDL_Texture* smallTexture(const std::string& videoId, SDL_Renderer* ren);
 	SDL_Texture* bigTexture(const std::string& videoId, SDL_Renderer* ren);
+	SDL_Texture* avatarTexture(const std::string& channelId, SDL_Renderer* ren);
 	const ThumbImage* bigImage(const std::string& videoId) const;
 	const ThumbImage* smallImage(const std::string& videoId) const;
 	void destroyTextures(SDL_Renderer* ren);
@@ -38,7 +42,7 @@ public:
 	std::string cacheDir() const { return dir_; }
 
 private:
-	struct Job { std::string id; bool wantSmall = false, wantBig = false; };
+	struct Job { std::string id; bool wantSmall = false, wantBig = false, avatar = false; std::string url; };
 	struct Result
 	{
 		std::string id;
@@ -57,10 +61,14 @@ private:
 	void workerLoop();
 	void enqueue(const std::string& id, bool wantSmall, bool wantBig);
 	bool loadOrFetch(const std::string& id, bool big, ThumbImage& out, std::string& how);
-	bool fetchUrl(const std::string& url, std::string& bytes, const char*& err);
+	bool loadOrFetchAvatar(const std::string& channelId, const std::string& url, ThumbImage& out, std::string& how);
+	bool fetchUrl(const std::string& url, std::string& bytes, const char*& err,
+	              const std::string& postBody = std::string(), bool tvJson = false);
 	bool decodeScaled(const std::string& bytes, int tw, int th, ThumbImage& out);
 	std::string smallPath(const std::string& id) const;
 	std::string bigPath(const std::string& id) const;
+	std::string avatarPath(const std::string& channelId) const;
+	std::string avatarUrlPath(const std::string& channelId) const;
 
 	std::string dir_;
 	std::mutex m_;
