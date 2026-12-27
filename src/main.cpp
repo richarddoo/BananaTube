@@ -96,6 +96,8 @@ static SDL_Window* gBottom = nullptr;
 static SDL_GLContext gGl = nullptr;
 static SDL_Renderer* gRen = nullptr;
 static TTF_Font *gFTitle = nullptr, *gFBig = nullptr, *gFMed = nullptr, *gFSmall = nullptr;
+static TTF_Font *gFPlayerTitle = nullptr, *gFPlayerValue = nullptr, *gFPlayerBody = nullptr, *gFPlayerBodyBold = nullptr;
+static TTF_Font *gFPlayerLabel = nullptr, *gFBadge = nullptr, *gFComment = nullptr;
 static float gUiScale = 1.0f;
 
 static const SDL_Color C_BG{15, 15, 15, 255};
@@ -109,6 +111,19 @@ static const SDL_Color C_ACCENT_BG{62, 51, 17, 255};
 static const SDL_Color C_RED{242, 101, 90, 255};
 static const SDL_Color C_REDBG{62, 27, 25, 255};
 static const SDL_Color C_DARK{15, 15, 15, 255};
+// Player redesign palette (physical-pixel spec palette).
+static const SDL_Color C_P_PANEL{38, 38, 38, 255};
+static const SDL_Color C_P_NAV{24, 24, 24, 255};
+static const SDL_Color C_P_SHEET{29, 29, 29, 255};
+static const SDL_Color C_P_SHEET_BTN{52, 52, 52, 255};
+static const SDL_Color C_P_TRACK{58, 58, 58, 255};
+static const SDL_Color C_P_TEXT{242, 242, 242, 255};
+static const SDL_Color C_P_SECONDARY{171, 171, 171, 255};
+static const SDL_Color C_P_YELLOW{255, 210, 63, 255};
+static const SDL_Color C_P_DARK{20, 20, 20, 255};
+static const SDL_Color C_P_BADGE_BORDER{107, 107, 107, 255};
+static const SDL_Color C_P_BADGE_TEXT{208, 208, 208, 255};
+static const SDL_Color C_P_IDLE_BG{7, 7, 7, 255};
 
 enum AppState {
 	ST_IDLE, ST_RESOLVING, ST_PLAYING, ST_ENDED, ST_ERROR, ST_SB_SETTINGS,
@@ -1092,6 +1107,90 @@ static void fillRoundRect(int x, int y, int w, int h, int r, SDL_Color c)
 static void fillRoundBorder(int x, int y, int w, int h, int r, SDL_Color border, SDL_Color bg)
 {
 	drawRoundBorderAA(x, y, w, h, r, 1, border, bg);
+}
+
+// Player redesign coordinates are specified in physical 1024x768 pixels while the bottom UI renders
+// on a 640x480 logical canvas scaled by gUiScale (1.6 on the RG DS Plus). Convert physical spec px
+// to logical px at the edge so the new layout lands on the specified pixels without touching other screens.
+static int PX(int px)
+{
+	return (int)lround((double)px / gUiScale);
+}
+static int PXSpan(int startPx, int lengthPx)
+{
+	int a = PX(startPx);
+	int b = PX(startPx + lengthPx);
+	return std::max(1, b - a);
+}
+static int PXTextTop(TTF_Font* f, int baselinePx)
+{
+	int asc = f ? TTF_FontAscent(f) : 0;
+	return (int)lround((double)(baselinePx - asc) / gUiScale);
+}
+static void drawSpecText(TTF_Font* f, const std::string& s, int xPx, int baselinePx, SDL_Color c)
+{
+	if (!f || s.empty()) return;
+	drawText(f, s, PX(xPx), PXTextTop(f, baselinePx), c);
+}
+static void drawSpecTextCentered(TTF_Font* f, const std::string& s, int cxPx, int baselinePx, SDL_Color c)
+{
+	if (!f || s.empty()) return;
+	drawText(f, s, PX(cxPx) - textWidth(f, s) / 2, PXTextTop(f, baselinePx), c);
+}
+static void drawSpecTextRight(TTF_Font* f, const std::string& s, int rightPx, int baselinePx, SDL_Color c)
+{
+	if (!f || s.empty()) return;
+	drawText(f, s, PX(rightPx) - textWidth(f, s), PXTextTop(f, baselinePx), c);
+}
+static int specTextWidthPx(TTF_Font* f, const std::string& s)
+{
+	return (int)lround((double)textWidth(f, s) * gUiScale);
+}
+static int specTextHeightPx(TTF_Font* f)
+{
+	return (int)lround((double)textHeight(f) * gUiScale);
+}
+// Small control badge: #0F0F0F fill, 2 px #6B6B6B border, #D0D0D0 18 px text.
+static int badgeWidthPx(const std::string& label)
+{
+	return std::max(28, specTextWidthPx(gFBadge, label) + 14);
+}
+static void drawBadgeAt(int centerXPx, int centerYPx, const std::string& label)
+{
+	if (!gFBadge || label.empty()) return;
+	int wp = badgeWidthPx(label), hp = 28;
+	int leftPx = (int)lround((double)centerXPx - wp * 0.5);
+	int topPx = (int)lround((double)centerYPx - hp * 0.5);
+	int rx = PX(leftPx), ry = PX(topPx);
+	int rw = PXSpan(leftPx, wp), rh = PXSpan(topPx, hp);
+	int rad = std::max(2, PX(8));
+	drawRoundBorderAA(rx, ry, rw, rh, rad, std::max(1, (int)lround(2.0 / gUiScale)), C_P_BADGE_BORDER, C_BG);
+	int tw = textWidth(gFBadge, label), th = textHeight(gFBadge);
+	drawText(gFBadge, label, rx + (rw - tw) / 2, ry + (rh - th) / 2, C_P_BADGE_TEXT);
+}
+static void drawBadgeCorner(int rightPx, int bottomPx, const std::string& label)
+{
+	int wp = badgeWidthPx(label), hp = 28;
+	drawBadgeAt(rightPx - wp / 2 + PX(0), bottomPx - hp / 2, label);
+}
+static void drawBadgeDpadAt(int centerXPx, int centerYPx, bool left)
+{
+	int wp = 34, hp = 28;
+	int leftPx = (int)lround((double)centerXPx - wp * 0.5);
+	int topPx = (int)lround((double)centerYPx - hp * 0.5);
+	int rx = PX(leftPx), ry = PX(topPx);
+	int rw = PXSpan(leftPx, wp), rh = PXSpan(topPx, hp);
+	drawRoundBorderAA(rx, ry, rw, rh, std::max(2, PX(8)), std::max(1, (int)lround(2.0 / gUiScale)), C_P_BADGE_BORDER, C_BG);
+	// Tiny triangle in badge text colour (points left for previous, right for next).
+	int cx = PX(centerXPx), cy = PX(centerYPx);
+	int halfW = std::max(2, PX(5)), halfH = std::max(3, PX(6));
+	for (int dy = -halfH; dy <= halfH; dy++)
+	{
+		int frac = halfH > 0 ? (halfH - std::abs(dy)) : 0;
+		int ww = std::max(1, (int)lround((double)frac * halfW / (double)halfH));
+		// mirror: for left, tip at left; fill narrowing towards tip
+		fillRect(left ? cx - halfW + (halfW - ww) : cx + halfW - (halfW - ww), cy + dy, ww, 1, C_P_BADGE_TEXT);
+	}
 }
 
 // Small animated loading spinner (8 fading accent dots) drawn with the existing AA circle primitive.
@@ -3943,27 +4042,18 @@ static void drawPlaying()
 {
 	gHits.clear();
 	bool offlineMusic = gOfflinePlayback && gOfflineVideoPath.empty() && !gOfflineAudioPath.empty();
-	std::string right;
-	if (offlineMusic)
-	{
-		right = "Music";
-		if (!gMediaLoaded) right += "  Loading";
-		else if (gPlayer.buffering()) right += "  Buffering";
-		else if (gPlayer.paused()) right += "  Paused";
-		else right += "  Playing";
-	}
-	else
-	{
-		right = std::to_string(gOfflinePlayback ? gOfflineQuality : gQuality) + "p";
-		if (gOfflinePlayback) right += "  Offline";
-		if (gPlayer.audioOnly()) right += "  Audio-only";
-		else if (!gMediaLoaded) right += "  Loading";
-		else if (gPlayer.buffering()) right += "  Buffering";
-		else if (gPlayer.paused()) right += "  Paused";
-		else right += "  Playing";
-	}
-	drawPlainHeader("Now playing", right);
+	drawPlainHeader("Now playing");
 	drawPlayTabs();
+	{
+		// Neutral top-right Close button (B badge).
+		int bx = PX(904), by = PX(28), bw = PXSpan(904, 88), bh = PXSpan(28, 88);
+		fillRoundBorder(bx, by, bw, bh, std::max(2, PX(20)), C_P_BADGE_BORDER, C_P_PANEL);
+		int ix = PX(948) - PX(18);
+		int iy = PX(72) - PX(18);
+		drawIcon(IC_CLOSE, ix, iy, std::max(8, PX(36)), C_P_TEXT);
+		addHit(bx, by, bw, bh, HA_STOP);
+		drawBadgeAt(904 + 88 - 12, 28 + 88 - 12, "B");
+	}
 
 	long long nowMs = btNowMs();
 	if (gPlayPage == PP_CONTROLS)
@@ -3986,34 +4076,30 @@ static void drawPlaying()
 		drawText(gFSmall, fmtTime(pos), px, 156, C_TEXT);
 		drawTextRight(gFSmall, fmtTime(dur), px + pw, 156, C_DIM);
 
-		if (!gMediaLoaded)
-			drawTextCentered(gFBig, offlineMusic ? "Loading music..." : "Loading video...", 320, 182, C_ACCENT);
-		else if (gPlayer.buffering())
-			drawTextCentered(gFBig, "Buffering...", 320, 182, C_ACCENT);
-		else if (gPlayer.paused())
-			drawTextCentered(gFBig, "Paused", 320, 182, C_ACCENT);
-
-		// row 1: playback controls (6 buttons, at the bottom of the bottom screen)
-		const int bw = 97, bh = 52, gap = 6, bx = 14, by = 214;
+		// row 1: playback controls (Close is the top-right X; Stop button removed)
+		const int bw = 97, bh = 52, gap = 6, bx = 65, by = 214;
 		std::vector<std::pair<std::string, int>> labels = {
-			{"-30s", -30}, {"-10s", -10}, {gPlayer.paused() ? "Play" : "Pause", 0}, {"+10s", 10}, {"+30s", 30}, {"Stop", 0}
+			{"-30s", -30}, {"-10s", -10}, {gPlayer.paused() ? "Play" : "Pause", 0}, {"+10s", 10}, {"+30s", 30}
 		};
-		for (int i = 0; i < 6; i++)
+		for (int i = 0; i < (int)labels.size(); i++)
 		{
 			int x = bx + i * (bw + gap);
 			if (labels[i].second != 0)
 				drawButton(x, by, bw, bh, labels[i].first, C_PANEL2, C_TEXT, C_PANEL2, gFMed, HA_SEEK_REL, labels[i].second);
-			else if (i == 2)
+			else
 			{
 				bool paused = gPlayer.paused();
 				drawIconLabelButton(x, by, bw, bh, paused ? IC_PLAY : IC_PAUSE, labels[i].first,
 				                    paused ? C_ACCENT : C_ACCENT_BG, paused ? C_DARK : C_ACCENT, C_ACCENT,
 				                    gFMed, HA_TOGGLE_PAUSE);
 			}
-			else
-				drawIconLabelButton(x, by, bw, bh, IC_STOP, labels[i].first, C_REDBG, C_RED, C_RED, gFMed, HA_STOP);
+			if (i == 0) drawBadgeAt((int)lround((x + bw - 4) * gUiScale), (int)lround((by + bh + 2) * gUiScale), "L2");
+			else if (i == 1) drawBadgeAt((int)lround((x + bw - 4) * gUiScale), (int)lround((by + bh + 2) * gUiScale), "L");
+			else if (i == 2) drawBadgeAt((int)lround((x + bw - 4) * gUiScale), (int)lround((by + bh + 2) * gUiScale), "A");
+			else if (i == 3) drawBadgeAt((int)lround((x + bw - 4) * gUiScale), (int)lround((by + bh + 2) * gUiScale), "R");
+			else if (i == 4) drawBadgeAt((int)lround((x + bw - 4) * gUiScale), (int)lround((by + bh + 2) * gUiScale), "R2");
 		}
-		// row 2: speed / quality / player volume (4 wide buttons; SponsorBlock lives in Settings)
+		// row 2: speed / quality / player volume
 		const int y2 = 274, h2 = 36, bw2 = 150, gap2 = 4;
 		char sp[32];
 		snprintf(sp, sizeof sp, "Speed %.3gx", gPlayer.speed());
@@ -4028,6 +4114,7 @@ static void drawPlaying()
 		SDL_Color qfg = offlineMusic ? C_DIM : (gQualityMenu ? C_DARK : C_ACCENT);
 		SDL_Color qbd = (!offlineMusic && gQualityMenu) ? C_ACCENT : C_PANEL2;
 		drawButton(bx + (bw2 + gap2), y2, bw2, h2, qlbl, qbg, qfg, qbd, gFSmall, HA_QUALITY_OPEN);
+		drawBadgeAt((int)lround((bx + bw2 + gap2 + bw2 - 4) * gUiScale), (int)lround((y2 + h2 + 2) * gUiScale), "Y");
 		drawButton(bx + 2 * (bw2 + gap2), y2, bw2, h2, "Volume -", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_VOL_DOWN);
 		drawButton(bx + 3 * (bw2 + gap2), y2, bw2, h2, "Volume +", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_VOL_UP);
 		// row 3: Fit / Fill video size (two options), Audio-only, Settings
@@ -4038,12 +4125,16 @@ static void drawPlaying()
 		drawButton(bx + sw3 + gap2, y3, sw3, h3, "Fill", fillOn ? C_ACCENT : C_PANEL2, fillOn ? C_DARK : C_TEXT,
 		           fillOn ? C_ACCENT : C_PANEL2, gFSmall, HA_VIDEO_ASPECT, 1);
 		bool ao = gPlayer.audioOnly();
+		int ax = bx + (bw3 + gap3);
 		if (offlineMusic)
-			drawButton(bx + (bw3 + gap3), y3, bw3, h3, "Music only", C_PANEL2, C_DIM, C_PANEL2, gFSmall, 0);
+			drawButton(ax, y3, bw3, h3, "Music only", C_PANEL2, C_DIM, C_PANEL2, gFSmall, 0);
 		else
-			drawButton(bx + (bw3 + gap3), y3, bw3, h3, ao ? "Show video" : "Audio only", ao ? C_ACCENT : C_PANEL2,
+			drawButton(ax, y3, bw3, h3, ao ? "Show video" : "Audio only", ao ? C_ACCENT : C_PANEL2,
 			           ao ? C_DARK : C_TEXT, ao ? C_ACCENT : C_PANEL2, gFSmall, HA_AUDIO_ONLY);
-		drawButton(bx + 2 * (bw3 + gap3), y3, bw3, h3, "Settings", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_SB_SETTINGS);
+		drawBadgeAt((int)lround((ax + bw3 - 4) * gUiScale), (int)lround((y3 + h3 + 2) * gUiScale), "L");
+		int sx = bx + 2 * (bw3 + gap3);
+		drawButton(sx, y3, bw3, h3, "Settings", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_SB_SETTINGS);
+		drawBadgeAt((int)lround((sx + bw3 - 4) * gUiScale), (int)lround((y3 + h3 + 2) * gUiScale), "L3");
 
 		if (!gNotice.empty())
 			drawTextCentered(gFMed, fitHead(gFMed, gNotice, 604), 320, 360, C_ACCENT);
@@ -13396,11 +13487,24 @@ int main(int argc, char** argv)
 		if (!f) btLog("font: %s (%d px): %s", path.c_str(), px, TTF_GetError());
 		return f;
 	};
+	auto openFontPx = [&](const std::string& path, int px) -> TTF_Font* {
+		TTF_Font* f = TTF_OpenFont(path.c_str(), px);
+		if (!f) btLog("font: %s (%d px): %s", path.c_str(), px, TTF_GetError());
+		return f;
+	};
 	gFTitle = openFont(interBold, 24);
 	gFBig = openFont(interBold, 18);
 	gFMed = openFont(inter, 16);
 	gFSmall = openFont(inter, 13);
-	if (!gFTitle || !gFBig || !gFMed || !gFSmall)
+	gFPlayerTitle = openFontPx(interBold, 38);
+	gFPlayerValue = openFontPx(interBold, 30);
+	gFPlayerBody = openFontPx(inter, 26);
+	gFPlayerBodyBold = openFontPx(interBold, 26);
+	gFPlayerLabel = openFontPx(inter, 22);
+	gFBadge = openFontPx(inter, 18);
+	gFComment = openFontPx(inter, 28);
+	if (!gFTitle || !gFBig || !gFMed || !gFSmall || !gFPlayerTitle || !gFPlayerValue || !gFPlayerBody ||
+	    !gFPlayerBodyBold || !gFPlayerLabel || !gFBadge || !gFComment)
 	{
 		btLog("fatal: fonts missing under %s", fontsDir.c_str());
 		return 1;
