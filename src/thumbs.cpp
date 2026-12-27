@@ -256,6 +256,7 @@ void Thumbs::enqueue(const std::string& id, bool wantSmall, bool wantBig)
 		job.id = id;
 		job.wantSmall = wantSmall;
 		job.wantBig = wantBig;
+		job.smallGen = smallGen_;
 		jobs_.push_back(std::move(job));
 	}
 	cv_.notify_one();
@@ -506,6 +507,8 @@ void Thumbs::workerLoop()
 		if (cancel_.load()) break;
 		Result r;
 		r.id = job.id;
+		r.avatar = job.avatar;
+		r.smallGen = job.smallGen;
 		if (job.avatar)
 		{
 			std::string how;
@@ -601,15 +604,19 @@ void Thumbs::poll(SDL_Renderer* ren)
 	{
 		if (r.smallTried)
 		{
-			smallPending_.erase(r.id);
-			if (r.smallOk)
+			bool staleSmall = !r.avatar && r.smallGen != smallGen_;
+			if (!staleSmall)
 			{
-				Entry& e = entries_[r.id];
-				// an evicted big entry needs bigPending cleared correctly; smallTried stays implicit by .small.ok()
-				e.small = std::move(r.small);
-				changed = true;
+				smallPending_.erase(r.id);
+				if (r.smallOk)
+				{
+					Entry& e = entries_[r.id];
+					// an evicted big entry needs bigPending cleared correctly; smallTried stays implicit by .small.ok()
+					e.small = std::move(r.small);
+					changed = true;
+				}
+				else smallFailed_.insert(r.id);
 			}
-			else smallFailed_.insert(r.id);
 		}
 		if (r.bigTried)
 		{
@@ -710,4 +717,29 @@ void Thumbs::destroyTextures(SDL_Renderer* ren)
 		if (kv.second.smallTex) { if (ren) SDL_DestroyTexture(kv.second.smallTex); kv.second.smallTex = nullptr; }
 		if (kv.second.bigTex) { if (ren) SDL_DestroyTexture(kv.second.bigTex); kv.second.bigTex = nullptr; }
 	}
+}
+
+void Thumbs::releaseSmall(SDL_Renderer* ren)
+{
+	smallGen_++;
+	{
+		std::lock_guard<std::mutex> g(m_);
+		jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(),
+		                           [](const Job& j) { return j.wantSmall && !j.avatar; }),
+		            jobs_.end());
+	}
+	for (auto& kv : entries_)
+	{
+		if (kv.first.size() >= 3 && kv.first.compare(0, 3, "av:") == 0) continue;
+		if (kv.second.smallTex)
+		{
+			if (ren) SDL_DestroyTexture(kv.second.smallTex);
+			kv.second.smallTex = nullptr;
+		}
+		kv.second.small = ThumbImage{};
+		kv.second.smallTried = false;
+	}
+	smallPending_.clear();
+	smallFailed_.clear();
+	version_++;
 }

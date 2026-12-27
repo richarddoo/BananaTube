@@ -862,7 +862,7 @@ static const int CHANNEL_LIST_Y = 122, CHANNEL_VISIBLE = 4;
 static const int LIB_LIST_Y = 84, LIB_VISIBLE = 5;
 static const int PAGE_LIST_Y = 64, PAGE_VISIBLE = 5;
 static const int PLAYLIST_LIST_Y = 84, PLAYLIST_VISIBLE = 5;
-static const int REL_VISIBLE = 5;
+static const int REL_VISIBLE = 3;
 static const size_t MAX_LIST_ITEMS = 300;
 static double gResumeSeconds = 0;
 
@@ -3849,37 +3849,44 @@ static void drawPlayCommentsPage()
 {
 	const std::string vid = gMedia.videoId;
 	ShortCommentsSnapshot cs = gShortsComments.snapshot(vid);
-	const int listX = NCOMM_X, listY = NCOMM_Y, listW = NCOMM_W, listH = NCOMM_H;
+	const int listX = PX(32);
+	const int listY = PX(162);
+	const int listW = PXSpan(32, 960);
+	const int listH = std::max(40, PX(630) - listY);
 	addHit(listX, listY, listW, listH, HA_LIST_DRAG, 0);
+	auto listMsg = [&](TTF_Font* f, const std::string& text, int yPhys, SDL_Color col) {
+		drawTextCentered(f, text, PX(512), PX(yPhys), col);
+	};
 	if (!btValidVideoId(vid))
 	{
-		drawTextCentered(gFMed, "No video loaded", 320, 230, C_DIM);
+		listMsg(gFPlayerBody, "No video loaded", 430, C_P_SECONDARY);
 		return;
 	}
 	if (cs.state == ShortCommentsState::None || (cs.state == ShortCommentsState::Loading && cs.comments.empty()))
 	{
-		drawTextCentered(gFMed, "Loading comments...", 320, 224, C_ACCENT);
-		drawTextCentered(gFSmall, "Fetching the comment thread", 320, 252, C_DIM);
+		listMsg(gFPlayerBody, "Loading comments...", 410, C_P_SECONDARY);
+		listMsg(gFPlayerLabel, "Fetching the comment thread", 458, C_P_SECONDARY);
 		return;
 	}
 	if (cs.state == ShortCommentsState::Failed && cs.comments.empty())
 	{
-		drawTextCentered(gFMed, "Could not load comments", 320, 210, C_RED);
-		auto el = wrapText(gFSmall, cs.error.empty() ? "Network error" : cs.error, 560);
-		int ey = 240;
-		for (size_t i = 0; i < el.size() && i < 2; i++) { drawTextCentered(gFSmall, el[i], 320, ey, C_DIM); ey += 18; }
-		drawButton(210, 286, 220, 42, "Retry comments", C_PANEL2, C_ACCENT, C_ACCENT, gFMed, HA_PLAY_COMMENTS_RETRY);
+		listMsg(gFPlayerBody, "Could not load comments", 370, C_RED);
+		auto el = wrapText(gFPlayerLabel, cs.error.empty() ? "Network error" : cs.error, PX(760));
+		int ey = PX(426);
+		for (size_t i = 0; i < el.size() && i < 2; i++) { drawTextCentered(gFPlayerLabel, el[i], PX(512), ey, C_P_SECONDARY); ey += PX(32); }
+		drawButton(PX(352), PX(510), PXSpan(352, 320), PXSpan(510, 76), "Retry comments", C_P_SHEET_BTN, C_P_TEXT,
+		           C_P_SHEET_BTN, gFPlayerLabel, HA_PLAY_COMMENTS_RETRY);
 		return;
 	}
 	if (cs.state == ShortCommentsState::Disabled)
 	{
-		drawTextCentered(gFMed, cs.error.empty() ? "Comments are turned off" : fitHead(gFMed, cs.error, 560), 320, 224, C_DIM);
-		drawTextCentered(gFSmall, "This video has no readable comments", 320, 252, C_DIM);
+		listMsg(gFPlayerBody, cs.error.empty() ? "Comments are turned off" : fitHead(gFPlayerBody, cs.error, PX(800)), 410, C_P_SECONDARY);
+		listMsg(gFPlayerLabel, "This video has no readable comments", 458, C_P_SECONDARY);
 		return;
 	}
 	if (cs.comments.empty() && cs.state == ShortCommentsState::Ready)
 	{
-		drawTextCentered(gFMed, "No comments yet", 320, 230, C_DIM);
+		listMsg(gFPlayerBody, "No comments yet", 420, C_P_SECONDARY);
 		return;
 	}
 	uint64_t sig = 1469598103934665603ULL;
@@ -3904,6 +3911,16 @@ static void drawPlayCommentsPage()
 			mix(r.author.size());
 		}
 	}
+	const int padX = PX(24), padY = PX(20);
+	const int textX = listX + padX;
+	const int textW = listW - 2 * padX;
+	const int lineH = textHeight(gFComment) + PX(8);
+	const int authorH = textHeight(gFPlayerBodyBold) + PX(4);
+	const int metaH = textHeight(gFPlayerLabel) + PX(8);
+	const int replyIndent = PX(24);
+	const int buttonH = PX(76);
+	const int replyLineH = lineH;
+	const int replyAuthorH = textHeight(gFPlayerLabelBold) + PX(4);
 	if (gPlayCommentsLayoutSig != sig || gPlayCommentLayouts.size() != cs.comments.size())
 	{
 		gPlayCommentsLayoutSig = sig;
@@ -3912,41 +3929,35 @@ static void drawPlayCommentsPage()
 		for (const auto& c : cs.comments)
 		{
 			NormalCommentLayout L;
-			L.lines = wrapText(gFMed, c.text.empty() ? " " : c.text, 590);
-			if (L.lines.size() > 22)
+			L.lines = wrapText(gFComment, c.text.empty() ? " " : c.text, textW);
+			if (L.lines.size() > 18)
 			{
-				L.lines.resize(22);
-				L.lines.back() = fitHead(gFMed, L.lines.back() + "...", 590);
+				L.lines.resize(18);
+				L.lines.back() = fitHead(gFComment, L.lines.back() + "...", textW);
 			}
-			int textH = (int)L.lines.size() * 21;
-			int y = 55 + textH + 2;
-			if (!c.replyList.empty())
+			int y = padY + authorH + PX(4) + (int)L.lines.size() * lineH + PX(4);
+			y += metaH;
+			for (const auto& r : c.replyList)
 			{
-				for (const auto& r : c.replyList)
+				NormalReplyBlock rb;
+				rb.author = r.author.empty() ? "Viewer" : r.author;
+				rb.lines = wrapText(gFComment, r.text.empty() ? " " : r.text, textW - replyIndent);
+				if (rb.lines.size() > 10)
 				{
-					NormalReplyBlock rb;
-					rb.author = r.author.empty() ? "Viewer" : r.author;
-					rb.lines = wrapText(gFSmall, r.text.empty() ? " " : r.text, 552);
-					if (rb.lines.size() > 8)
-					{
-						rb.lines.resize(8);
-						rb.lines.back() = fitHead(gFSmall, rb.lines.back() + "...", 552);
-					}
-					rb.h = 18 + (int)rb.lines.size() * 18 + 6;
-					L.replies.push_back(std::move(rb));
+					rb.lines.resize(10);
+					rb.lines.back() = fitHead(gFComment, rb.lines.back() + "...", textW - replyIndent);
 				}
-				for (auto& rb : L.replies)
-				{
-					rb.y = y;
-					y += rb.h;
-				}
+				rb.h = replyAuthorH + (int)rb.lines.size() * replyLineH + PX(10);
+				rb.y = y;
+				y += rb.h + PX(4);
+				L.replies.push_back(std::move(rb));
 			}
 			bool moreBtn = (c.repliesState == 1 || c.repliesState == 4 || (c.repliesState == 3 && !c.replyToken.empty()));
 			if (moreBtn)
 			{
 				L.buttonY = y;
-				L.buttonH = 26;
-				y += 26 + 5;
+				L.buttonH = buttonH;
+				y += buttonH + PX(6);
 				std::string cnt = ncommCountText(c.replies);
 				if (c.repliesState == 4) L.buttonLabel = c.replyList.empty() ? "Retry replies" : "Retry loading replies";
 				else if (c.repliesState == 3) L.buttonLabel = "Load more replies";
@@ -3956,111 +3967,114 @@ static void drawPlayCommentsPage()
 			{
 				L.stateLine = "Loading replies...";
 				L.stateY = y;
-				y += 22;
+				y += PX(32);
 			}
 			if (c.repliesTruncated)
 			{
 				L.truncLine = "More replies on YouTube";
 				L.truncY = y;
-				y += 20;
+				y += PX(28);
 			}
-			L.h = y + 6;
+			L.h = y + padY - PX(4);
 			gPlayCommentLayouts.push_back(std::move(L));
 		}
 	}
 	int cardsTotal = 0;
-	for (const auto& L : gPlayCommentLayouts) cardsTotal += L.h + 8;
+	for (const auto& L : gPlayCommentLayouts) cardsTotal += L.h + PX(12);
 	bool moreErr = (cs.state == ShortCommentsState::Ready && !cs.error.empty());
-	int footerH = (cs.state == ShortCommentsState::More || cs.hasMore) ? 54 : 34;
-	if (moreErr) footerH += 20;
+	int footerH = (cs.state == ShortCommentsState::More || cs.hasMore) ? PX(104) : PX(64);
+	if (moreErr) footerH += PX(32);
 	gPlayCommentsTotalH = cardsTotal + footerH;
 	gPlayCommentsMaxScroll = std::max(0, gPlayCommentsTotalH - listH);
 	gPlayCommentsScroll = std::max(0, std::min(gPlayCommentsMaxScroll, gPlayCommentsScroll));
 	SDL_Rect clip{listX, listY, listW, listH};
 	SDL_RenderSetClipRect(gRen, &clip);
 	int y = listY - gPlayCommentsScroll;
+	const int bodyOffset = padY + authorH + PX(4);
 	for (size_t i = 0; i < cs.comments.size() && i < gPlayCommentLayouts.size(); i++)
 	{
 		const NormalCommentLayout& L = gPlayCommentLayouts[i];
 		int h = L.h;
 		if (y + h < listY || y > listY + listH)
 		{
-			y += h + 8;
+			y += h + PX(12);
 			continue;
 		}
 		const YtComment& c = cs.comments[i];
-		fillRoundBorder(12, y, 616, h, 14, C_PANEL2, C_PANEL);
-		drawText(gFMed, fitHead(gFMed, c.author.empty() ? "Viewer" : c.author, 580), 26, y + 7, C_ACCENT);
-		int ty = y + 30;
+		fillRoundRect(listX, y, listW, h, PX(20), C_P_PANEL);
+		drawText(gFPlayerBodyBold, fitHead(gFPlayerBodyBold, c.author.empty() ? "Viewer" : c.author, textW), textX, y + padY, C_P_TEXT);
+		int ty = y + bodyOffset;
 		for (const auto& ln : L.lines)
 		{
-			drawText(gFMed, ln, 26, ty, C_TEXT);
-			ty += 21;
+			drawText(gFComment, ln, textX, ty, C_P_TEXT);
+			ty += lineH;
 		}
-		int textH = (int)L.lines.size() * 21;
+		int metaY = y + bodyOffset + (int)L.lines.size() * lineH + PX(4);
 		std::string meta = ncommMetaText(c);
-		if (!meta.empty()) drawText(gFSmall, fitHead(gFSmall, meta, 580), 26, y + 34 + textH, C_DIM);
+		if (!meta.empty()) drawText(gFPlayerLabel, fitHead(gFPlayerLabel, meta, textW), textX, metaY, C_P_SECONDARY);
 		for (const auto& rb : L.replies)
 		{
 			int ry = y + rb.y;
-			fillRect(28, ry + 2, 2, std::max(8, rb.h - 8), C_PANEL2);
-			drawText(gFSmall, fitHead(gFSmall, rb.author, 552), 40, ry, C_ACCENT);
-			int ly = ry + 18;
+			fillRect(textX + PX(4), ry + PX(4), PX(3), std::max(PX(8), rb.h - PX(8)), C_P_TRACK);
+			drawText(gFPlayerLabelBold, fitHead(gFPlayerLabelBold, rb.author, textW - replyIndent), textX + replyIndent, ry, C_P_SECONDARY);
+			int ly = ry + replyAuthorH;
 			for (const auto& ln : rb.lines)
 			{
-				drawText(gFSmall, ln, 40, ly, C_TEXT);
-				ly += 18;
+				drawText(gFComment, ln, textX + replyIndent, ly, C_P_TEXT);
+				ly += replyLineH;
 			}
 		}
 		if (L.buttonY >= 0)
 		{
 			int by = y + L.buttonY;
-			int bw = std::min(330, textWidth(gFSmall, L.buttonLabel) + 34);
-			fillRoundBorder(24, by, bw, L.buttonH, 13, C_ACCENT, C_ACCENT_BG);
-			drawText(gFSmall, L.buttonLabel, 40, by + (L.buttonH - textHeight(gFSmall)) / 2, C_ACCENT);
+			int bw = std::min(textW - replyIndent, textWidth(gFPlayerLabel, L.buttonLabel) + PX(36));
+			fillRoundBorder(textX + replyIndent, by, bw, L.buttonH, PX(20), C_P_SHEET_BTN, C_P_SHEET_BTN);
+			drawText(gFPlayerLabel, fitHead(gFPlayerLabel, L.buttonLabel, bw - PX(24)), textX + replyIndent + PX(18),
+			         by + (L.buttonH - textHeight(gFPlayerLabel)) / 2, C_P_TEXT);
 			if (by + L.buttonH > listY && by < listY + listH)
 			{
 				int cy0 = std::max(by, listY), cy1 = std::min(by + L.buttonH, listY + listH);
-				addHit(24, cy0, bw, cy1 - cy0, HA_PLAY_COMMENT_REPLIES, (int)i);
+				addHit(textX + replyIndent, cy0, bw, cy1 - cy0, HA_PLAY_COMMENT_REPLIES, (int)i);
 			}
 		}
-		if (L.stateY >= 0) drawText(gFSmall, L.stateLine, 26, y + L.stateY, C_DIM);
-		if (L.truncY >= 0) drawText(gFSmall, L.truncLine, 26, y + L.truncY, C_DIM);
-		y += h + 8;
+		if (L.stateY >= 0) drawText(gFPlayerLabel, L.stateLine, textX + replyIndent, y + L.stateY, C_P_SECONDARY);
+		if (L.truncY >= 0) drawText(gFPlayerLabel, L.truncLine, textX + replyIndent, y + L.truncY, C_P_SECONDARY);
+		y += h + PX(12);
 	}
 	int fy = listY + cardsTotal - gPlayCommentsScroll;
 	if (moreErr)
 	{
-		drawText(gFSmall, fitHead(gFSmall, "Load more failed: " + cs.error, 600), 22, fy + 2, C_RED);
-		fy += 20;
+		drawText(gFPlayerLabel, fitHead(gFPlayerLabel, "Load more failed: " + cs.error, textW), textX, fy + PX(4), C_RED);
+		fy += PX(32);
 	}
 	if (cs.state == ShortCommentsState::More)
 	{
-		drawTextCentered(gFSmall, "Loading more comments...", 320, fy + 14, C_ACCENT);
+		drawTextCentered(gFPlayerLabel, "Loading more comments...", PX(512), fy + PX(22), C_P_SECONDARY);
 	}
 	else if (cs.hasMore)
 	{
-		int by = fy + 6, bh = 38;
-		fillRoundBorder(20, by, 600, bh, 14, C_ACCENT, C_ACCENT_BG);
-		drawTextCentered(gFMed, moreErr ? "Retry loading more" : "Load more comments", 320, by + (bh - textHeight(gFMed)) / 2,
-		                 C_ACCENT);
+		int by = fy + PX(8), bh = PX(76);
+		fillRoundBorder(textX, by, textW, bh, PX(22), C_P_SHEET_BTN, C_P_SHEET_BTN);
+		drawTextCentered(gFPlayerLabelBold, moreErr ? "Retry loading more" : "Load more comments", PX(512),
+		                 by + (bh - textHeight(gFPlayerLabelBold)) / 2, C_P_TEXT);
 		if (by + bh > listY && by < listY + listH)
 		{
 			int cy0 = std::max(by, listY), cy1 = std::min(by + bh, listY + listH);
-			addHit(20, cy0, 600, cy1 - cy0, HA_PLAY_COMMENTS_MORE);
+			addHit(textX, cy0, textW, cy1 - cy0, HA_PLAY_COMMENTS_MORE);
 		}
 	}
 	else
 	{
-		drawTextCentered(gFSmall, "End of comments", 320, fy + 8, C_DIM);
+		drawTextCentered(gFPlayerLabel, "End of comments", PX(512), fy + PX(12), C_P_SECONDARY);
 	}
 	SDL_RenderSetClipRect(gRen, nullptr);
 	if (gPlayCommentsMaxScroll > 0)
 	{
-		fillRoundRect(635, listY, 3, listH, 1, C_PANEL2);
-		int thumbH = std::max(30, listH * listH / std::max(1, gPlayCommentsTotalH));
+		int sx = listX + listW - PX(8);
+		fillRoundRect(sx, listY, PX(4), listH, PX(2), C_P_TRACK);
+		int thumbH = std::max(PX(40), listH * listH / std::max(1, gPlayCommentsTotalH));
 		int thumbY = listY + (int)lround((double)(listH - thumbH) * gPlayCommentsScroll / gPlayCommentsMaxScroll);
-		fillRoundRect(635, thumbY, 3, thumbH, 1, C_ACCENT);
+		fillRoundRect(sx, thumbY, PX(4), thumbH, PX(2), C_P_SECONDARY);
 	}
 }
 
@@ -4472,99 +4486,152 @@ static void drawPlayerControlsPage(long long nowMs)
 	drawPlayerMessageSlot(nowMs);
 }
 
+static void drawMiniPlayer()
+{
+	std::string vid = gPlayDetails.videoId.empty() ? gMedia.videoId : gPlayDetails.videoId;
+	std::string origTitle = gPlayDetails.title.empty() ? (gMedia.title.empty() ? vid : gMedia.title) : gPlayDetails.title;
+	std::string title = displayTitleFor(vid, origTitle);
+	fillSpecCircle(84, 72, 48, C_P_YELLOW);
+	bool paused = gPlayer.paused();
+	drawSpecIconCentered(paused ? IC_PLAY : IC_PAUSE, 84, 72, 60, C_P_DARK);
+	specHit(30, 18, 108, 108, HA_TOGGLE_PAUSE);
+	int fitW = std::max(20, (int)floor(804.0 / gUiScale));
+	drawSpecText(gFPlayerBodyBold, fitHead(gFPlayerBodyBold, title, fitW), 156, 66, C_P_TEXT);
+	double pos = gPlayer.position();
+	if (!std::isfinite(pos) || pos < 0) pos = 0;
+	double dur = currentDuration();
+	if (!std::isfinite(dur) || dur < 0) dur = 0;
+	bool hasDur = dur > 0;
+	std::string tstr = fmtTime(pos) + " / " + (hasDur ? fmtTime(dur) : std::string("--:--"));
+	drawSpecText(gFPlayerLabel, tstr, 156, 102, C_P_SECONDARY);
+	fillSpecRoundRect(32, 136, 960, 6, 3, C_P_TRACK);
+	if (hasDur)
+	{
+		double frac = std::max(0.0, std::min(1.0, pos / dur));
+		int fw = (int)lround(960.0 * frac);
+		if (fw > 0) fillSpecRoundRect(32, 136, std::max(6, std::min(960, fw)), 6, 3, C_P_YELLOW);
+	}
+}
+
+static void drawPlayerInfoPage()
+{
+	drawMiniPlayer();
+	std::string vid = gPlayDetails.videoId.empty() ? gMedia.videoId : gPlayDetails.videoId;
+	bool de = !gKidsMode && gPrefDeArrow && !gExtras.deTitle(vid).empty();
+	std::string ch = gPlayDetails.channel.empty() ? gMedia.uploader : gPlayDetails.channel;
+	if (ch.empty()) ch = "Unknown channel";
+	int fitW = std::max(20, (int)floor((de ? 700.0 : 960.0) / gUiScale));
+	drawSpecText(gFPlayerBodyBold, fitHead(gFPlayerBodyBold, ch, fitW), 32, 198, C_P_TEXT);
+	if (de) drawSpecTextRight(gFPlayerLabel, "DeArrow title", 992, 198, C_P_SECONDARY);
+	std::string meta;
+	if (!gPlayDetails.views.empty()) meta += gPlayDetails.views;
+	if (!gPlayDetails.published.empty()) meta += (meta.empty() ? "" : "  -  ") + gPlayDetails.published;
+	if (!meta.empty())
+		drawSpecText(gFPlayerLabel, fitHead(gFPlayerLabel, meta, (int)floor(960.0 / gUiScale)), 32, 234, C_P_SECONDARY);
+	std::string rl = rydLineFor(vid);
+	if (!rl.empty())
+		drawSpecText(gFPlayerLabel, fitHead(gFPlayerLabel, rl, (int)floor(960.0 / gUiScale)), 32, 268, C_P_SECONDARY);
+	SDL_Rect box = specRect(32, 294, 960, 336);
+	fillRoundRect(box.x, box.y, box.w, box.h, std::max(1, PX(20)), C_P_PANEL);
+	specHit(32, 294, 960, 336, HA_INFO_DRAG, 0);
+	std::string desc = gPlayDetails.description;
+	int pad = PX(24);
+	if (desc.empty() && (gPlayDetailsReq != 0 || gPlayDetails.videoId.empty()))
+	{
+		drawSpecTextCenteredMid(gFPlayerBody, "Loading video info...", 512, 462, C_P_SECONDARY);
+	}
+	else if (desc.empty())
+	{
+		drawSpecTextCenteredMid(gFPlayerBody, "No description available.", 512, 462, C_P_SECONDARY);
+		gPlayInfoMaxScroll = 0;
+		gPlayInfoScroll = 0;
+	}
+	else
+	{
+		int textW = std::max(20, box.w - 2 * pad);
+		auto lines = wrapText(gFPlayerLabel, desc, textW);
+		int lineStep = PX(34);
+		int vis = std::max(1, (box.h - 2 * pad) / std::max(1, lineStep));
+		gPlayInfoMaxScroll = std::max(0, (int)lines.size() - vis);
+		gPlayInfoScroll = std::max(0, std::min(gPlayInfoMaxScroll, gPlayInfoScroll));
+		SDL_Rect clip{box.x, box.y, box.w, box.h};
+		SDL_RenderSetClipRect(gRen, &clip);
+		for (int i = 0; i < vis && gPlayInfoScroll + i < (int)lines.size(); i++)
+			drawText(gFPlayerLabel, lines[gPlayInfoScroll + i], box.x + pad, box.y + pad + i * lineStep, C_P_TEXT);
+		SDL_RenderSetClipRect(gRen, nullptr);
+		if (gPlayInfoMaxScroll > 0)
+		{
+			int sx = box.x + box.w - PX(10);
+			fillRoundRect(sx, box.y + pad, PX(4), box.h - 2 * pad, PX(2), C_P_TRACK);
+			int thumbH = std::max(PX(30), (box.h - 2 * pad) * vis / std::max(1, (int)lines.size()));
+			int thumbY = box.y + pad + (int)lround((double)(box.h - 2 * pad - thumbH) * gPlayInfoScroll / gPlayInfoMaxScroll);
+			fillRoundRect(sx, thumbY, PX(4), thumbH, PX(2), C_P_SECONDARY);
+		}
+	}
+}
+
+static void drawPlayerUpNextPage()
+{
+	drawMiniPlayer();
+	const auto& vec = gPlayDetails.related;
+	if (vec.empty())
+	{
+		specHit(32, 162, 960, 468, HA_LIST_DRAG, 0);
+		drawSpecTextCenteredMid(gFPlayerBody, gPlayDetails.videoId.empty() ? "Loading related videos..." : "No related videos",
+		                        512, 420, C_P_SECONDARY);
+		return;
+	}
+	int total = (int)vec.size();
+	gPlayRelSel = std::max(0, std::min(total - 1, gPlayRelSel));
+	int maxTop = std::max(0, total - REL_VISIBLE);
+	if (gPlayRelSel < gPlayRelTop) gPlayRelTop = gPlayRelSel;
+	if (gPlayRelSel >= gPlayRelTop + REL_VISIBLE) gPlayRelTop = gPlayRelSel - REL_VISIBLE + 1;
+	gPlayRelTop = std::max(0, std::min(maxTop, gPlayRelTop));
+	for (int slot = 0; slot < REL_VISIBLE; slot++)
+	{
+		int idx = gPlayRelTop + slot;
+		if (idx >= total) break;
+		const YtItem& it = vec[idx];
+		int rowY = 162 + slot * 156;
+		bool selected = idx == gPlayRelSel;
+		if (selected) fillSpecRoundBorder(32, rowY, 960, 140, 20, C_P_YELLOW, C_P_PANEL, 2);
+		else fillSpecRoundRect(32, rowY, 960, 140, 20, C_P_PANEL);
+		SDL_Rect tr = specRect(48, rowY + 16, 192, 108);
+		SDL_Texture* tex = nullptr;
+		if (btValidVideoId(it.videoId))
+		{
+			gThumbs.ensureSmall(it.videoId);
+			tex = gThumbs.smallTexture(it.videoId, gRen);
+		}
+		if (tex) drawRoundedTexture(tex, tr.x, tr.y, tr.w, tr.h, std::max(1, PX(12)), C_P_PANEL);
+		else
+		{
+			fillRoundRect(tr.x, tr.y, tr.w, tr.h, std::max(1, PX(12)), C_P_SHEET);
+			drawSpecIconCentered(IC_PLAY, 144, rowY + 70, 42, C_P_SECONDARY);
+		}
+		std::string title = displayTitleFor(it.videoId, it.title.empty() ? it.videoId : it.title);
+		int titleMax = std::max(20, (int)floor(712.0 / gUiScale));
+		drawSpecText(gFPlayerBodyBold, fitHead(gFPlayerBodyBold, title, titleMax), 260, rowY + 62, C_P_TEXT);
+		std::string ch = it.channel.empty() ? "Unknown channel" : it.channel;
+		int chMax = std::max(20, (int)floor(602.0 / gUiScale));
+		drawSpecText(gFPlayerLabel, fitHead(gFPlayerLabel, ch, chMax), 260, rowY + 98, C_P_SECONDARY);
+		if (!it.duration.empty())
+		{
+			int durMax = std::max(10, (int)floor(96.0 / gUiScale));
+			drawSpecTextRight(gFPlayerLabel, fitHead(gFPlayerLabel, it.duration, durMax), 972, rowY + 98, C_P_SECONDARY);
+		}
+		specHit(32, rowY, 960, 140, HA_CARD, idx);
+	}
+}
+
 static void drawPlaying()
 {
 	gHits.clear();
 	long long nowMs = btNowMs();
-	if (gPlayPage == PP_CONTROLS)
-	{
-		drawPlayerControlsPage(nowMs);
-		drawPlayerBottomNav();
-		if (gPlayerSheetOpen) drawPlayerSheet();
-		return;
-	}
-	if (gPlayPage == PP_INFO)
-	{
-		std::string vid = gPlayDetails.videoId.empty() ? gMedia.videoId : gPlayDetails.videoId;
-		std::string origTitle = gPlayDetails.title.empty() ? (gMedia.title.empty() ? gMedia.videoId : gMedia.title) : gPlayDetails.title;
-		std::string title = displayTitleFor(vid, origTitle);
-		auto tl = wrapText(gFBig, title, 604);
-		for (size_t i = 0; i < tl.size() && i < 2; i++)
-			drawText(gFBig, tl[i], 14, 72 + (int)i * 21, C_TEXT);
-		std::string ch = gPlayDetails.channel.empty() ? gMedia.uploader : gPlayDetails.channel;
-		if (ch.empty()) ch = "Unknown channel";
-		drawText(gFMed, fitHead(gFMed, ch, 340), 14, 116, C_ACCENT);
-		std::string meta;
-		if (!gPlayDetails.views.empty()) meta += gPlayDetails.views;
-		if (!gPlayDetails.published.empty()) meta += (meta.empty() ? "" : " - ") + gPlayDetails.published;
-		if (!meta.empty()) drawTextRight(gFSmall, fitHead(gFSmall, meta, 330), 624, 119, C_DIM);
-		std::string rl = rydLineFor(vid);
-		bool de = !gKidsMode && gPrefDeArrow && !gExtras.deTitle(vid).empty();
-		if (!rl.empty()) drawText(gFSmall, fitHead(gFSmall, rl, de ? 450 : 604), 14, 138, C_DIM);
-		if (de) drawTextRight(gFSmall, "DeArrow title", 624, 138, C_ACCENT);
-		fillRoundBorder(10, 158, 620, 264, 12, C_PANEL2, C_PANEL);
-		addHit(10, 158, 620, 264, HA_INFO_DRAG, 0);
-		std::string desc = gPlayDetails.description;
-		if (desc.empty() && (gPlayDetailsReq != 0 || gPlayDetails.videoId.empty()))
-			drawTextCentered(gFMed, "Loading video info...", 320, 288, C_ACCENT);
-		else if (desc.empty())
-		{
-			drawTextCentered(gFSmall, "No description available.", 320, 292, C_DIM);
-			gPlayInfoMaxScroll = 0;
-			gPlayInfoScroll = 0;
-		}
-		else
-		{
-			auto lines = wrapText(gFSmall, desc, 592);
-			int vis = 13;
-			gPlayInfoMaxScroll = std::max(0, (int)lines.size() - vis);
-			gPlayInfoScroll = std::max(0, std::min(gPlayInfoMaxScroll, gPlayInfoScroll));
-			for (int i = 0; i < vis && gPlayInfoScroll + i < (int)lines.size(); i++)
-				drawText(gFSmall, lines[gPlayInfoScroll + i], 20, 166 + i * 18, C_TEXT);
-			if (gPlayInfoMaxScroll > 0)
-				drawTextRight(gFSmall, "Up/Down scroll", 618, 400, C_DIM);
-		}
-		if (gOfflinePlayback)
-			drawHints({
-				"A: pause   Up/Down: scroll   Left/Right/R: switch tab   B: controls",
-				"X: undo skip   L: audio-only   L3: settings   SELECT: quit"
-			});
-		else if (gKidsMode)
-			drawHints({
-				"A: pause   Up/Down: scroll   Left/Right/R: switch tab   B: controls",
-				"Y: quality   X: undo skip   L: audio-only   L3: parent controls   SELECT: quit"
-			});
-		else
-			drawHints({
-				"A: pause   Up/Down: scroll   Left/Right/R: switch tab   B: controls",
-				"Y: quality   X: undo skip   L: audio-only   L3: settings   SELECT: quit"
-			});
-	}
-	else if (gPlayPage == PP_RELATED)
-	{
-		if (gPlayDetails.related.empty())
-		{
-			addHit(CARD_X, 76, CARD_W, REL_VISIBLE * CARD_PITCH, HA_LIST_DRAG, 0);
-			drawTextCentered(gFMed, gPlayDetails.videoId.empty() ? "Loading related videos..." : "No related videos", 320, 228,
-			                 gPlayDetails.videoId.empty() ? C_ACCENT : C_DIM);
-		}
-		else
-		{
-			drawCardList(gPlayDetails.related, gPlayRelSel, gPlayRelTop, 76, REL_VISIBLE);
-		}
-		drawHints({
-			"D-pad: select   A: details   B: controls   Left/Right/R: switch tab",
-			"Y: quality   X: undo skip   L: audio-only   L3: settings   SELECT: quit"
-		});
-	}
-	else
-	{
-		drawPlayCommentsPage();
-		drawHints({
-			"A: pause   Up/Down or drag: scroll   Left/Right/R: switch tab   B: controls",
-			"Tap a replies button to load replies   Y: quality   X: undo skip   L3: settings   SELECT: quit"
-		});
-	}
+	if (gPlayPage == PP_CONTROLS) drawPlayerControlsPage(nowMs);
+	else if (gPlayPage == PP_INFO) drawPlayerInfoPage();
+	else if (gPlayPage == PP_RELATED) drawPlayerUpNextPage();
+	else drawPlayCommentsPage();
 	drawPlayerBottomNav();
 	if (gPlayerSheetOpen) drawPlayerSheet();
 }
@@ -6259,6 +6326,7 @@ static void playPageSet(int p)
 	if (gOfflinePlayback && (p == PP_RELATED || p == PP_COMMENTS)) p = PP_CONTROLS;
 	if (p == gPlayPage) return;
 	if (gPlayerSheetOpen) { gPlayerSheetOpen = false; }
+	if (gPlayPage == PP_RELATED && p != PP_RELATED) gThumbs.releaseSmall(gRen);
 	gPlayPage = p;
 	if (p == PP_INFO) gPlayInfoScroll = 0;
 	if (p == PP_RELATED) { gPlayRelSel = 0; gPlayRelTop = 0; }
@@ -6628,11 +6696,10 @@ static void dispatchYtResult()
 		if (id == gPlayDetailsReq)
 		{
 			gPlayDetailsReq = 0;
+			if (ok) gPlayDetails = d;
+			gBottomDirty = true;
 			if (ok)
-			{
-				gPlayDetails = d;
 				btLog("ui: playback details loaded %s (related=%zu)", d.videoId.c_str(), d.related.size());
-			}
 		}
 	}
 	else if (kind == YouTubeService::Channel)
@@ -7438,6 +7505,7 @@ static void activateActiveItem()
 		gPlayer.stop();
 		clearTopScreen();
 		gMediaLoaded = false;
+		gThumbs.releaseSmall(gRen);
 		gPlayPage = PP_CONTROLS;
 		openDetails(it, ST_HOME);
 	}
@@ -10664,6 +10732,7 @@ static void startPlayback(const ResolvedMedia& m, double startPos)
 	gPlayerSheetOpen = false;
 	gHeadphonePauseMsg = false;
 	playui::clearUndo(gUndoState);
+	gThumbs.releaseSmall(gRen);
 	gVideoNeedsRedraw = true;
 	gTopChromeKey.clear();
 	gPlayPage = PP_CONTROLS;
@@ -10753,6 +10822,7 @@ static void stopPlayback()
 	gPlayerSheetOpen = false;
 	gHeadphonePauseMsg = false;
 	playui::clearUndo(gUndoState);
+	gThumbs.releaseSmall(gRen);
 	gVideoVolUntil = 0;
 	gMediaLoaded = false;
 	gPendingSeek = 0;
@@ -10791,6 +10861,7 @@ static void backToIdle()
 	gPlayerSheetOpen = false;
 	gHeadphonePauseMsg = false;
 	playui::clearUndo(gUndoState);
+	gThumbs.releaseSmall(gRen);
 	gVideoVolUntil = 0;
 	AppState ret = gPlaybackReturn;
 	if (!(ret == ST_IDLE || isBrowsingState(ret))) ret = ST_IDLE;
@@ -11764,6 +11835,7 @@ static void failPlayback(const std::string& msg)
 	gPlayerSheetOpen = false;
 	gHeadphonePauseMsg = false;
 	playui::clearUndo(gUndoState);
+	gThumbs.releaseSmall(gRen);
 	gVideoNeedsRedraw = false;
 	gVideoVolUntil = 0;
 	gMediaLoaded = false;
@@ -11866,6 +11938,7 @@ static void processPlayerEvents()
 			{
 				if (gKidsMode) kidsHistoryFinish(pos);
 				if (!gOfflinePlayback) gWatch.finish(pos);
+				gThumbs.releaseSmall(gRen);
 				gState = ST_ENDED;
 				gBottomDirty = true;
 				btLog("%s: playback finished pos=%.1f dur=%.1f", gOfflinePlayback ? "offline" : "app", pos, dur);

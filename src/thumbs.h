@@ -37,16 +37,20 @@ public:
 	const ThumbImage* bigImage(const std::string& videoId) const;
 	const ThumbImage* smallImage(const std::string& videoId) const;
 	void destroyTextures(SDL_Renderer* ren);
+	// Free video small thumbnails (RAM + GPU textures) while keeping avatars/big art; used when Up next closes.
+	void releaseSmall(SDL_Renderer* ren);
 	uint64_t version() const { return version_; }
 	bool ready(const std::string& videoId) const;
 	std::string cacheDir() const { return dir_; }
 
 private:
-	struct Job { std::string id; bool wantSmall = false, wantBig = false, avatar = false; std::string url; };
+	struct Job { std::string id; bool wantSmall = false, wantBig = false, avatar = false; std::string url; uint64_t smallGen = 0; };
 	struct Result
 	{
 		std::string id;
 		bool smallTried = false, smallOk = false, bigTried = false, bigOk = false;
+		bool avatar = false;
+		uint64_t smallGen = 0;
 		ThumbImage small, big;
 	};
 	struct Entry
@@ -82,6 +86,7 @@ private:
 	std::unordered_map<std::string, Entry> entries_;
 	std::unordered_set<std::string> smallPending_, bigPending_;
 	std::unordered_set<std::string> smallFailed_, bigFailed_;
+	uint64_t smallGen_ = 0;
 	std::atomic<bool> cancel_{false};
 	uint64_t version_ = 0;
 	uint64_t bigCounter_ = 0;
