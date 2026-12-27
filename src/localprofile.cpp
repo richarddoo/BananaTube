@@ -2,11 +2,13 @@
 #include "localprofile.h"
 #include "common.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <dirent.h>
 #include <fcntl.h>
 #include <fstream>
@@ -132,6 +134,19 @@ std::vector<std::string> splitTabs(const std::string& line)
 	return out;
 }
 
+bool parseFeedItem(const std::vector<std::string>& p, YtItem& it)
+{
+	if (p.size() < 7 || !btValidVideoId(p[0])) return false;
+	it.videoId = p[0];
+	it.title = p[1].empty() ? p[0] : p[1];
+	it.channel = p[2];
+	it.channelId = validChannelId(p[3]) ? p[3] : "";
+	it.duration = p[4];
+	it.views = p[5];
+	it.published = p[6];
+	return true;
+}
+
 bool loadFeedFile(const std::string& path, std::vector<YtItem>& out, long long& built)
 {
 	out.clear();
@@ -150,17 +165,55 @@ bool loadFeedFile(const std::string& path, std::vector<YtItem>& out, long long& 
 			continue;
 		}
 		auto p = splitTabs(line);
-		if (p.size() < 7 || !btValidVideoId(p[0])) continue;
 		YtItem it;
-		it.videoId = p[0];
-		it.title = p[1].empty() ? p[0] : p[1];
-		it.channel = p[2];
-		it.channelId = validChannelId(p[3]) ? p[3] : "";
-		it.duration = p[4];
-		it.views = p[5];
-		it.published = p[6];
-		out.push_back(std::move(it));
+		if (parseFeedItem(p, it)) out.push_back(std::move(it));
 	}
+	return true;
+}
+
+bool loadHomeTopicsFile(const std::string& path, std::vector<LocalHomeTopic>& out, long long& built)
+{
+	out.clear();
+	built = 0;
+	std::ifstream f(path);
+	if (!f) return false;
+	constexpr size_t MAX_TOPICS = 12;
+	constexpr size_t MAX_TOPIC_ITEMS = 120;
+	std::string line;
+	std::vector<YtItem>* cur = nullptr;
+	while (std::getline(f, line))
+	{
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		if (line.empty()) continue;
+		if (line[0] == '#')
+		{
+			if (line.compare(0, 7, "#topic\t") == 0)
+			{
+				cur = nullptr;
+				auto p = splitTabs(line);
+				if (p.size() < 3 || out.size() >= MAX_TOPICS) continue;
+				std::string id = profSanitizeText(p[1], 32);
+				std::string name = profSanitizeText(p[2], 60);
+				if (id.empty() || name.empty()) continue;
+				LocalHomeTopic t;
+				t.id = std::move(id);
+				t.name = std::move(name);
+				out.push_back(std::move(t));
+				cur = &out.back().items;
+			}
+			else
+			{
+				size_t pos = line.find("built=");
+				if (pos != std::string::npos) built = atoll(line.c_str() + pos + 6);
+			}
+			continue;
+		}
+		if (!cur || cur->size() >= MAX_TOPIC_ITEMS) continue;
+		auto p = splitTabs(line);
+		YtItem it;
+		if (parseFeedItem(p, it)) cur->push_back(std::move(it));
+	}
+	if (built <= 0) built = (long long)time(nullptr);
 	return true;
 }
 
@@ -277,6 +330,7 @@ void LocalProfileService::init(const std::string& appRoot, const std::string& st
 		loadSubsLocked();
 		loadHistoryLocked();
 		loadRecsLocked();
+		loadHomeTopicsLocked();
 		loadSubFeedLocked();
 		version_.fetch_add(1);
 		recVersion_.fetch_add(1);
@@ -284,7 +338,7 @@ void LocalProfileService::init(const std::string& appRoot, const std::string& st
 		if (!subs_.empty() || !hist_.empty())
 		{
 			long long now = (long long)time(nullptr);
-			bool recStale = recBuiltAt_ <= 0 || now - recBuiltAt_ > REC_STALE_SEC;
+			bool recStale = recBuiltAt_ <= 0 || homeTopicsBuiltAt_ <= 0 || now - recBuiltAt_ > REC_STALE_SEC;
 			bool feedStale = !subs_.empty() && (subFeedBuiltAt_ <= 0 || now - subFeedBuiltAt_ > SUB_FEED_STALE_SEC);
 			if (recStale || feedStale)
 			{
@@ -293,7 +347,8 @@ void LocalProfileService::init(const std::string& appRoot, const std::string& st
 			}
 		}
 	}
-	btLog("profile: loaded subs=%zu history=%zu recs=%zu feed=%zu", subsCount(), historyCount(), recCount(), subFeed_.size());
+	btLog("profile: loaded subs=%zu history=%zu recs=%zu topics=%zu feed=%zu", subsCount(), historyCount(), recCount(),
+	      homeTopics_.size(), subFeed_.size());
 }
 
 void LocalProfileService::shutdown()
@@ -356,7 +411,7 @@ long long LocalProfileService::recBuiltAt() const
 bool LocalProfileService::recStale() const
 {
 	std::lock_guard<std::mutex> g(m_);
-	if (recBuiltAt_ <= 0) return true;
+	if (recBuiltAt_ <= 0 || homeTopicsBuiltAt_ <= 0) return true;
 	return (long long)time(nullptr) - recBuiltAt_ > REC_STALE_SEC;
 }
 
@@ -457,6 +512,12 @@ std::vector<YtItem> LocalProfileService::recommendations() const
 {
 	std::lock_guard<std::mutex> g(m_);
 	return recs_;
+}
+
+std::vector<LocalHomeTopic> LocalProfileService::homeTopics() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return homeTopics_;
 }
 
 std::vector<std::string> LocalProfileService::shortsSeedIds(size_t max) const
@@ -582,6 +643,11 @@ void LocalProfileService::loadRecsLocked()
 	loadFeedFile(stateDir_ + "/recommended.tsv", recs_, recBuiltAt_);
 }
 
+void LocalProfileService::loadHomeTopicsLocked()
+{
+	loadHomeTopicsFile(stateDir_ + "/home_topics.tsv", homeTopics_, homeTopicsBuiltAt_);
+}
+
 void LocalProfileService::loadSubFeedLocked()
 {
 	loadFeedFile(stateDir_ + "/subscription_feed.tsv", subFeed_, subFeedBuiltAt_);
@@ -591,13 +657,21 @@ void LocalProfileService::clearRecsLocked()
 {
 	recs_.clear();
 	recBuiltAt_ = 0;
+	homeTopics_.clear();
+	homeTopicsBuiltAt_ = 0;
 	subFeed_.clear();
 	subFeedBuiltAt_ = 0;
 	recError_.clear();
 	unlink((stateDir_ + "/recommended.tsv").c_str());
 	unlink((stateDir_ + "/recommended.tsv.tmp").c_str());
+	unlink((stateDir_ + "/home_topics.tsv").c_str());
+	unlink((stateDir_ + "/home_topics.tsv.tmp").c_str());
 	unlink((stateDir_ + "/subscription_feed.tsv").c_str());
 	unlink((stateDir_ + "/subscription_feed.tsv.tmp").c_str());
+	unlink((stateDir_ + "/rss_cache.json").c_str());
+	unlink((stateDir_ + "/rss_cache.json.tmp").c_str());
+	unlink((stateDir_ + "/related_cache.json").c_str());
+	unlink((stateDir_ + "/related_cache.json.tmp").c_str());
 	recVersion_.fetch_add(1);
 }
 
@@ -940,7 +1014,8 @@ void LocalProfileService::runRecommendationTool(uint64_t gen)
 	pid_t pid = -1;
 	std::string err;
 	std::vector<YtItem> loaded, loadedFeed;
-	long long built = 0, feedBuilt = 0;
+	std::vector<LocalHomeTopic> loadedTopics;
+	long long built = 0, feedBuilt = 0, topicsBuilt = 0;
 	if (!spawnTool(appRoot_, stateDir_, {"recommend", stateDir_}, stateDir_ + "/profile_tool.log", pid))
 		err = "Could not start subscription feed helper";
 	else
@@ -959,14 +1034,15 @@ void LocalProfileService::runRecommendationTool(uint64_t gen)
 		{
 			bool recOk = loadFeedFile(stateDir_ + "/recommended.tsv", loaded, built);
 			bool feedOk = loadFeedFile(stateDir_ + "/subscription_feed.tsv", loadedFeed, feedBuilt);
-			if (!recOk || !feedOk) err = "Could not read subscription feed";
+			bool topicsOk = loadHomeTopicsFile(stateDir_ + "/home_topics.tsv", loadedTopics, topicsBuilt);
+			if (!recOk || !feedOk || !topicsOk) err = "Could not read recommendation feeds";
 		}
 		else if (gen == recGen_.load())
 		{
 			err = "Could not build subscriptions feed";
 		}
 	}
-	size_t builtN = loaded.size(), feedN = loadedFeed.size();
+	size_t builtN = loaded.size(), feedN = loadedFeed.size(), topicsN = loadedTopics.size();
 	{
 		std::lock_guard<std::mutex> g(m_);
 		if (gen == recGen_.load())
@@ -981,10 +1057,13 @@ void LocalProfileService::runRecommendationTool(uint64_t gen)
 				long long now = (long long)time(nullptr);
 				recs_ = std::move(loaded);
 				recBuiltAt_ = built > 0 ? built : now;
+				homeTopics_ = std::move(loadedTopics);
+				homeTopicsBuiltAt_ = topicsBuilt > 0 ? topicsBuilt : now;
 				subFeed_ = std::move(loadedFeed);
 				subFeedBuiltAt_ = feedBuilt > 0 ? feedBuilt : now;
 				recError_.clear();
-				btLog("profile: For You built (%zu items), subscription feed built (%zu items)", builtN, feedN);
+				btLog("profile: For You built (%zu items), subscription feed built (%zu items), %zu personal topics",
+				      builtN, feedN, topicsN);
 			}
 		}
 		else
@@ -1014,7 +1093,8 @@ void LocalProfileService::startRecIfNeeded()
 		else
 		{
 			long long now = (long long)time(nullptr);
-			bool recStale = recs_.empty() || recBuiltAt_ <= 0 || now - recBuiltAt_ > REC_STALE_SEC;
+			bool recStale = recs_.empty() || recBuiltAt_ <= 0 || homeTopicsBuiltAt_ <= 0 ||
+			                now - recBuiltAt_ > REC_STALE_SEC;
 			bool feedStale = !subs_.empty() && (subFeedBuiltAt_ <= 0 || now - subFeedBuiltAt_ > SUB_FEED_STALE_SEC);
 			should = recStale || feedStale;
 		}
@@ -1024,6 +1104,7 @@ void LocalProfileService::startRecIfNeeded()
 		{
 			recBuilding_ = true;
 			recError_.clear();
+			recAttemptAt_ = (long long)time(nullptr);
 			recVersion_.fetch_add(1);
 			start = true;
 		}
@@ -1035,7 +1116,7 @@ void LocalProfileService::startRecIfNeeded()
 	}
 }
 
-void LocalProfileService::poll(bool importScreenOpen)
+void LocalProfileService::poll(bool importScreenOpen, bool homeBrowsing)
 {
 	if (!importScreenOpen)
 	{
@@ -1076,6 +1157,35 @@ void LocalProfileService::poll(bool importScreenOpen)
 			}
 		}
 		readImportStatus();
+	}
+	if (homeBrowsing)
+	{
+		// Learn from videos played / liked on this device too, without rebuilding after every single
+		// play: refresh when local history or the liked/saved library changed since the last build,
+		// at most every 5 minutes (30 minutes after a failed build).
+		std::lock_guard<std::mutex> g(m_);
+		if (!recWant_ && !recBuilding_ && recBuiltAt_ > 0 && (!subs_.empty() || !hist_.empty()))
+		{
+			long long now = (long long)time(nullptr);
+			bool localChanged = false;
+			for (const char* name : {"/history.tsv", "/library.tsv"})
+			{
+				struct stat st{};
+				if (stat((stateDir_ + name).c_str(), &st) == 0 && (long long)st.st_mtime > recBuiltAt_ + 1)
+				{
+					localChanged = true;
+					break;
+				}
+			}
+			long long lastTry = std::max(recBuiltAt_, recAttemptAt_);
+			long long cooldown = recError_.empty() ? 300 : 1800;
+			if (localChanged && now - lastTry >= cooldown)
+			{
+				recWant_ = true;
+				recWantForce_ = true;
+				btLog("profile: local watch/library changed; refreshing recommendations");
+			}
+		}
 	}
 	startRecIfNeeded();
 }

@@ -38,10 +38,10 @@ list. On Home you can also press **R** to open Shorts directly. In **Kids mode**
 
 | Where | Controls |
 |---|---|
-| Home / Search / lists | **D-pad / left stick** move selection; **A** open Details; **START** play the selected video immediately; **Y** refresh (Home and lists; new search on Search); **X** open Search on Home/Search; **L** open Library from Home; **R** open Shorts from Home (or use the Shorts dock button); **L3** Settings; **B** back / go Home; **SELECT** quit |
-| Home tabs | **Left / Right** switch between **All** and the other tabs (signed in: your account shelves such as *Recommended*, *Recently uploaded*; signed out: topic chips such as *All*, *Music*, *Gaming*, *Tech*…). The strip scrolls automatically to keep the selected chip and the next one peeking on the right, so it is clear more tabs are available. Touch a chip directly or drag the strip sideways with a finger. In **Kids mode** the first tab is **Recommended** and the rest are the parent-selected Kids categories in their custom order; a tiny right-edge arrow appears while more categories remain to the right and disappears at the end. |
+| Home / Search / lists | **D-pad / left stick** move selection; **A** open Details; **START** play the selected video immediately; **Y** refresh (Home and lists; new search on Search); on Home, pulling down on the list or tab strip refreshes the current category with an on-screen loading spinner; **X** open Search on Home/Search; **L** open Library from Home; **R** open Shorts from Home (or use the Shorts dock button); **L3** Settings; **B** back / go Home; **SELECT** quit |
+| Home tabs | **Left / Right** switch between **All** and the other tabs (signed in: your account shelves such as *Recommended*, *Recently uploaded*; signed out without an import: topic chips such as *All*, *Music*, *Gaming*, *Tech*…; signed out with imported data: **For You**, topic chips generated from your import — for example *Food & Cooking*, *Gaming*, *Music*, *Movies & TV*, *Technology* — and **Recent** at the end). The strip scrolls automatically to keep the selected chip and the next one peeking on the right, so it is clear more tabs are available. Touch a chip directly or drag the strip sideways with a finger. In **Kids mode** the first tab is **Recommended** and the rest are the parent-selected Kids categories in their custom order; a tiny right-edge arrow appears while more categories remain to the right and disappears at the end. |
 | Channels and playlists | In lists, **A** opens Details for a video, or opens a channel/playlist card. In a channel or playlist, **B** returns to the previous page. |
-| Touch | Tap cards to open, tap the dock, tabs and Search box. Drag the Home category strip sideways to reveal more tabs, then tap a chip to switch. Drag lists and the Details description to scroll; swipe through pages. |
+| Touch | Tap cards to open, tap the dock, tabs and Search box. Drag the Home category strip sideways to reveal more tabs, then tap a chip to switch. On any Home tab, drag down from the list (or tab strip) to refresh the current category; release after the indicator changes to **Release to refresh**. Drag lists and the Details description to scroll; swipe through pages. |
 | Load more | On **Subscriptions**, **History** and **Channel** pages, a **Load more (R)** bar appears at the bottom when YouTube has another page. Press **R** or tap the bar; items are appended below without moving your selection, and **R** is ignored while a page is loading. When everything is loaded the bar shows **End of list**. On the signed-out Subscriptions feed a partial next-video card peeks above the dock instead; tap it to open that video. |
 | Lists | Rows show thumbnails, title, channel/views/age and duration; the selected row has a yellow outline and plays/opens on **A**. |
 | Details | **A** play · **X** open the video's channel · **L2 / R2** Like / Save (signed out; stored only on this device) · **Y** reload details · **B** back. Drag or **Up/Down** the description box to scroll. |
@@ -50,9 +50,27 @@ list. On Home you can also press **R** to open Shorts directly. In **Kids mode**
 ### Home, Subscriptions, You and History
 
 - **Home (signed out)** starts on **For You** when you have imported history/subscriptions (up to 60
-  local recommendations built from your profile); otherwise on *All* with a trending feed. Topic tabs
-  (All, Music, Gaming, Tech, Science, Comedy, Movies, News, Sports, Learning, Recent) are always
-  available; *Recent* combines local device history with imported history.
+  local recommendations built from your profile). After an import, the old fixed topic list is replaced
+  by personal topic tabs chosen from your own data (for example *Food & Cooking*, *Gaming*, *Music*,
+  *Movies & TV*, *Fitness & Health*, *Technology*, *Comedy*), followed by *Recent*. Each topic tab has
+  its own up to 40 recommendations based on your import; sections without enough candidates are left
+  out. Without imported data, the generic *All*, *Music*, *Gaming*, *Tech*… tabs use YouTube searches
+  and *Recent* combines local device history with imported history.
+- **Refreshing Home:** on **any** Home tab — **For You**, every personal or generic topic, **Recent**,
+  signed-in shelves and Kids Home — pull down on the list or tab strip to refresh the current category,
+  or press **Y**. A pill with an animated loading spinner appears while the refresh runs (and a centered
+  spinner accompanies full-page loading); the selected tab stays selected after refreshing.
+- **How the imported profile is ranked:** watch history is weighted by recency (a 45-day half-life),
+  repeat channel viewing, subscriptions, locally played videos and local Liked/Saved items. Topics are
+  scored from your watched titles, subscribed channels and their recent uploads, then ordered by your
+  affinity. For You and each topic are **recency-first**: fresh uploads from subscribed and watched
+  channels are mixed with YouTube's own watch-next related lists (seeded from fresh uploads and recent /
+  high-affinity videos), recent topic searches (keywords derived from your import, filtered to recent
+  uploads), and topic/title similarity. The last 7 days are filled first, the last 2 weeks next, and
+  videos older than 30 days are excluded; watched items are filtered out and per-channel/category caps
+  keep one channel or topic from filling the list. Recommendations refresh automatically in the
+  background when the local history or Liked/Saved library changes (at most about every five minutes
+  while on Home).
 - **Home (signed in)** shows **All** — your personalised YouTube TV home feed — and one tab per shelf the
   feed returned (for example *Recommended*, *Recently uploaded*, *Continue watching*, *Movies & TV for you*),
   up to 20 items per shelf.
@@ -101,10 +119,17 @@ What happens:
   update — there is no need to clear or reimport.
 - **History**: up to 5,000 newest watch-history entries are imported (large HTML histories are streamed).
   The signed-out **History** screen and **Recent** Home topic combine these with local `history.tsv`.
-- **For You**: when subscriptions or history exist, Home's first tab becomes **For You** with up to 60
-  local recommendations built from recent history seeds plus latest uploads from subscribed channels.
-  Press **Y** on Home or **Rebuild For You** on the Import screen to refresh it. New picks
-  replace the old list after a few seconds; previous picks stay visible while it rebuilds.
+- **For You and personal topic tabs**: when subscriptions or history exist, Home's first tab becomes
+  **For You** with up to 60 local recommendations, and up to 7 topic tabs generated from your import
+  appear next (ordered by your viewing/subscription affinity) before *Recent*. Each topic tab holds up
+  to 40 recommendations built from the same import. Press **Y** on Home, pull down on the list or tab
+  strip, or press **Rebuild For You** on the Import screen to refresh everything (a loading spinner
+  shows while it rebuilds). New picks replace the old list after completion (about 2–6 seconds on
+  later refreshes, or roughly 10–20 seconds for the first build after an import with a large history
+  on Wi-Fi: the most relevant channel uploads are checked every time, while other upload feeds and
+  watch-next/recent-search results are cached briefly and reused so refreshes stay quick); previous
+  picks and tabs stay visible while it rebuilds.
+  If you have watched or liked/saved videos on the handheld, those are included as strong signals.
 - **Shorts** (signed out) uses a rotating video from your imported history/subscriptions (then local
   history or For You picks) only as an anonymous seed for the Shorts feed; the seed itself is not shown.
   If seeding fails, it falls back to the generic anonymous Shorts feed.
@@ -114,8 +139,10 @@ What happens:
   time and is capped at 48 MB. If you reopen Import, reload the page from the new address — an old page
   shows **This upload page expired**. Keep the Import screen open while uploading and use trusted Wi-Fi;
   while open, the page is reachable by other devices on the same network.
-- Imported data stays on the handheld. Building For You sends anonymous HTTPS requests to YouTube using
-  watched video IDs and subscribed channel IDs; no account token is used.
+- Imported data stays on the handheld. Building For You/topics sends anonymous HTTPS requests to
+  YouTube using watched/liked/saved video IDs, subscribed channel IDs, the channel IDs of recently
+  watched channels and topic keywords derived from imported titles (for watch-next lists, recent topic
+  searches and public channel upload feeds); no account token is used.
 
 ## Kids mode
 
@@ -237,6 +264,11 @@ Info/Related/Comments pages.
 While playing, the hint bar at the bottom of the lower screen lists the main player controls. The top
 screen stays free of UI while video is playing. When the video ends you get a **Finished** screen; **A/Y/START**
 replays, **B/X** returns.
+
+**Headphones:** if wired earphones are unplugged or Bluetooth headphones disconnect, playback pauses
+automatically (video, audio-only/music and Shorts) and shows **Paused - headphones disconnected**.
+The audio route is refreshed before you resume with **A/START** or Play. Plugging in wired earphones or
+connecting Bluetooth headphones while playing moves the sound to them without pausing.
 
 ### Info tab
 
@@ -385,7 +417,7 @@ URL, one-time code, Cancel, Back), or the signed-in account card with **Sign out
 
 See [UPDATES.md](UPDATES.md). The tab shows:
 
-- **Installed: v0.9.9** and **Latest: vX.Y.Z** (once a check finishes).
+- **Installed: v0.9.10** and **Latest: vX.Y.Z** (once a check finishes).
 - Status line: checking / update available / downloading progress / update downloaded and verified / up to
   date / error.
 - **Check for updates** and a primary button that changes with state: **Download & install** → **Restart &
@@ -471,7 +503,7 @@ the pings from earlier in the session. **Kids mode** suspends watch-history repo
 `history.tsv` recording while it is on (keeping only the separate local `kids_history.tsv` for Kids
 personalisation), and hides its feeds and account features until Kids mode is turned off.
 
-**What works signed out:** browsing topics, For You after a Takeout import, local imported Subscriptions,
+**What works signed out:** browsing topics, For You and personal topic tabs after a Takeout import, local imported Subscriptions,
 local + imported History, search, details, channels, playback, quality, SponsorBlock, RYD/DeArrow,
 audio-only, local **Liked/Saved** library, on-screen keyboard, and in-app updates. Signing in is optional;
 You shows History, Library, Settings and the Import button.
@@ -502,6 +534,9 @@ You shows History, Library, Settings and the Import button.
 | `/data/home/.config/bananatube/imported_history.tsv` | Imported Takeout watch history, up to 5,000 entries (removed by Clear imported data) |
 | `/data/home/.config/bananatube/subscription_feed.tsv` | Cached signed-out Subscriptions feed from subscribed channels' latest uploads, ranked by viewing history/freshness (rebuilt automatically; removed by Clear imported data) |
 | `/data/home/.config/bananatube/recommended.tsv` | Local For You recommendations and build timestamp (removed by Clear imported data) |
+| `/data/home/.config/bananatube/home_topics.tsv` | Personal topic tabs generated from your import, with up to 40 cached recommendations per topic and a build timestamp (removed by Clear imported data) |
+| `/data/home/.config/bananatube/rss_cache.json` | Cached public upload feeds for subscribed/recently watched channels; the most relevant feeds are refreshed on every rebuild and the rest reused for up to 3 hours (removed by Clear imported data) |
+| `/data/home/.config/bananatube/related_cache.json` | Cached public watch-next lists and recent topic-search results, reused for up to 30 minutes so later refreshes are quick (removed by Clear imported data) |
 | `/data/home/.config/bananatube/library.tsv` | Local Liked/Saved library (signed out; unavailable in Kids mode) |
 | `/data/home/.config/bananatube/account.conf` | Optional Google refresh token + display name |
 | `/data/home/.config/bananatube/cache/` | Thumbnails, channel avatars (including resolved local subscription avatar URLs), SponsorBlock segments, RYD/DeArrow metadata, anonymous resolver visitor ID |
@@ -528,7 +563,7 @@ You shows History, Library, Settings and the Import button.
 | A video I expect is missing in Kids mode | Only the selected categories and trusted channels for the active level are shown; Shorts, live streams and other channels are filtered out. A parent can add optional categories under **Settings › Kids › Kids Home categories** or choose a different content level. |
 | Kids Home repeats the same videos or needs a reset | Open **Settings › Kids › Kids Home categories** and tap **Clear activity** twice (or press **X** twice). This deletes `kids_history.tsv` and reloads Kids Home without touching normal history; **Y** restores default categories. |
 | Import upload shows connection reset or **upload page expired** | Reopen Import on BananaTube, reload the page from the address shown there (tokens change when Import restarts), keep the handheld awake, and upload again. Leave playlists/music/videos unchecked so the ZIP stays under 48 MB. |
-| For You is missing or slow to refresh | Import history or subscriptions first, or press **Y** on Home / **Rebuild For You** on Import. A refresh takes a few seconds and keeps the previous list visible while it runs. |
+| For You or a personal topic is missing or slow to refresh | Import history or subscriptions first, or press **Y** on Home / **Rebuild For You** on Import. Later refreshes of For You, up to 7 personal topics and the Subscriptions feed usually take about 2–6 seconds because upload feeds and watch-next/recent-search results are cached; the first build after installing or importing (with a large import) takes roughly 10–20 seconds. The previous list/tabs stay visible while it runs. |
 | Report a bug | Open an issue at <https://github.com/richarddoo/BananaTube/issues> with version, steps, and relevant `log.txt` lines (remove personal data). |
 
 ### Logs and privacy

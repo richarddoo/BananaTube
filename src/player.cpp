@@ -15,6 +15,37 @@ bool debugOn()
 	if (v < 0) v = getenv("BT_DEBUG") ? 1 : 0;
 	return v == 1;
 }
+
+std::string readAudioRouteSig(const std::string& path)
+{
+	FILE* f = fopen(path.c_str(), "rb");
+	if (!f) return std::string();
+	std::string data;
+	char buf[512];
+	for (int i = 0; i < 8; i++)
+	{
+		size_t n = fread(buf, 1, sizeof buf, f);
+		if (n > 0) data.append(buf, n);
+		if (n < sizeof buf) break;
+	}
+	fclose(f);
+	return data;
+}
+
+const char* audioRouteKind(const std::string& sig)
+{
+	if (sig.empty()) return "unknown";
+	if (sig.find("bluealsa") != std::string::npos) return "bluetooth";
+	if (sig.find("banana_eq") != std::string::npos) return "speakers";
+	if (sig.find("hw:") != std::string::npos) return "wired headphones";
+	return "default";
+}
+
+bool audioRouteHeadphones(const std::string& sig)
+{
+	const char* kind = audioRouteKind(sig);
+	return strcmp(kind, "bluetooth") == 0 || strcmp(kind, "wired headphones") == 0;
+}
 }
 
 bool Player::init(HttpStreams* http, void (*wakeup)(void*), void* wakeCtx, const char* logLevel)
@@ -82,8 +113,83 @@ bool Player::init(HttpStreams* http, void (*wakeup)(void*), void* wakeCtx, const
 		if (mpv_get_property(mpv, "speed", MPV_FORMAT_DOUBLE, &v) >= 0) speedVal = v;
 	}
 	setSpeed(1.0);
+	{
+		const char* rf = getenv("BT_ROUTE_FILE");
+		audioRoutePath_ = (rf && *rf) ? rf : "/run/banana/asound.conf";
+		audioRouteSig_ = readAudioRouteSig(audioRoutePath_);
+		audioRouteReady_ = true;
+		audioRouteNextMs_ = btNowMs() + 250;
+		btLog("mpv: audio route %s (%s)", audioRouteKind(audioRouteSig_), audioRouteSig_.empty() ? "unavailable" : "watched");
+	}
 	btLog("mpv: initialized (%s)", mpvVersion().c_str());
 	return true;
+}
+
+bool Player::reloadAudioOutput()
+{
+	if (!mpv) return false;
+	int r = mpv_command_string(mpv, "ao-reload");
+	if (r < 0)
+	{
+		btLog("mpv: ao-reload failed: %s", mpv_error_string(r));
+		return false;
+	}
+	return true;
+}
+
+bool Player::pollAudioRoute(bool active)
+{
+	if (!audioRouteReady_ || audioRoutePath_.empty()) return false;
+	long long now = btNowMs();
+	if (now < audioRouteNextMs_) return false;
+	audioRouteNextMs_ = now + 250;
+	std::string sig = readAudioRouteSig(audioRoutePath_);
+	if (sig == audioRouteSig_)
+	{
+		if (audioRouteRetryMs_ && active && now >= audioRouteRetryMs_)
+		{
+			if (reloadAudioOutput())
+			{
+				btLog("mpv: audio output reload retry succeeded (%s)", audioRouteKind(sig));
+				audioRouteRetryMs_ = 0;
+			}
+			else audioRouteRetryMs_ = now + 1000;
+		}
+		return false;
+	}
+	std::string oldSig = audioRouteSig_;
+	bool lostHeadphones = audioRouteHeadphones(oldSig);
+	audioRouteSig_ = sig;
+	const char* kind = audioRouteKind(sig);
+	audioRouteRetryMs_ = 0;
+	if (!active || !mpv)
+	{
+		if (debugOn()) btLog("mpv: audio route now %s", kind);
+		return false;
+	}
+	if (lostHeadphones)
+	{
+		// Unplugging wired earphones or losing Bluetooth headphones switches the ALSA route away
+		// from the disappeared device. Pause before reopening the output so sound never briefly
+		// continues on the speakers.
+		if (!pausedFlag)
+		{
+			mpv_set_property_string(mpv, "pause", "yes");
+			pausedFlag = true;
+		}
+		btLog("mpv: headphones disconnected (%s -> %s) - pausing playback", audioRouteKind(oldSig), kind);
+	}
+	long long t0 = btNowMs();
+	if (reloadAudioOutput())
+	{
+		btLog("mpv: audio route changed to %s - audio output reloaded (%lld ms)", kind, btNowMs() - t0);
+	}
+	else
+	{
+		audioRouteRetryMs_ = now + 1000;
+		btLog("mpv: audio route changed to %s - audio reload failed, will retry", kind);
+	}
+	return lostHeadphones;
 }
 
 bool Player::setSpeed(double s)

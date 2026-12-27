@@ -34,6 +34,12 @@ public:
 	double volume() const { return volumeVal; }
 	bool setAudioOnly(bool on);
 	bool audioOnly() const { return audioOnlyVal; }
+	// Reopen the ALSA audio output so route changes (Bluetooth earbuds connect/disconnect, wired jack,
+	// speaker EQ) take effect while playback continues.
+	bool reloadAudioOutput();
+	// Reopens the output on route changes; returns true (and pauses playback) when the previous
+	// route was wired or Bluetooth headphones and that device went away.
+	bool pollAudioRoute(bool active);
 	// Screen fit (letterbox, default) vs fill (zoom/crop to remove black bars) for normal video.
 	bool setFillMode(bool on);
 	bool fillMode() const { return fillModeVal; }
@@ -73,4 +79,7 @@ private:
 	bool audioOnlyVal = false;
 	bool fillModeVal = false;
 	bool visualizerVal = false;
+	std::string audioRoutePath_, audioRouteSig_;
+	bool audioRouteReady_ = false;
+	long long audioRouteNextMs_ = 0, audioRouteRetryMs_ = 0;
 };

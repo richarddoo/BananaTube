@@ -12,8 +12,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <fstream>
 #include <ctime>
+#include <linux/input.h>
+// linux/input-event-codes.h defines KEY_SPACE; the on-screen keyboard enum below uses that name too.
+#undef KEY_SPACE
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -42,7 +48,7 @@
 #include "watchtrack.h"
 #include "youtube.h"
 
-#define BT_VERSION "0.9.9"
+#define BT_VERSION "0.9.10"
 
 // ---------- globals / constants ----------
 static HttpStreams gHttp;
@@ -59,6 +65,8 @@ static LidGuard gLidGuard;
 static long long gLidTickMs = 0;
 static bool gLidWasClosed = false;
 static LocalProfileService gProfile;
+static std::vector<LocalHomeTopic> gLocalHomeTopics;
+static uint64_t gLocalHomeTopicsSynced = (uint64_t)-1;
 static uint64_t gProfileSeenVersion = 0, gProfileRecSeenVersion = 0, gProfileUiSeenVersion = 0;
 static bool gHomeForYouLoaded = false;
 static long long gImportClearConfirmUntil = 0, gImportNoticeUntil = 0;
@@ -688,6 +696,25 @@ static bool gHomeChipDragging = false;
 static bool gHomeLoading = false, gHomeLoaded = false, gHomeAppending = false;
 static std::string gHomeError;
 static uint64_t gHomeReq = 0, gHomeContReq = 0;
+static bool gHomeRefreshing = false, gHomeProfileRefreshPending = false, gHomeProfileRefreshSawBuild = false;
+static long long gHomeRefreshingMinUntil = 0;
+static bool gHomePullCandidate = false, gHomePullDragging = false, gHomePullStartTop = false;
+static int gHomePullOffset = 0;
+static int gHomeRefreshRestoreTopic = -1;
+static const int HOME_PULL_TRIGGER = 64;
+static const int HOME_PULL_MAX = 96;
+static void homeRefreshStateReset()
+{
+	gHomeRefreshing = false;
+	gHomeRefreshingMinUntil = 0;
+	gHomeProfileRefreshPending = false;
+	gHomeProfileRefreshSawBuild = false;
+	gHomeRefreshRestoreTopic = -1;
+	gHomePullCandidate = false;
+	gHomePullDragging = false;
+	gHomePullStartTop = false;
+	gHomePullOffset = 0;
+}
 static std::vector<YtItem> gHistory;
 static KidsFeedService gKidsFeed;
 static uint64_t gKidsHomeReq = 0, gKidsFeedSeenVer = 0, gKidsFeedNonce = 0;
@@ -848,6 +875,8 @@ static int qualityIndex(int q) { return q >= 720 ? 2 : (q >= 480 ? 1 : 0); }
 static int qualityFromIndex(int i) { return i <= 0 ? 360 : (i == 1 ? 480 : 720); }
 static int qualityClamp(int q) { return q >= 720 ? 720 : (q >= 480 ? 480 : 360); }
 static std::string gNotice, gErrorMsg, gCanonical;
+static bool gRoutePauseNotice = false;
+static const char* const kRoutePauseNoticeText = "Paused - headphones disconnected";
 static long long gStateStartMs = 0;
 static ResolvedMedia gMedia;
 static double gPendingSeek = 0;
@@ -963,6 +992,9 @@ static bool gTouchHasPending = false;
 static int gHeldDir = LB_NONE;
 static long long gNextRepeatMs = 0;
 static bool gTrigL = false, gTrigR = false;
+struct MediaKeyDev { std::string path; int fd = -1; dev_t rdev = 0; };
+static std::vector<MediaKeyDev> gMediaKeyDevs;
+static long long gMediaKeyScanMs = 0;
 
 struct TouchMsg { int kind; float x, y; };
 
@@ -1060,6 +1092,24 @@ static void fillRoundRect(int x, int y, int w, int h, int r, SDL_Color c)
 static void fillRoundBorder(int x, int y, int w, int h, int r, SDL_Color border, SDL_Color bg)
 {
 	drawRoundBorderAA(x, y, w, h, r, 1, border, bg);
+}
+
+// Small animated loading spinner (8 fading accent dots) drawn with the existing AA circle primitive.
+static void drawRefreshSpinner(int cx, int cy, int radius, int dotRadius, long long nowMs)
+{
+	int head = (int)((nowMs / 85) % 8);
+	SDL_SetRenderDrawBlendMode(gRen, SDL_BLENDMODE_BLEND);
+	for (int i = 0; i < 8; i++)
+	{
+		float ang = (-90.0f + (float)i * 45.0f) * 0.01745329252f;
+		int px = cx + (int)lroundf(cosf(ang) * (float)radius);
+		int py = cy + (int)lroundf(sinf(ang) * (float)radius);
+		int behind = (i - head + 8) % 8;
+		Uint8 alpha = (Uint8)(50 + (7 - behind) * 28);
+		SDL_Color c{C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, alpha};
+		fillCircle(px, py, behind == 0 ? dotRadius + 1 : dotRadius, c);
+	}
+	SDL_SetRenderDrawBlendMode(gRen, SDL_BLENDMODE_NONE);
 }
 
 static std::string fitTail(TTF_Font* f, const std::string& s, int maxW)
@@ -1322,6 +1372,9 @@ static void reloadLocalHistoryView();
 static void loadForYouHome(bool requestRefresh);
 static std::vector<YtItem> localCombinedHistory(size_t maxItems);
 static bool homeIsForYou();
+static void syncLocalHomeTopics();
+static void loadLocalHomeTab(int idx, bool requestRefresh);
+static int signedOutRecentTabIndex();
 static void reloadHomeFeed();
 static const std::vector<YtItem>& homeItems();
 static int homeTabCount();
@@ -2274,6 +2327,7 @@ static void kidsBlockNormalContent()
 	gHomeLoaded = false;
 	gHomeAppending = false;
 	gHomeError.clear();
+	homeRefreshStateReset();
 	gKidsHomeReq = 0;
 	gKidsFeed.cancel();
 	gKidsFeedSeenVer = gKidsFeed.version();
@@ -4588,6 +4642,13 @@ static bool signedOutForYouAvailable()
 	return !gKidsMode && !gAuth.signedIn() && gProfile.hasData();
 }
 
+static bool homeRefreshBusy()
+{
+	if (gHomeLoading || gHomeRefreshing) return true;
+	if (!gAuth.signedIn() && signedOutForYouAvailable() && gProfile.recBuilding()) return true;
+	return false;
+}
+
 static bool homeIsForYou()
 {
 	return signedOutForYouAvailable() && gHomeTopic == 0;
@@ -4645,6 +4706,55 @@ static void loadForYouHome(bool requestRefresh)
 	gHomeLoaded = false;
 	gHomeLoading = true;
 	gProfile.refreshRecommendations(true);
+	gBottomDirty = true;
+}
+
+static void syncLocalHomeTopics()
+{
+	uint64_t rv = gProfile.recVersion();
+	if (rv == gLocalHomeTopicsSynced) return;
+	gLocalHomeTopicsSynced = rv;
+	gLocalHomeTopics = gProfile.homeTopics();
+}
+
+static void loadLocalHomeTab(int idx, bool requestRefresh)
+{
+	if (!signedOutForYouAvailable()) return;
+	int n = (int)gLocalHomeTopics.size();
+	int total = 1 + n + 1;
+	idx = std::max(0, std::min(total - 1, idx));
+	gHomeTopic = idx;
+	gHomeReq = 0;
+	gHomeContReq = 0;
+	gHomeAppending = false;
+	gHomeForYouLoaded = false;
+	if (idx == 0)
+	{
+		loadForYouHome(requestRefresh);
+		return;
+	}
+	gHomeError.clear();
+	if (idx <= n)
+	{
+		gHomePage = YtPage{};
+		gHomePage.items = gLocalHomeTopics[(size_t)idx - 1].items;
+		gHomeLoaded = true;
+		gHomeLoading = false;
+		gHomeSel = gHomePage.items.empty() ? 0 : std::max(0, std::min((int)gHomePage.items.size() - 1, gHomeSel));
+		gHomeTop = 0;
+		clampListTop(gHomeTop, gHomeSel, (int)gHomePage.items.size(), HOME_VISIBLE);
+		btLog("ui: home personal topic '%s' (%zu items)", homeTabName(idx).c_str(), gHomePage.items.size());
+		gBottomDirty = true;
+		return;
+	}
+	gHomePage = YtPage{};
+	gHomePage.items = localCombinedHistory(50);
+	gHomeLoaded = true;
+	gHomeLoading = false;
+	gHomeSel = gHomePage.items.empty() ? 0 : std::max(0, std::min((int)gHomePage.items.size() - 1, gHomeSel));
+	gHomeTop = 0;
+	clampListTop(gHomeTop, gHomeSel, (int)gHomePage.items.size(), HOME_VISIBLE);
+	btLog("ui: home personal recent (%zu items)", gHomePage.items.size());
 	gBottomDirty = true;
 }
 
@@ -4857,7 +4967,13 @@ static int homeTabCount()
 	if (gKidsMode)
 		return 1 + (int)kidsSelectedCategories(gPrefKidsLevel).size();
 	if (gAuth.signedIn()) return 1 + (int)gHomePage.sections.size();
+	if (signedOutForYouAvailable()) return 1 + (int)gLocalHomeTopics.size() + 1;
 	return HOME_TOPIC_COUNT;
+}
+static int signedOutRecentTabIndex()
+{
+	if (signedOutForYouAvailable()) return std::max(0, homeTabCount() - 1);
+	return HOME_TOPIC_COUNT - 1;
 }
 static std::string homeTabName(int idx)
 {
@@ -4877,40 +4993,87 @@ static std::string homeTabName(int idx)
 			return gHomePage.sections[si].title;
 		return "More";
 	}
+	if (signedOutForYouAvailable())
+	{
+		int n = (int)gLocalHomeTopics.size();
+		if (idx >= 1 && idx <= n)
+		{
+			const LocalHomeTopic& t = gLocalHomeTopics[(size_t)idx - 1];
+			return t.name.empty() ? t.id : t.name;
+		}
+		if (idx == n + 1) return "Recent";
+		return "";
+	}
 	if (idx < HOME_TOPIC_COUNT) return kHomeTopics[idx].name;
 	return "All";
 }
 static void refreshRecentTopic()
 {
 	if (gKidsMode) return;
-	if (!gAuth.signedIn() && gHomeTopic >= 0 && gHomeTopic < HOME_TOPIC_COUNT && kHomeTopics[gHomeTopic].query == nullptr)
+	if (!gAuth.signedIn())
 	{
-		gHomePage = YtPage{};
-		gHomePage.items = localCombinedHistory(50);
-		gHomeSel = std::max(0, std::min(gHomeSel, (int)gHomePage.items.size() - 1));
-		gHomeTop = 0;
-		gHomeLoaded = true;
-		gHomeLoading = false;
-		gBottomDirty = true;
+		if (signedOutForYouAvailable())
+		{
+			if (gHomeTopic == signedOutRecentTabIndex()) loadLocalHomeTab(gHomeTopic, false);
+			return;
+		}
+		if (gHomeTopic >= 0 && gHomeTopic < HOME_TOPIC_COUNT && kHomeTopics[gHomeTopic].query == nullptr)
+		{
+			gHomePage = YtPage{};
+			gHomePage.items = localCombinedHistory(50);
+			gHomeSel = std::max(0, std::min(gHomeSel, (int)gHomePage.items.size() - 1));
+			gHomeTop = 0;
+			gHomeLoaded = true;
+			gHomeLoading = false;
+			gBottomDirty = true;
+		}
 	}
 }
 
 static void reloadHomeFeed()
 {
-	if (gKidsMode) { selectHomeTopic(gHomeTopic, true); return; }
+	btLog("ui: home refresh requested (%s)", homeTabName(gHomeTopic).c_str());
+	if (gKidsMode)
+	{
+		gHomeRefreshing = false;
+		gHomeProfileRefreshPending = false;
+		gHomeProfileRefreshSawBuild = false;
+		selectHomeTopic(gHomeTopic, true);
+		return;
+	}
 	if (!gAuth.signedIn())
 	{
-		if (!gKidsMode && gHomeTopic == 0 && gProfile.hasData())
+		bool imported = signedOutForYouAvailable();
+		if (gHomeTopic == signedOutRecentTabIndex())
 		{
-			if (!gProfile.recBuilding()) gProfile.refreshRecommendations(true);
-			loadForYouHome(false);
-			btLog("ui: home For You refresh requested");
+			// Recent is already local; show the spinner briefly while re-reading it.
+			gHomeRefreshing = true;
+			gHomeRefreshingMinUntil = btNowMs() + 1000;
+			gHomeProfileRefreshPending = false;
+			gHomeProfileRefreshSawBuild = false;
+			if (imported) loadLocalHomeTab(gHomeTopic, false);
+			else selectHomeTopic(gHomeTopic, true);
+			btLog("ui: home recent refresh requested");
+			gBottomDirty = true;
+			return;
+		}
+		if (imported)
+		{
+			bool already = gProfile.recBuilding();
+			if (!already) gProfile.refreshRecommendations(true);
+			gHomeRefreshing = true;
+			gHomeRefreshingMinUntil = btNowMs() + 500;
+			gHomeProfileRefreshPending = true;
+			gHomeProfileRefreshSawBuild = already;
+			loadLocalHomeTab(gHomeTopic, false);
+			btLog("ui: home personal feed refresh requested (%s)", homeTabName(gHomeTopic).c_str());
 			gBottomDirty = true;
 			return;
 		}
 		selectHomeTopic(gHomeTopic, true);
 		return;
 	}
+	gHomeRefreshRestoreTopic = gHomeTopic;
 	gHomeTopic = 0;
 	gHomeSel = 0;
 	gHomeTop = 0;
@@ -4926,6 +5089,7 @@ static void reloadHomeFeed()
 
 static void selectHomeTopic(int idx, bool force)
 {
+	gHomeRefreshRestoreTopic = -1;
 	int n = homeTabCount();
 	idx = std::max(0, std::min(n - 1, idx));
 	if (!force && idx == gHomeTopic && (gHomeLoaded || gHomeLoading)) return;
@@ -5029,9 +5193,10 @@ static void selectHomeTopic(int idx, bool force)
 			btLog("ui: home shelf %d '%s' (%zu items)", idx, homeTabName(idx).c_str(), homeItems().size());
 		}
 	}
-	else if (idx == 0 && signedOutForYouAvailable())
+	else if (signedOutForYouAvailable())
 	{
-		loadForYouHome(false);
+		loadLocalHomeTab(idx, false);
+		gBottomDirty = true;
 		return;
 	}
 	else if (kHomeTopics[idx].query == nullptr)
@@ -5148,6 +5313,7 @@ static void onAuthChanged()
 	gHomeTop = 0;
 	gHomeChipScroll = 0;
 	gHomeChipDragging = false;
+	homeRefreshStateReset();
 	if (gKidsMode) { gKidsHomeReq = 0; gKidsFeed.cancel(); gKidsFeedSeenVer = gKidsFeed.version(); gKidsPendingCacheKey.clear(); }
 	if (gState == ST_HOME || (gState == ST_SB_SETTINGS && gSbReturnState == ST_HOME))
 		selectHomeTopic(0, true);
@@ -5179,7 +5345,7 @@ static void navBackOrHome()
 	{
 		gNavStack.clear();
 		if (!gHomeLoaded && !gHomeLoading) selectHomeTopic(gHomeTopic, true);
-		else if (!gKidsMode && !gAuth.signedIn() && gHomeTopic == HOME_TOPIC_COUNT - 1) refreshRecentTopic();
+		else if (!gKidsMode && !gAuth.signedIn() && gHomeTopic == signedOutRecentTabIndex()) refreshRecentTopic();
 	}
 	if (!gKidsMode && !gAuth.signedIn() && gState == ST_PLAYLIST) gState = ST_YOU;
 	if (!gKidsMode && !gAuth.signedIn())
@@ -5208,15 +5374,22 @@ static void goHome()
 	gNavStack.clear();
 	gDlDialogOpen = false;
 	gState = ST_HOME;
-	if (!gKidsMode && !gAuth.signedIn() && gHomeTopic == 0)
+	if (!gKidsMode && !gAuth.signedIn())
 	{
 		if (signedOutForYouAvailable())
 		{
-			loadForYouHome(false);
+			int n = homeTabCount();
+			if (gHomeTopic < 0 || gHomeTopic >= n)
+			{
+				gHomeTopic = 0;
+				gHomeSel = 0;
+				gHomeTop = 0;
+			}
+			loadLocalHomeTab(gHomeTopic, false);
 			gBottomDirty = true;
 			return;
 		}
-		if (gHomeForYouLoaded)
+		if (gHomeTopic == 0 && gHomeForYouLoaded)
 		{
 			gHomeForYouLoaded = false;
 			gHomePage = YtPage{};
@@ -5229,7 +5402,7 @@ static void goHome()
 		}
 	}
 	if (!gHomeLoaded && !gHomeLoading) selectHomeTopic(gHomeTopic, true);
-	else if (!gKidsMode && !gAuth.signedIn() && gHomeTopic == HOME_TOPIC_COUNT - 1) refreshRecentTopic();
+	else if (!gKidsMode && !gAuth.signedIn() && gHomeTopic == signedOutRecentTabIndex()) refreshRecentTopic();
 	gBottomDirty = true;
 }
 
@@ -5744,7 +5917,14 @@ static void dispatchYtResult()
 				gHomeLoaded = true;
 				gHomeError.clear();
 				int maxTab = std::max(0, (int)gHomePage.sections.size());
-				if (gHomeTopic > maxTab) gHomeTopic = 0;
+				if (gHomeRefreshRestoreTopic >= 0)
+				{
+					gHomeTopic = std::max(0, std::min(maxTab, gHomeRefreshRestoreTopic));
+					gHomeRefreshRestoreTopic = -1;
+					gHomeSel = 0;
+					gHomeTop = 0;
+				}
+				else if (gHomeTopic > maxTab) gHomeTopic = 0;
 				gHomeSel = std::max(0, std::min(gHomeSel, (int)homeItems().size() - 1));
 				gHomeTop = 0;
 				btLog("ui: home loaded %zu items (%zu shelves)", gHomePage.items.size(), gHomePage.sections.size());
@@ -5762,6 +5942,7 @@ static void dispatchYtResult()
 			{
 				gHomeError = err;
 				gHomeLoaded = false;
+				gHomeRefreshRestoreTopic = -1;
 				btLog("ui: home failed: %s", err.c_str());
 			}
 			gBottomDirty = true;
@@ -6254,14 +6435,25 @@ static void refreshBrowsePoll()
 	if (pv != gProfileSeenVersion)
 	{
 		gProfileSeenVersion = pv;
+		syncLocalHomeTopics();
 		if (!gAuth.signedIn())
 		{
 			if (gState == ST_SUBS) refreshLocalSubsView();
 			else if (gState == ST_CHANNELS) refreshLocalChannelsView();
 			else if (gState == ST_HISTORY) reloadLocalHistoryView();
-			else if (gState == ST_HOME && !gKidsMode && gHomeTopic == 0)
+			else if (gState == ST_HOME && !gKidsMode)
 			{
-				if (gProfile.hasData()) loadForYouHome(false);
+				if (signedOutForYouAvailable())
+				{
+					int n = homeTabCount();
+					if (gHomeTopic < 0 || gHomeTopic >= n)
+					{
+						gHomeTopic = 0;
+						gHomeSel = 0;
+						gHomeTop = 0;
+					}
+					loadLocalHomeTab(gHomeTopic, false);
+				}
 				else selectHomeTopic(0, true);
 			}
 		}
@@ -6271,9 +6463,43 @@ static void refreshBrowsePoll()
 	if (prv != gProfileRecSeenVersion)
 	{
 		gProfileRecSeenVersion = prv;
+		syncLocalHomeTopics();
 		if (gState == ST_SUBS && !gAuth.signedIn()) refreshLocalSubsView();
-		if (gState == ST_HOME && !gAuth.signedIn() && !gKidsMode && gHomeTopic == 0 && gProfile.hasData())
-			loadForYouHome(false);
+		if (!gAuth.signedIn() && !gKidsMode)
+		{
+			if (signedOutForYouAvailable())
+			{
+				int n = homeTabCount();
+				if (gHomeTopic < 0 || gHomeTopic >= n)
+				{
+					gHomeTopic = 0;
+					gHomeSel = 0;
+					gHomeTop = 0;
+				}
+				loadLocalHomeTab(gHomeTopic, false);
+			}
+			else if (gState == ST_HOME)
+			{
+				selectHomeTopic(0, true);
+			}
+		}
+		gBottomDirty = true;
+	}
+	long long homeNow = btNowMs();
+	if (gHomeProfileRefreshPending)
+	{
+		if (gProfile.recBuilding()) gHomeProfileRefreshSawBuild = true;
+		else if (gHomeProfileRefreshSawBuild || homeNow >= gHomeRefreshingMinUntil + 3000)
+		{
+			gHomeProfileRefreshPending = false;
+			gHomeProfileRefreshSawBuild = false;
+			gHomeRefreshing = false;
+			gBottomDirty = true;
+		}
+	}
+	if (gHomeRefreshing && !gHomeProfileRefreshPending && homeNow >= gHomeRefreshingMinUntil)
+	{
+		gHomeRefreshing = false;
 		gBottomDirty = true;
 	}
 }
@@ -7027,6 +7253,7 @@ static void drawHome()
 	if (gHomeLoading)
 	{
 		addHit(CARD_X, HOME_LIST_Y, CARD_W, HOME_VISIBLE * CARD_PITCH, HA_LIST_DRAG, 0);
+		drawRefreshSpinner(320, 178, 18, 4, btNowMs());
 		drawTextCentered(gFBig, gKidsMode ? "Loading Kids feed..." : (homeIsForYou() ? "Building For You..." : "Loading feed..."),
 		                320, 224, C_ACCENT);
 		if (gKidsMode)
@@ -7058,9 +7285,16 @@ static void drawHome()
 			drawTextCentered(gFMed, "No recommendations yet", 320, 220, C_DIM);
 			drawTextCentered(gFSmall, "Import subscriptions or history, or press Y to rebuild For You.", 320, 246, C_DIM);
 		}
+		else if (signedOutForYouAvailable())
+		{
+			bool recent = gHomeTopic == signedOutRecentTabIndex();
+			drawTextCentered(gFMed, recent ? "No recently watched videos yet" : "No videos in this topic yet", 320, 220, C_DIM);
+			drawTextCentered(gFSmall, recent ? "Videos you play are listed here."
+			                                 : "Press Y to rebuild your personal recommendations.", 320, 246, C_DIM);
+		}
 		else
 		{
-			bool recent = !gAuth.signedIn() && gHomeTopic == HOME_TOPIC_COUNT - 1;
+			bool recent = !gAuth.signedIn() && gHomeTopic == signedOutRecentTabIndex();
 			drawTextCentered(gFMed, gHomeTopic == 0 && gAuth.signedIn() ? "No recommendations returned yet" :
 			                  (recent ? "No recently watched videos yet" : "No results"), 320, 220, C_DIM);
 			if (recent) drawTextCentered(gFSmall, "Videos you play are listed here.", 320, 246, C_DIM);
@@ -7071,6 +7305,22 @@ static void drawHome()
 		gHomeSel = std::max(0, std::min((int)items.size() - 1, gHomeSel));
 		clampListTop(gHomeTop, gHomeSel, (int)items.size(), HOME_VISIBLE);
 		drawCardList(items, gHomeSel, gHomeTop, HOME_LIST_Y, HOME_VISIBLE);
+	}
+	bool homeBusy = homeRefreshBusy();
+	if (gHomePullDragging && gHomePullOffset > 0)
+	{
+		bool armed = gHomePullOffset >= HOME_PULL_TRIGGER;
+		int px = 302, py = 7, pw = 154, ph = 26;
+		fillRoundBorder(px, py, pw, ph, 13, armed ? C_ACCENT : C_PANEL2, C_PANEL);
+		drawTextCentered(gFSmall, armed ? "Release to refresh" : "Pull down to refresh", 320, py + 5,
+		                 armed ? C_ACCENT : C_TEXT);
+	}
+	else if (homeBusy && !gHomeLoading)
+	{
+		int px = 302, py = 7, pw = 154, ph = 26;
+		fillRoundBorder(px, py, pw, ph, 13, C_PANEL2, C_PANEL);
+		drawRefreshSpinner(px + 18, py + 13, 7, 2, btNowMs());
+		drawText(gFSmall, "Refreshing...", px + 32, py + 5, C_ACCENT);
 	}
 	if (gKidsMode)
 	{
@@ -8496,7 +8746,11 @@ static void drawImport()
 	}
 	else if (gProfile.recCount() > 0)
 	{
-		snprintf(buf, sizeof buf, "For You ready: %zu recommended videos", gProfile.recCount());
+		size_t topicsN = gLocalHomeTopics.size();
+		if (topicsN > 0)
+			snprintf(buf, sizeof buf, "For You ready: %zu videos + %zu personal topics", gProfile.recCount(), topicsN);
+		else
+			snprintf(buf, sizeof buf, "For You ready: %zu recommended videos", gProfile.recCount());
 		rline = buf;
 		rc = C_ACCENT;
 	}
@@ -12478,6 +12732,15 @@ static void handleTouchDown(int x, int y)
 	gTouchLastX = x;
 	gTouchDragStartX = x;
 	gTouchDragStartY = y;
+	gHomePullCandidate = false;
+	gHomePullDragging = false;
+	gHomePullOffset = 0;
+	gHomePullStartTop = false;
+	if (gState == ST_HOME && gPinPurpose == PIN_NONE && y >= 42 && y < 424 && !homeRefreshBusy())
+	{
+		gHomePullCandidate = true;
+		gHomePullStartTop = (gHomeTop <= 0);
+	}
 	if (gState == ST_SB_SETTINGS && gKidsCatsOpen && gPinPurpose == PIN_NONE)
 	{
 		for (auto it = gHits.rbegin(); it != gHits.rend(); ++it)
@@ -12570,6 +12833,19 @@ static void handleTouchMove(int x, int y)
 			return;
 		}
 	}
+	if (gState == ST_HOME && gTouchDrag && gTouchHoriz && gHomePullCandidate && gHomePullStartTop)
+	{
+		int dx = x - gTouchDragStartX;
+		int dy = y - gTouchDragStartY;
+		if (dy > 12 && dy * 4 > std::abs(dx) * 5)
+		{
+			gTouchHoriz = false;
+			gHomeChipDragging = false;
+			gHomePullDragging = true;
+			gTouchMoved = true;
+			gTouchHasPending = false;
+		}
+	}
 	if (gTouchHoriz)
 	{
 		int dx = x - gTouchLastX;
@@ -12583,6 +12859,27 @@ static void handleTouchMove(int x, int y)
 		gTouchAccumX = 0;
 		gBottomDirty = true;
 		return;
+	}
+	if (gState == ST_HOME && gTouchDrag && !gTouchHoriz && gHomePullCandidate && gHomePullStartTop)
+	{
+		int dx = x - gTouchDragStartX;
+		int dy = y - gTouchDragStartY;
+		if (!gHomePullDragging)
+		{
+			if (dy > 12 && dy * 4 > std::abs(dx) * 5)
+			{
+				gHomePullDragging = true;
+				gTouchMoved = true;
+				gTouchHasPending = false;
+			}
+		}
+		if (gHomePullDragging)
+		{
+			int raw = std::max(0, dy - 10);
+			gHomePullOffset = std::min(HOME_PULL_MAX, raw * 4 / 5);
+			gBottomDirty = true;
+			return;
+		}
 	}
 	(void)x;
 	int dy = y - gTouchLastY;
@@ -12598,6 +12895,12 @@ static void handleTouchMove(int x, int y)
 
 static void handleTouchUp(int x, int y)
 {
+	bool wasHomePull = gHomePullDragging;
+	int homePullOff = gHomePullOffset;
+	gHomePullCandidate = false;
+	gHomePullDragging = false;
+	gHomePullStartTop = false;
+	gHomePullOffset = 0;
 	if (kidsCategoryDragEnd(true))
 	{
 		gTouchDrag = false;
@@ -12623,6 +12926,18 @@ static void handleTouchUp(int x, int y)
 		gTouchAccumX = 0;
 		gHistSwipeOpenIndex = offset >= HIST_SWIPE_OPEN_MIN_PX ? idx : -1;
 		gBottomDirty = true;
+		return;
+	}
+	if (wasHomePull)
+	{
+		gTouchDrag = false;
+		gTouchHoriz = false;
+		gTouchHasPending = false;
+		gTouchMoved = false;
+		gTouchAccum = 0;
+		gTouchAccumX = 0;
+		gBottomDirty = true;
+		if (homePullOff >= HOME_PULL_TRIGGER) reloadHomeFeed();
 		return;
 	}
 	if (gTouchDrag && gTouchHoriz)
@@ -12657,6 +12972,141 @@ static void handleTouchUp(int x, int y)
 	gTouchMoved = false;
 	gTouchAccum = 0;
 	gTouchAccumX = 0;
+}
+
+// Wired and Bluetooth earbud transport buttons (KEY_PLAYPAUSE / KEY_PLAYCD / KEY_PAUSECD, etc.) arrive as
+// Linux evdev key events from BlueZ's AVRCP uinput device or the headset itself. BananaOS has no MPRIS
+// player, so without this listener earbud pause/play presses would be unhandled. Devices are rescanned
+// periodically because BlueZ creates/removes its uinput node when earbuds connect/disconnect.
+static const char* mediaKeyName(int code)
+{
+	switch (code)
+	{
+	case KEY_PLAYPAUSE: return "play/pause";
+	case KEY_PLAY: return "play";
+	case KEY_PLAYCD: return "play";
+	case KEY_PAUSE: return "pause";
+	case KEY_PAUSECD: return "pause";
+	default: return "";
+	}
+}
+static void handleMediaKeyEvent(int code)
+{
+	const char* name = mediaKeyName(code);
+	if (!*name) return;
+	if (gPinPurpose != PIN_NONE) return;
+	if (gState != ST_PLAYING || !gMediaLoaded)
+	{
+		if (getenv("BT_DEBUG")) btLog("input: media key %s ignored (state=%d)", name, (int)gState);
+		return;
+	}
+	bool before = gPlayer.paused();
+	// Earbuds using BlueZ AVRCP send PLAY/PAUSE depending on their own (sometimes stale) state; treat those
+	// and the standard PLAYPAUSE key as a toggle so a single earbud button press always works.
+	if (code == KEY_PLAYPAUSE || code == KEY_PLAYCD || code == KEY_PAUSECD) gPlayer.togglePause();
+	else if (code == KEY_PLAY)
+	{
+		if (before) gPlayer.setPaused(false);
+	}
+	else if (code == KEY_PAUSE)
+	{
+		if (!before) gPlayer.setPaused(true);
+	}
+	if (gPlayer.paused() != before)
+	{
+		gVideoNeedsRedraw = true;
+		gBottomDirty = true;
+		btLog("input: media key %s -> %s", name, gPlayer.paused() ? "paused" : "playing");
+	}
+	else if (getenv("BT_DEBUG"))
+	{
+		btLog("input: media key %s ignored (already %s)", name, before ? "paused" : "playing");
+	}
+}
+static void closeMediaKeyDevs()
+{
+	for (auto& d : gMediaKeyDevs)
+		if (d.fd >= 0) close(d.fd);
+	gMediaKeyDevs.clear();
+}
+static void scanMediaKeyDevs()
+{
+	DIR* dir = opendir("/dev/input");
+	if (!dir) return;
+	std::unordered_set<std::string> seen;
+	dirent* e;
+	while ((e = readdir(dir)))
+	{
+		if (strncmp(e->d_name, "event", 5) != 0) continue;
+		char* end = nullptr;
+		long num = strtol(e->d_name + 5, &end, 10);
+		if (!end || *end || num < 0) continue;
+		std::string path = std::string("/dev/input/") + e->d_name;
+		struct stat st{};
+		if (stat(path.c_str(), &st) != 0) continue;
+		seen.insert(path);
+		auto it = std::find_if(gMediaKeyDevs.begin(), gMediaKeyDevs.end(),
+		                       [&](const MediaKeyDev& d) { return d.path == path; });
+		if (it == gMediaKeyDevs.end())
+		{
+			int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+			if (fd >= 0)
+			{
+				gMediaKeyDevs.push_back(MediaKeyDev{path, fd, st.st_rdev});
+				btLog("input: media keys watching %s", path.c_str());
+			}
+		}
+		else if (it->rdev != st.st_rdev)
+		{
+			if (it->fd >= 0) close(it->fd);
+			it->rdev = st.st_rdev;
+			it->fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+		}
+	}
+	closedir(dir);
+	for (auto it = gMediaKeyDevs.begin(); it != gMediaKeyDevs.end();)
+	{
+		if (!seen.count(it->path) || it->fd < 0)
+		{
+			if (it->fd >= 0) close(it->fd);
+			it = gMediaKeyDevs.erase(it);
+		}
+		else ++it;
+	}
+}
+static void pollMediaKeys()
+{
+	long long now = btNowMs();
+	if (gMediaKeyScanMs == 0 || now - gMediaKeyScanMs >= 1000)
+	{
+		gMediaKeyScanMs = now;
+		scanMediaKeyDevs();
+	}
+	for (size_t i = 0; i < gMediaKeyDevs.size();)
+	{
+		MediaKeyDev& d = gMediaKeyDevs[i];
+		bool dead = false;
+		for (;;)
+		{
+			struct input_event ev{};
+			ssize_t n = read(d.fd, &ev, sizeof ev);
+			if (n == (ssize_t)sizeof ev)
+			{
+				if (ev.type == EV_KEY && ev.value == 1) handleMediaKeyEvent((int)ev.code);
+				continue;
+			}
+			if (n < 0 && errno == EINTR) continue;
+			if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+			if (n <= 0) dead = true;
+			break;
+		}
+		if (dead)
+		{
+			close(d.fd);
+			gMediaKeyDevs.erase(gMediaKeyDevs.begin() + (long)i);
+		}
+		else i++;
+	}
 }
 
 // ---------- SDL callbacks ----------
@@ -12837,6 +13287,7 @@ int main(int argc, char** argv)
 	syncDownloadList();
 	gDlSeenVersion = gDl.version();
 	gProfile.init(gAppRoot, gStateDir);
+	syncLocalHomeTopics();
 	gKidsFeed.init(gAppRoot, gStateDir);
 	gKidsFeedSeenVer = gKidsFeed.version();
 	gProfileSeenVersion = gProfile.version();
@@ -13105,7 +13556,7 @@ int main(int argc, char** argv)
 	}
 	else if (gAutoStartPage == "home")
 	{
-		if (!gAuth.signedIn()) gHomeTopic = std::max(0, std::min(HOME_TOPIC_COUNT - 1, gAutoTopic));
+		if (!gAuth.signedIn()) gHomeTopic = std::max(0, std::min(std::max(0, homeTabCount() - 1), gAutoTopic));
 		goHome();
 	}
 	else if (gAutoStartPage == "settings")
@@ -13213,10 +13664,54 @@ int main(int argc, char** argv)
 		gExtractor.poll();
 		processExtractor();
 		gPlayer.pump();
+		pollMediaKeys();
+		{
+			bool routeActive = gState == ST_PLAYING ||
+			                   (gState == ST_SB_SETTINGS && gSbReturnState == ST_PLAYING);
+			bool routeWasPaused = gPlayer.paused();
+			bool routeLost = gPlayer.pollAudioRoute(routeActive);
+			if (routeLost && routeActive)
+			{
+				bool wasPlaying = !routeWasPaused && gMediaLoaded && !gPlayer.eofReached();
+				gPlayer.setPaused(true);
+				gVideoNeedsRedraw = true;
+				gBottomDirty = true;
+				if (gShortsMode)
+				{
+					gShortNotice = kRoutePauseNoticeText;
+					gShortNoticeUntil = btNowMs() + 4000;
+					gShortsTopUiDirty = true;
+					gShortsBottomOverlayDirty = true;
+				}
+				if (wasPlaying)
+				{
+					if (!gShortsMode)
+					{
+						gNotice = kRoutePauseNoticeText;
+						gRoutePauseNotice = true;
+					}
+					btLog("app: headphones disconnected - paused playback");
+				}
+				else
+				{
+					btLog("app: headphones disconnected - playback already paused/loading");
+				}
+			}
+		}
+		if (gRoutePauseNotice)
+		{
+			if (gNotice != kRoutePauseNoticeText) gRoutePauseNotice = false;
+			else if (!gPlayer.paused())
+			{
+				gNotice.clear();
+				gRoutePauseNotice = false;
+				gBottomDirty = true;
+			}
+		}
 		processPlayerEvents();
 		if (gState == ST_PLAYING && gMediaLoaded && !gKidsMode && !gOfflinePlayback)
 			gWatch.progress(gPlayer.position(), !gPlayer.paused() && !gPlayer.buffering());
-		gProfile.poll(gState == ST_IMPORT);
+		gProfile.poll(gState == ST_IMPORT, gState == ST_HOME && !gAuth.signedIn() && !gKidsMode);
 		kidsPollFeed();
 		if (!gShortsMode) refreshBrowsePoll();
 		shortsPollServices();
@@ -13528,6 +14023,16 @@ int main(int argc, char** argv)
 				}
 			}
 		}
+		if (gState == ST_HOME && (homeRefreshBusy() || gHomePullDragging))
+		{
+			static long long homeSpinTickMs = 0;
+			long long spinNow = btNowMs();
+			if (spinNow - homeSpinTickMs >= 85)
+			{
+				homeSpinTickMs = spinNow;
+				gBottomDirty = true;
+			}
+		}
 		bool needDraw = gBottomDirty || shortsVideoFrame;
 		if (gState == ST_RESOLVING && now - gLastSpinMs > 120)
 		{
@@ -13640,6 +14145,7 @@ int main(int argc, char** argv)
 		else if (gShortsMode) timeout = 60; // poll feed/prefetch/comment service versions promptly
 		else if (gState == ST_PLAYING && gPlayPage == PP_COMMENTS) timeout = 60;
 		else if (gState == ST_PLAYING) timeout = 100;
+		else if (gState == ST_HOME && (homeRefreshBusy() || gHomePullDragging)) timeout = 80;
 		if (gBottomDirty || needDraw) timeout = 0;
 		if (gShortsMode && gShortsVideoOnBottom && gShortsTopUiDirty) timeout = 0;
 
@@ -13816,6 +14322,7 @@ int main(int argc, char** argv)
 		}
 	}
 	gPlayer.shutdown();
+	closeMediaKeyDevs();
 	touch.stop();
 	SDL_GL_MakeCurrent(gTop, gGl);
 	if (gTopGlOk) topGlShutdown();

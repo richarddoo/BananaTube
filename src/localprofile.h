@@ -27,6 +27,13 @@ struct LocalHistoryInfo
 	std::string channelId;
 };
 
+struct LocalHomeTopic
+{
+	std::string id;
+	std::string name;
+	std::vector<YtItem> items;
+};
+
 class LocalProfileService
 {
 public:
@@ -44,6 +51,7 @@ public:
 	std::vector<YtItem> subscriptionFeed() const;
 	long long subFeedBuiltAt() const;
 	std::vector<YtItem> recommendations() const;
+	std::vector<LocalHomeTopic> homeTopics() const;
 	std::vector<std::string> shortsSeedIds(size_t max) const;
 	size_t subsCount() const;
 	size_t historyCount() const;
@@ -75,13 +83,14 @@ public:
 	bool removeImportedHistory(const std::string& videoId);
 	// Call frequently from the UI loop. Stops the upload server when the Import screen is closed,
 	// reads uploader status/preview files, merges imports, and drives recommendation refreshes.
-	void poll(bool importScreenOpen);
+	void poll(bool importScreenOpen, bool homeBrowsing);
 
 private:
 	bool mergeUploadLocked(const std::string& previewSubs, const std::string& previewHist, const std::string& message);
 	void loadSubsLocked();
 	void loadHistoryLocked();
 	void loadRecsLocked();
+	void loadHomeTopicsLocked();
 	void loadSubFeedLocked();
 	bool saveSubsLocked() const;
 	bool saveHistoryLocked() const;
@@ -97,8 +106,11 @@ private:
 	std::vector<LocalHistoryInfo> hist_;
 	std::vector<YtItem> recs_;
 	std::vector<YtItem> subFeed_;
+	std::vector<LocalHomeTopic> homeTopics_;
 	long long recBuiltAt_ = 0;
 	long long subFeedBuiltAt_ = 0;
+	long long homeTopicsBuiltAt_ = 0;
+	long long recAttemptAt_ = 0;
 	bool recBuilding_ = false;
 	bool recWant_ = false, recWantForce_ = false;
 	std::string recError_;

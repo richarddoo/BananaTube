@@ -160,7 +160,10 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
   hashes verified unchanged); screens that did not visibly change were left as-is. For **0.9.9** the one
   visibly changed README screen was refreshed on the device from a temporary Kids state: `kids-home.png`
   now shows the tiny right-edge arrow on the category strip when more categories remain to the right. No
-  new screenshots were added; the other README screens were unchanged.
+  new screenshots were added; the other README screens were unchanged. For **0.9.10** no repository
+  screenshots were changed; the pull-to-refresh/loading spinner, personalized signed-out topics and
+  headphone-disconnect pause were verified with temporary captures outside the repo and documented in
+  the controls/user guide.
   Landscape screenshots are composed vertically (top screen above bottom screen, 640×960); Shorts
   screenshots are composed in the rotated orientation side by side (left = top panel, right = bottom panel,
   each 480×640, canvas 960×640), showing the **Home** header button on the touchscreen. Signed-out
