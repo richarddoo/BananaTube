@@ -135,9 +135,13 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
   (`startpage=home|search|input|details|channel|url|subs|history|library|playlist|you|settings|...`), query, video, settings `tab=features|account|updates|kids`,
   `uiactions=<ms>:<action>,...` (`tap:x:y`, `swipe:x1:y1:x2:y2`, `button:<name>`, `pin:<digits>`, `pinclear`, `pinback`, `pincancel` for Home strip, Kids mode
   and parent-PIN tests),
-  `more=1` to auto-load one continuation page on list tests, playback actions (`actions=<ms>:refresh|pause|tab1|...`), and updater tests:
+  `more=1` to auto-load one continuation page on list tests, playback actions
+  (`actions=<ms>:refresh|pause|tab1|...`, plus `ui:<action>` to run a `uiactions` tap/swipe/button timed
+  from file-loaded — e.g. `6000:ui:button:right`), and updater tests:
   - `update=download` — when a newer release is available, download and stage it (then inspect `update/`).
   - `update=install` — download, stage, and exit with code 42 so `launch.sh` applies it and restarts.
+- Pure player-screen rules live in `src/player_ui.h` and have host-side unit tests: run
+  `python tests/run_player_ui_tests.py` (it uses zig from `BT_BUILD_DIR`, or zig/g++/clang++ on PATH).
 - `BT_DEBUG=1` adds verbose logs (including `http_stream` range diagnostics; account tokens are never
   logged). `BT_MPV_LOG=info` raises mpv's log level.
 

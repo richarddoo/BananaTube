@@ -873,8 +873,6 @@ static std::string gHintKey;
 static std::string gTopChromeKey;
 static bool gTopOverlayDirty = false;
 static bool gVideoNeedsRedraw = false;
-static bool gQualityMenu = false;
-static int gQualitySel = 0;
 static bool gVideoFill = false;
 static int gSysVol = -1;
 static long long gSysVolUntil = 0;
@@ -1136,6 +1134,34 @@ static int PX(int px)
 {
 	return (int)lround((double)px / gUiScale);
 }
+static bool gPlayerIdle = false;
+static bool gPlayerTouchSwallow = false;
+static long long gPlayerLastInputMs = 0;
+static long long gPlayerIdleRedrawMs = 0;
+static void playerIdleClear()
+{
+	gPlayerIdle = false;
+	gPlayerTouchSwallow = false;
+	gPlayerLastInputMs = 0;
+	gPlayerIdleRedrawMs = 0;
+}
+static void playerIdleReset(long long now)
+{
+	playerIdleClear();
+	gPlayerLastInputMs = now;
+}
+static void playerNoteInput(long long now)
+{
+	if (gState != ST_PLAYING || gShortsMode) return;
+	gPlayerLastInputMs = now;
+	if (gPlayerIdle)
+	{
+		gPlayerIdle = false;
+		gPlayerIdleRedrawMs = 0;
+		gBottomDirty = true;
+		btLog("player: idle wake");
+	}
+}
 static int PXSpan(int startPx, int lengthPx)
 {
 	int a = PX(startPx);
@@ -1165,10 +1191,6 @@ static void drawSpecTextRight(TTF_Font* f, const std::string& s, int rightPx, in
 static int specTextWidthPx(TTF_Font* f, const std::string& s)
 {
 	return (int)lround((double)textWidth(f, s) * gUiScale);
-}
-static int specTextHeightPx(TTF_Font* f)
-{
-	return (int)lround((double)textHeight(f) * gUiScale);
 }
 static SDL_Rect specRect(int x, int y, int w, int h)
 {
@@ -1231,11 +1253,6 @@ static void drawBadgeAt(int centerXPx, int centerYPx, const std::string& label)
 	drawRoundBorderAA(rx, ry, rw, rh, rad, std::max(1, (int)lround(2.0 / gUiScale)), C_P_BADGE_BORDER, C_BG);
 	int tw = textWidth(gFBadge, label), th = textHeight(gFBadge);
 	drawText(gFBadge, label, rx + (rw - tw) / 2, ry + (rh - th) / 2, C_P_BADGE_TEXT);
-}
-static void drawBadgeCorner(int rightPx, int bottomPx, const std::string& label)
-{
-	int wp = badgeWidthPx(label), hp = 28;
-	drawBadgeAt(rightPx - wp / 2 + PX(0), bottomPx - hp / 2, label);
 }
 static void drawBadgeDpadAt(int centerXPx, int centerYPx, bool left)
 {
@@ -1337,13 +1354,7 @@ static std::vector<std::string> wrapText(TTF_Font* f, const std::string& s, int 
 }
 static std::string fmtTime(double t)
 {
-	if (!std::isfinite(t) || t < 0) t = 0;
-	int s = (int)t;
-	int h = s / 3600, m = (s % 3600) / 60, sec = s % 60;
-	char b[32];
-	if (h > 0) snprintf(b, sizeof b, "%d:%02d:%02d", h, m, sec);
-	else snprintf(b, sizeof b, "%d:%02d", m, sec);
-	return b;
+	return playui::formatTime(t);
 }
 static void drawButton(int x, int y, int w, int h, const std::string& label, SDL_Color bg, SDL_Color fg,
                        SDL_Color border, TTF_Font* font, int action, int value = 0)
@@ -1354,20 +1365,6 @@ static void drawButton(int x, int y, int w, int h, const std::string& label, SDL
 	int tw = textWidth(font, shown);
 	int th = textHeight(font);
 	drawText(font, shown, x + (w - tw) / 2, y + (h - th) / 2, fg);
-	addHit(x, y, w, h, action, value);
-}
-static void drawIconLabelButton(int x, int y, int w, int h, BtIcon ic, const std::string& label, SDL_Color bg,
-                                SDL_Color fg, SDL_Color border, TTF_Font* font, int action, int value = 0)
-{
-	int r = h <= 32 ? h / 2 : std::min(12, h / 2);
-	fillRoundBorder(x, y, w, h, r, border, bg);
-	int isz = 16, gap = 6;
-	std::string shown = fitHead(font, label, w - 10 - isz - gap);
-	int tw = textWidth(font, shown), th = textHeight(font);
-	int total = isz + gap + tw;
-	int sx = x + (w - total) / 2;
-	drawIcon(ic, sx, y + (h - isz) / 2, isz, fg);
-	drawText(font, shown, sx + isz + gap, y + (h - th) / 2, fg);
 	addHit(x, y, w, h, action, value);
 }
 static void drawSwitch(int x, int y, int w, int h, bool on)
@@ -1564,6 +1561,7 @@ static void drawShortsFrame();
 static void drawShortsUI();
 static void commentsPollNormal();
 static void drawPlayCommentsPage();
+static void drawMiniPlayer();
 
 static void clearTopScreen();
 static void renderVideo(bool force = false);
@@ -2458,7 +2456,6 @@ static void kidsBlockNormalContent()
 	gMedia = ResolvedMedia{};
 	gPendingSeek = 0;
 	gPlayPage = PP_CONTROLS;
-	gQualityMenu = false;
 	gVideoVolUntil = 0;
 	gOfflinePlayback = false;
 	gOfflineQuality = 0;
@@ -2969,7 +2966,6 @@ static void enforceKidsModeState()
 	gMediaLoaded = false;
 	gMedia = ResolvedMedia{};
 	gPlayPage = PP_CONTROLS;
-	gQualityMenu = false;
 	gOfflinePlayback = false;
 	gOfflineQuality = 0;
 	gOfflineVideoPath.clear();
@@ -3102,21 +3098,6 @@ static void drawSysVolumeOverlay(int pct)
 	fillRoundRect(bx, by, bw, bh, bh / 2, C_PANEL2);
 	int fw = (int)lround(bw * (std::max(0, std::min(100, pct)) / 100.0));
 	if (fw > 0) fillRoundRect(bx, by, std::max(bh, fw), bh, bh / 2, C_ACCENT);
-}
-
-static void drawVideoVolumeIndicator(long long nowMs)
-{
-	if (nowMs >= gVideoVolUntil) return;
-	int pct = (int)lround(gPlayer.volume());
-	fillRoundBorder(160, 370, 320, 52, 12, C_ACCENT_DEEP, C_PANEL);
-	drawText(gFSmall, "Video volume", 176, 377, C_DIM);
-	char b[16];
-	snprintf(b, sizeof b, "%d%%", pct);
-	drawTextRight(gFMed, b, 464, 375, C_ACCENT);
-	int bx = 176, by = 401, bw = 288, bh = 8;
-	fillRoundRect(bx, by, bw, bh, 4, C_PANEL2);
-	int fw = (int)lround(bw * (std::max(0, std::min(150, pct)) / 150.0));
-	if (fw > 0) fillRoundRect(bx, by, std::max(8, fw), bh, 4, C_ACCENT_DEEP);
 }
 
 // ---------- SponsorBlock preferences / UI state ----------
@@ -3356,6 +3337,7 @@ static void sbOpenSettings()
 	gKidsCatClearConfirmUntil = 0;
 	gSbToast.clear();
 	gSbToastUntil = 0;
+	btLog("settings: open from state=%d", (int)gSbReturnState);
 	gBottomDirty = true;
 }
 static void sbCloseSettings()
@@ -3381,6 +3363,7 @@ static void sbCloseSettings()
 	if (gState == ST_HOME && !gHomeLoaded && !gHomeLoading) selectHomeTopic(gHomeTopic, true);
 	gDockFocus = -1;
 	gBottomDirty = true;
+	btLog("settings: close -> state=%d", (int)gState);
 }
 static void sbActivateSel()
 {
@@ -3811,8 +3794,6 @@ static void drawResolving()
 	drawHints({"B: cancel extraction"});
 }
 
-static const int NCOMM_X = 8, NCOMM_Y = 74, NCOMM_W = 624, NCOMM_H = 338;
-
 static std::string ncommCountText(const std::string& raw)
 {
 	if (raw.empty()) return "";
@@ -3847,6 +3828,7 @@ static std::string ncommMetaText(const YtComment& c)
 
 static void drawPlayCommentsPage()
 {
+	drawMiniPlayer();
 	const std::string vid = gMedia.videoId;
 	ShortCommentsSnapshot cs = gShortsComments.snapshot(vid);
 	const int listX = PX(32);
@@ -4104,6 +4086,7 @@ static int playerSpeedIndexOf(double speed)
 static void openPlayerSheet(int row, int col)
 {
 	if (gState != ST_PLAYING) return;
+	playerIdleReset(btNowMs());
 	gPlayerSheetOpen = true;
 	gPlayerSheetRow = std::max(0, std::min(4, row));
 	if (col < 0)
@@ -4121,6 +4104,7 @@ static void closePlayerSheet()
 {
 	if (!gPlayerSheetOpen) return;
 	gPlayerSheetOpen = false;
+	if (gState == ST_PLAYING) playerIdleReset(btNowMs());
 	gBottomDirty = true;
 	btLog("player: options sheet close");
 }
@@ -4622,6 +4606,33 @@ static void drawPlayerUpNextPage()
 		}
 		specHit(32, rowY, 960, 140, HA_CARD, idx);
 	}
+}
+
+static void drawPlayerIdleScreen()
+{
+	gHits.clear();
+	if (getenv("BT_DEBUG")) btLog("player: idle redraw pos=%.2f", gPlayer.position());
+	SDL_Rect full = specRect(0, 0, 1024, 768);
+	fillRect(full.x, full.y, full.w, full.h, C_P_IDLE_BG);
+	SDL_Color idleText{107, 107, 107, 255};
+	std::string vid = gMedia.videoId;
+	std::string title = displayTitleFor(vid, gMedia.title.empty() ? vid : gMedia.title);
+	int fitW = std::max(20, (int)floor(960.0 / gUiScale));
+	drawSpecText(gFPlayerValue, fitHead(gFPlayerValue, title, fitW), 32, 330, idleText);
+	double pos = gPlayer.position();
+	if (!std::isfinite(pos) || pos < 0) pos = 0;
+	double dur = currentDuration();
+	if (!std::isfinite(dur) || dur < 0) dur = 0;
+	bool hasDur = dur > 0;
+	double frac = hasDur ? std::max(0.0, std::min(1.0, pos / dur)) : 0.0;
+	fillSpecRoundRect(32, 362, 960, 4, 2, C_P_PANEL);
+	if (hasDur)
+	{
+		int fw = (int)lround(960.0 * frac);
+		if (fw > 0) fillSpecRoundRect(32, 362, std::max(4, std::min(960, fw)), 4, 2, idleText);
+	}
+	drawSpecText(gFPlayerLabel, fmtTime(pos), 32, 404, idleText);
+	drawSpecTextRight(gFPlayerLabel, hasDur ? fmtTime(dur) : std::string("--:--"), 992, 404, idleText);
 }
 
 static void drawPlaying()
@@ -6328,6 +6339,7 @@ static void playPageSet(int p)
 	if (gPlayerSheetOpen) { gPlayerSheetOpen = false; }
 	if (gPlayPage == PP_RELATED && p != PP_RELATED) gThumbs.releaseSmall(gRen);
 	gPlayPage = p;
+	playerIdleReset(btNowMs());
 	if (p == PP_INFO) gPlayInfoScroll = 0;
 	if (p == PP_RELATED) { gPlayRelSel = 0; gPlayRelTop = 0; }
 	if (p == PP_COMMENTS && !gKidsMode)
@@ -8833,7 +8845,6 @@ static void showOfflineFileError(const DownloadEntry& e, const std::string& msg)
 	gMedia.duration = (double)parseDurationSec(e.duration);
 	gMedia.videoUrl = e.videoPath;
 	gMedia.audioUrl = e.audioPath;
-	gQualityMenu = false;
 	gVideoNeedsRedraw = false;
 	gMediaLoaded = false;
 	gState = ST_ERROR;
@@ -10357,7 +10368,10 @@ static void drawBottom()
 	{
 	case ST_IDLE: drawIdle(); break;
 	case ST_RESOLVING: drawResolving(); break;
-	case ST_PLAYING: drawPlaying(); break;
+	case ST_PLAYING:
+		if (gPlayerIdle) drawPlayerIdleScreen();
+		else drawPlaying();
+		break;
 	case ST_ENDED: drawEnded(); break;
 	case ST_ERROR: drawError(); break;
 	case ST_SB_SETTINGS: drawSBSettings(); break;
@@ -10477,6 +10491,7 @@ static void userSeekAbsolute(double target)
 	gPlayer.seekAbsolute(tgt);
 	if (!gOfflinePlayback) gWatch.seeked(tgt);
 	gBottomDirty = true;
+	btLog("player: seek abs -> %.2f (from %.2f dur=%.2f, undo=%d)", tgt, pos, dur, playui::undoAvailable(gUndoState, now) ? 1 : 0);
 }
 static void userSeekRelative(double delta)
 {
@@ -10569,7 +10584,6 @@ static void openQualityMenu()
 
 static void applyQualityChoice(int q)
 {
-	gQualityMenu = false;
 	gPlayerSheetOpen = false;
 	if (gOfflinePlayback)
 	{
@@ -10601,13 +10615,13 @@ static void triggerPlay()
 	gPlayerSheetOpen = false;
 	gHeadphonePauseMsg = false;
 	playui::clearUndo(gUndoState);
+	playerIdleReset(btNowMs());
 	if (gOfflinePlayback)
 	{
 		if (gState == ST_RESOLVING) return;
 		gNotice.clear();
 		gErrorMsg.clear();
 		gRetryUsed = false;
-		gQualityMenu = false;
 		gVideoVolUntil = 0;
 		gMediaLoaded = false;
 		gPendingSeek = 0;
@@ -10686,7 +10700,6 @@ static void triggerPlay()
 	gPendingSeek = gAutoSeek > 0 ? gAutoSeek : gResumeSeconds;
 	gAutoSeek = 0;
 	gResumeSeconds = 0;
-	gQualityMenu = false;
 	gVideoVolUntil = 0;
 	gMediaLoaded = false;
 	gMedia = ResolvedMedia{};
@@ -10728,10 +10741,10 @@ static void startPlayback(const ResolvedMedia& m, double startPos)
 	btLog("app: resolved in %lld ms; starting playback title_len=%zu dur=%.1f start=%.1f adaptive=%d",
 	      btNowMs() - gResolveStartMs, m.title.size(), m.duration, gPendingSeek, m.audioUrl.empty() ? 0 : 1);
 	gTopArtShown = "#video";
-	gQualityMenu = false;
 	gPlayerSheetOpen = false;
 	gHeadphonePauseMsg = false;
 	playui::clearUndo(gUndoState);
+	playerIdleReset(btNowMs());
 	gThumbs.releaseSmall(gRen);
 	gVideoNeedsRedraw = true;
 	gTopChromeKey.clear();
@@ -10788,7 +10801,6 @@ static void refreshStream(const std::string& why, bool markRetry)
 	gPendingSeek = pos;
 	gRetryUsed = markRetry;
 	gPreflightRetries = 0;
-	gQualityMenu = false;
 	gVideoVolUntil = 0;
 	gPlayer.stop();
 	clearTopScreen();
@@ -10818,10 +10830,10 @@ static void stopPlayback()
 	gPlayer.stop();
 	clearTopScreen();
 	gTopArtShown.clear();
-	gQualityMenu = false;
 	gPlayerSheetOpen = false;
 	gHeadphonePauseMsg = false;
 	playui::clearUndo(gUndoState);
+	playerIdleClear();
 	gThumbs.releaseSmall(gRen);
 	gVideoVolUntil = 0;
 	gMediaLoaded = false;
@@ -10857,10 +10869,10 @@ static void backToIdle()
 	}
 	clearTopScreen();
 	gTopArtShown.clear();
-	gQualityMenu = false;
 	gPlayerSheetOpen = false;
 	gHeadphonePauseMsg = false;
 	playui::clearUndo(gUndoState);
+	playerIdleClear();
 	gThumbs.releaseSmall(gRen);
 	gVideoVolUntil = 0;
 	AppState ret = gPlaybackReturn;
@@ -10990,7 +11002,6 @@ static void shortsStartLocalPlayback(const ShortMediaSnapshot& ms)
 	gMediaLoaded = false;
 	gRetryUsed = false;
 	gVideoNeedsRedraw = true;
-	gQualityMenu = false;
 	gState = ST_PLAYING;
 	if (gPlayer.paused()) gPlayer.setPaused(false);
 	if (!gPlayer.load(ms.videoPath, ms.audioPath))
@@ -11017,7 +11028,6 @@ static void shortsStartStreamPlayback(const ResolvedMedia& m)
 	gMedia = m;
 	gMediaLoaded = false;
 	gVideoNeedsRedraw = true;
-	gQualityMenu = false;
 	gState = ST_PLAYING;
 	if (gPlayer.paused()) gPlayer.setPaused(false);
 	if (!gPlayer.load(m.videoUrl, m.audioUrl))
@@ -11261,7 +11271,6 @@ static void enterShortsMode(const std::string& seedVideoId)
 	gShortsTopUiDirty = true;
 	gShortsBottomOverlayDirty = true;
 	gShortsVideoFrameValid = false;
-	gQualityMenu = false;
 	gSbToast.clear();
 	gSbToastUntil = 0;
 	gRetryUsed = false;
@@ -11831,10 +11840,10 @@ static void failPlayback(const std::string& msg)
 	gPlayer.stop();
 	clearTopScreen();
 	gTopArtShown.clear();
-	gQualityMenu = false;
 	gPlayerSheetOpen = false;
 	gHeadphonePauseMsg = false;
 	playui::clearUndo(gUndoState);
+	playerIdleClear();
 	gThumbs.releaseSmall(gRen);
 	gVideoNeedsRedraw = false;
 	gVideoVolUntil = 0;
@@ -11894,6 +11903,7 @@ static void processPlayerEvents()
 			}
 			gNotice.clear();
 			gBottomDirty = true;
+			playerIdleReset(btNowMs());
 			btLog("app: file loaded after %lld ms (duration=%.1f)", btNowMs() - gResolveStartMs, gPlayer.duration());
 			if (gBench) logBench("loaded");
 		}
@@ -12144,6 +12154,7 @@ static void activateDockFocus()
 static void pressButton(int b)
 {
 	if (b == LB_SELECT) { gQuit = true; return; }
+	if (gState == ST_PLAYING && !gShortsMode) playerNoteInput(btNowMs());
 	if (gPinPurpose != PIN_NONE)
 	{
 		pinPressButton(b);
@@ -13265,6 +13276,16 @@ static void handleTouchDown(int x, int y)
 	gTouchLastX = x;
 	gTouchDragStartX = x;
 	gTouchDragStartY = y;
+	if (gState == ST_PLAYING && !gShortsMode)
+	{
+		if (gPlayerIdle)
+		{
+			playerNoteInput(btNowMs());
+			gPlayerTouchSwallow = true;
+			return;
+		}
+		playerNoteInput(btNowMs());
+	}
 	gHomePullCandidate = false;
 	gHomePullDragging = false;
 	gHomePullOffset = 0;
@@ -13331,6 +13352,7 @@ static void handleTouchDown(int x, int y)
 
 static void handleTouchMove(int x, int y)
 {
+	if (gPlayerTouchSwallow) return;
 	if (!gTouchDrag) return;
 	if (kidsCategoryDragMove(x, y)) return;
 	if (gState == ST_HISTORY && gTouchPending.action == HA_CARD && !gHistClearDialogOpen && gHistMenuIndex < 0)
@@ -13428,6 +13450,11 @@ static void handleTouchMove(int x, int y)
 
 static void handleTouchUp(int x, int y)
 {
+	if (gPlayerTouchSwallow)
+	{
+		gPlayerTouchSwallow = false;
+		return;
+	}
 	bool wasHomePull = gHomePullDragging;
 	int homePullOff = gHomePullOffset;
 	gHomePullCandidate = false;
@@ -13528,6 +13555,7 @@ static void handleMediaKeyEvent(int code)
 	const char* name = mediaKeyName(code);
 	if (!*name) return;
 	if (gPinPurpose != PIN_NONE) return;
+	if (gState == ST_PLAYING && !gShortsMode) playerNoteInput(btNowMs());
 	if (gState != ST_PLAYING || !gMediaLoaded)
 	{
 		if (getenv("BT_DEBUG")) btLog("input: media key %s ignored (state=%d)", name, (int)gState);
@@ -14234,11 +14262,13 @@ int main(int argc, char** argv)
 				if (wasPlaying)
 				{
 					if (!gShortsMode) gHeadphonePauseMsg = true;
-					btLog("app: headphones disconnected - paused playback");
+					btLog("app: headphones disconnected - paused playback at pos=%.2f (route_lost=%d)",
+					      gPlayer.position(), routeLost ? 1 : 0);
 				}
 				else
 				{
-					btLog("app: headphones disconnected - playback already paused/loading");
+					btLog("app: headphones disconnected - playback already paused/loading at pos=%.2f (route_lost=%d)",
+					      gPlayer.position(), routeLost ? 1 : 0);
 				}
 			}
 		}
@@ -14258,6 +14288,24 @@ int main(int argc, char** argv)
 		enforceKidsModeState();
 
 		long long now = btNowMs();
+		{
+			bool idleEligible = playui::idleEligible(gState == ST_PLAYING && !gShortsMode, gPlayPage == PP_CONTROLS,
+			                                        gMediaLoaded, gPlayer.paused(), gPlayer.buffering(),
+			                                        gPlayer.eofReached(), gPlayerSheetOpen);
+			if (gPlayerIdle && !idleEligible)
+			{
+				gPlayerIdle = false;
+				gPlayerIdleRedrawMs = 0;
+				gBottomDirty = true;
+			}
+			if (!gPlayerIdle && playui::idleDue(idleEligible, gPlayerLastInputMs, now, 8000))
+			{
+				gPlayerIdle = true;
+				gPlayerIdleRedrawMs = 0;
+				gBottomDirty = true;
+				btLog("player: idle screen");
+			}
+		}
 		if (now - gLidTickMs >= 250)
 		{
 			gLidTickMs = now;
@@ -14438,7 +14486,8 @@ int main(int argc, char** argv)
 				if (!gCurrentVideoId.empty() && gSb.currentVideoId() == gCurrentVideoId)
 					sbApplyServiceResult(gCurrentVideoId);
 			}
-			if (gState == ST_PLAYING && gMediaLoaded && gAutoLoadedAtMs > 0 && !gAutoActions.empty())
+			if ((gState == ST_PLAYING || (gState == ST_SB_SETTINGS && gSbReturnState == ST_PLAYING)) &&
+			    gMediaLoaded && gAutoLoadedAtMs > 0 && !gAutoActions.empty())
 			{
 				long long rel = now - gAutoLoadedAtMs;
 				for (size_t i = 0; i < gAutoActions.size(); i++)
@@ -14489,6 +14538,7 @@ int main(int argc, char** argv)
 					else if (a == "save") toggleSaveCurrent();
 					else if (a == "home") { gState = ST_HOME; gBottomDirty = true; }
 					else if (a == "back") { stopPlayback(); }
+					else if (a.compare(0, 3, "ui:") == 0) autoUiRun(a.substr(3));
 				}
 			}
 			if (gState == ST_PLAYING && gMediaLoaded && !gOfflinePlayback)
@@ -14597,7 +14647,18 @@ int main(int argc, char** argv)
 				gLastBenchMs = now;
 				logBench("periodic");
 			}
-			if (gShortsMode)
+			if (gPlayerIdle)
+			{
+				// Idle screen redraws at most once per second and ignores unrelated dirty flags.
+				bool due = gPlayerIdleRedrawMs == 0 || now - gPlayerIdleRedrawMs >= 1000;
+				if (due)
+				{
+					gPlayerIdleRedrawMs = now;
+					needDraw = true;
+				}
+				else needDraw = false;
+			}
+			else if (gShortsMode)
 			{
 				if (gPlayer.buffering() != gLastBuffering || gPlayer.paused() != gLastPaused ||
 				    gPlayer.seeking() != gLastSeeking)
@@ -14697,7 +14758,13 @@ int main(int argc, char** argv)
 		else if (gState == ST_PLAYING && gPlayPage == PP_COMMENTS) timeout = 60;
 		else if (gState == ST_PLAYING) timeout = 100;
 		else if (gState == ST_HOME && (homeRefreshBusy() || gHomePullDragging)) timeout = 80;
-		if (gBottomDirty || needDraw) timeout = 0;
+		if (needDraw || (gBottomDirty && !(gState == ST_PLAYING && gPlayerIdle))) timeout = 0;
+		if (gState == ST_PLAYING && gPlayerIdle && !needDraw)
+		{
+			long long wait = 1000 - (now - gPlayerIdleRedrawMs);
+			if (wait < 1) wait = 1;
+			if (wait < timeout) timeout = (int)wait;
+		}
 		if (gShortsMode && gShortsVideoOnBottom && gShortsTopUiDirty) timeout = 0;
 
 		SDL_Event ev;

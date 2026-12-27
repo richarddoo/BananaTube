@@ -2,11 +2,12 @@
 
 BananaTube is a dual-screen YouTube client for the **Anbernic RG DS Plus** on **BananaOS**. The top panel is
 for artwork and video; the bottom touchscreen holds the controls. Every screen works with both the buttons
-and touch, and the hint bar always shows the active controls:
+and touch:
 
 - While **browsing**, instructions sit in the footer of the **top screen**.
-- While **a video is playing**, the top screen is clean video only and the player hints move to the bottom of
-  the **bottom screen**.
+- While **a video is playing**, the top screen is clean video only and the bottom player shows compact
+  button badges on its controls instead of a hint footer. After 8 seconds of playback with no input on the
+  Player tab, the bottom screen switches to a dim idle view; the first touch only wakes it.
 
 New here? Start with [INSTALL.md](INSTALL.md). Updating is covered in [UPDATES.md](UPDATES.md).
 
@@ -185,9 +186,9 @@ Turn it on under **Settings › Kids** (see [Settings › Kids tab](#kids-tab)).
 - **Search** is a parent switch. When allowed, the Search box and **X** open a kids-only search: only videos
   from the trusted kids channels for the current level are shown, and URLs / video IDs cannot be opened.
   When turned off, the Search box disappears and **X** does nothing.
-- **Hidden / locked features:** Shorts, Subscriptions, Channel pages, the Related videos tab, Comments,
+- **Hidden / locked features:** Shorts, Subscriptions, Channel pages, the Up next tab, Comments,
   Likes/Saves, the local Library, watch History, account/sign-in screens and DeArrow/Return YouTube Dislike
-  extras are hidden or blocked. Playback shows only **Controls** and **Info** tabs. SponsorBlock skipping,
+  extras are hidden or blocked. Playback shows only **Player** and **Info** tabs. SponsorBlock skipping,
   quality, audio-only, speed and volume controls still work.
 - **No normal history side effects:** Kids playback is never added to local `history.tsv` and is never sent
   to YouTube watch history, even if an account is signed in. Instead a small separate local Kids activity
@@ -239,49 +240,72 @@ Search uses BananaTube's yellow rounded keyboard with the same layout as BananaO
 
 ## Player
 
-The player has four bottom-screen tabs: **Controls**, **Info**, **Related** and **Comments**. Press **R** to
-cycle Controls → Info → Related → Comments, tap the tabs on screen, or use **Left/Right** on the
-Info/Related/Comments pages.
+The player has four bottom-screen tabs: **Player**, **Up next**, **Comments** and **Info**. Press **R** to
+cycle Player → Up next → Comments → Info, tap the tabs in the bottom navigation bar, or use **Left/Right**
+on the Up next/Comments/Info pages.
 
-### Controls tab
+### Player tab
+
+The Player tab shows the video title and channel, a close button, the seek bar with elapsed/duration time,
+**−30 / −10 / play-pause / +10 / +30** controls, and four quick tiles: **Quality**, **Speed**, **Audio only**
+and **Picture, volume** (**More**). Small button badges on the controls and tiles show the matching
+handheld shortcut (for example **A** on play/pause, **B** on close, **Y** on Quality, **L** on Audio only),
+replacing the old hint footer. The play/pause icon always reflects the real playback state.
 
 | Control | Button / touch |
 |---|---|
-| Pause / resume | **A** or **START**, or the Pause/Play button |
-| Stop and return | **B** or the Stop button |
-| Seek −10 s / +10 s | **Left / Right** (touch buttons also available) |
-| Seek −30 s / +30 s | **L2 / R2** |
-| Scrub | Touch or drag the progress bar |
-| **Video volume** | **Volume -** / **Volume +** buttons (or the touch bar) adjust playback volume; a compact **Video volume** overlay appears. This is separate from the handheld's **Device volume**. |
-| Speed | **Speed** button cycles 0.75× → 1× → 1.25× → 1.5× → 2× |
-| Quality | **Y** or the Quality button opens the menu: **360p** (faster, saves data/CPU) or **480p** (sharper). Choosing reloads the stream at the current position. |
-| Audio-only | **L** during playback, or the Audio-only/Show video button: disables the video decoder and shows a clean dark top screen while audio keeps playing |
-| **Fit / Fill** | Tap **Fit** or **Fill** on the Controls page. **Fit** (default for every new video) keeps the video's sides at the left/right screen edges and shows the whole frame; 4:3 videos fill the 4:3 top screen naturally, while wider videos letterbox. **Fill** zooms the video until its top and bottom reach the top/bottom screen edges and crops the sides to remove the black bars. Works with any video ratio; changing quality or refreshing the same video keeps your chosen mode. |
-| Undo a SponsorBlock skip | **X** jumps back to the start of the most recently skipped segment |
-| Switch player tab | **R** cycles Controls / Info / Related / Comments, or touch the tabs |
-| Settings | **L3** or the Settings button |
+| Pause / resume | **A** or **START**, or the yellow play/pause circle / mini-player play button |
+| Close video and return | **B** or the top-right **X** button |
+| Seek −10 s / +10 s | **Left / Right**, or the −10 / +10 circles |
+| Seek −30 s / +30 s | **L2 / R2**, or the −30 / +30 controls |
+| Scrub | Touch or drag the progress bar; seeks clamp at 0:00 and at the video end |
+| Quality | **Y** or the **Quality** tile opens **Options** on the Quality row: **360p** (faster, saves data/CPU), **480p** or **720p** (sharpest, most CPU/data). Choosing reloads the stream at the current position. |
+| Speed | The **Speed** tile opens **Options** on the Speed row: 0.75×, 1×, 1.25×, 1.5× or 2× |
+| **Fit / Fill** | The **Picture, volume** (**More**) tile opens **Options** on the Picture row: **Fit** (default; keeps the whole frame, letterboxing wider videos) or **Fill** (zooms to remove black bars, cropping the sides). Works for any video ratio; changing quality or refreshing keeps the chosen mode. |
+| **Video volume** | In **Options**, use **Volume −** / **Volume +** (5% steps) or the bar/percentage readout. This is mpv video volume (0–150%), separate from the handheld's **Device volume**. |
+| Audio-only | **L** during playback, or the **Audio only** tile: disables video decoding and shows a clean dark top screen while audio keeps playing |
+| Undo | **X** or the **Undo skip** pill jumps back to the position before the last seek or SponsorBlock skip |
+| Options sheet | **More** / **Quality** / **Speed** tiles open the same **Options** sheet: 60% dimmed background, **Options** header, **Quit app** (**SELECT**), **App settings** (**L3**, also tappable), **Done**, and rows for Quality, Speed, Picture and Volume. D-pad moves focus with a white outline, **A** selects/changes, **B** closes the sheet without stopping playback. |
+| Switch player tab | **R** cycles Player / Up next / Comments / Info, or tap the bottom tabs |
+| Settings | **L3** |
 
-While playing, the hint bar at the bottom of the lower screen lists the main player controls. The top
-screen stays free of UI while video is playing. When the video ends you get a **Finished** screen; **A/Y/START**
-replays, **B/X** returns.
+While playing, the top screen stays free of UI. When the video ends you get a **Finished** screen;
+**A/Y/START** replays, **B/X** returns.
+
+**Messages:** the slot under the transport controls shows one message at a time. A headphone disconnect
+takes priority and shows **Headphones unplugged. Press A to resume.** in yellow; it clears when you resume
+or seek. Otherwise an **Undo skip** pill (with **X** badge) appears for 5 seconds after a seek or
+SponsorBlock skip, and disappears when used or when the 5 seconds expire.
 
 **Headphones:** if wired earphones are unplugged or Bluetooth headphones disconnect, playback pauses
-automatically (video, audio-only/music and Shorts) and shows **Paused - headphones disconnected**.
-The audio route is refreshed before you resume with **A/START** or Play. Plugging in wired earphones or
-connecting Bluetooth headphones while playing moves the sound to them without pausing.
+automatically (video, audio-only/music and Shorts) and the play icon switches to Play. The audio route is
+refreshed before you resume with **A/START** or the play button. Plugging in wired earphones or connecting
+Bluetooth headphones while playing moves the sound to them without pausing.
+
+**Idle screen:** after 8 seconds of playback on the Player tab with no touch or button input, the lower
+screen switches to a near-black (#070707) idle view showing a dim title, thin progress bar and time. It
+never appears while paused, buffering, when the video has ended, while the Options sheet is open, or on
+another tab. The first touch only wakes the controls (it does not press anything); physical buttons wake
+and act immediately. The idle view redraws at most once per second.
+
+### Up next, Comments and Info tabs
+
+These three tabs share a compact **mini player** at the top: a yellow play/pause circle on the left,
+the title and elapsed / duration time, and a thin progress bar across the panel. Tap the circle to
+pause/resume or use **A/START**. **B** returns to the Player tab; **Y** opens Options; **X** undoes the
+last skip/seek; **L** toggles audio-only; **L3** opens Settings; **R** or the bottom tabs switch tabs.
 
 ### Info tab
 
-Shows the video title (with DeArrow title if available), channel, views/age, Return YouTube Dislike counts
-and rating, and the description. **Up/Down** scrolls the description; **A/START** toggles pause; **L**
-toggles audio-only; **Y** opens Quality; **X** undoes the last SponsorBlock skip; **Left** returns to
-Controls; **Right** opens Related; **R** cycles to the next tab; **B** returns to Controls.
+Shows channel, views/published date, Return YouTube Dislike counts and rating, and the description.
+**Up/Down** scrolls the description; **A/START** toggles pause; **Left/Right** switch tabs.
 
-### Related tab
+### Up next tab
 
-A list of related videos from the same video's page. **Up/Down** selects, **A** opens the related video's
-**Details** page (leaving playback), **B** returns to Controls, **Left/Right** switch to Controls/Comments,
-**R** cycles to the next tab, **Y** opens Quality, **L** toggles audio-only, **X** undoes a skip.
+A list of related videos from the same video's page: three rows at a time, each with thumbnail, title,
+channel and duration. **Up/Down** selects, **A** or tapping a row opens that video's **Details** page
+(leaving playback); **B** returns to the Player tab. Thumbnails are loaded only while Up next is open and
+freed when you leave the tab.
 
 ### Comments tab
 
@@ -301,14 +325,15 @@ fetched for comments you never open, keeping data use light.
 | **Tap View N replies** | Fetch and show replies for that comment (tap again for more replies) |
 | **Tap Load more comments** / auto at bottom | Fetch the next page of top-level comments |
 | **A / START** | Pause / resume the video |
-| **Left / Right / R** | Related / Controls / next tab |
-| **B** | Back to Controls |
-| **Y / X / L / L3** | Quality menu / undo SponsorBlock skip / audio-only / Settings |
+| **Left / Right / R** | Switch tabs (Player / Up next / Comments / Info) |
+| **B** | Back to the Player tab |
+| **Y / X / L / L3** | Options sheet / undo last skip or seek / audio-only / Settings |
 
 ### Volume indicators
 
-- **Video volume** — mpv playback volume (0–150%), controlled with the **Volume -** / **Volume +** buttons; shown as a compact card near the bottom of the player.
-- **Device volume** — the handheld's physical volume keys; shown as a larger device-volume overlay fed by
+- **Video volume** — mpv playback volume (0–150%), controlled in the **Options** sheet with **Volume −** /
+  **Volume +** and shown there as a bar and percentage.
+- **Device volume** — the handheld's physical volume keys; shown as the system device-volume overlay fed by
   BananaOS (`/run/banana/osd`). It is separate from video volume.
 
 ### Quality and performance
@@ -510,11 +535,13 @@ You shows History, Library, Settings and the Import button.
 
 ## On-screen messages and overlays
 
-- A small **"Skipped …"** toast appears when SponsorBlock skips a segment; **X** undoes it and jumps back.
+- SponsorBlock skips and seeks offer an **Undo skip** pill in the Player tab's message slot for 5 seconds;
+  **X** or tapping the pill undoes it and jumps back to the previous position. The yellow headphone-unplugged
+  message has priority over the pill.
 - Quality changes, audio-only toggles, pause after wake and extraction errors show a short message on the
   player or a dialog (e.g. **Resolving…**, **Stream URL expired or denied** with **Y** retry).
-- Pressing the handheld's volume keys shows the **Device volume** card; changing video volume shows the
-  compact **Video volume** card. They are independent.
+- Pressing the handheld's volume keys shows the **Device volume** card; video volume is adjusted and shown
+  in the **Options** sheet (bar + percentage). They are independent.
 - While a video or Short is playing, closing the lid turns off the panels but audio continues; BananaTube
   temporarily disables BananaOS lid sleep and restores it when playback stops or the app exits. Opening
   the lid again relights both panels and redraws the video and controls. When the device actually sleeps

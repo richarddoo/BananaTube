@@ -172,12 +172,16 @@ bool Player::pollAudioRoute(bool active)
 		// Unplugging wired earphones or losing Bluetooth headphones switches the ALSA route away
 		// from the disappeared device. Pause before reopening the output so sound never briefly
 		// continues on the speakers.
+		double posBefore = pos, mpvPos = 0;
+		bool haveMpvPos = mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &mpvPos) >= 0;
+		bool wasPaused = pausedFlag;
 		if (!pausedFlag)
 		{
 			mpv_set_property_string(mpv, "pause", "yes");
 			pausedFlag = true;
 		}
-		btLog("mpv: headphones disconnected (%s -> %s) - pausing playback", audioRouteKind(oldSig), kind);
+		btLog("mpv: headphones disconnected (%s -> %s) at pos=%.3f mpv_pos=%s%.3f paused=%d - pausing playback",
+		      audioRouteKind(oldSig), kind, posBefore, haveMpvPos ? "" : "?", haveMpvPos ? mpvPos : 0.0, wasPaused ? 1 : 0);
 	}
 	long long t0 = btNowMs();
 	if (reloadAudioOutput())
@@ -373,6 +377,14 @@ bool Player::load(const std::string& videoUrl, const std::string& audioUrl)
 void Player::setPaused(bool p)
 {
 	if (!mpv) return;
+	bool changed = (pausedFlag != p);
+	if (changed)
+	{
+		double mpvPos = 0;
+		bool haveMpvPos = mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &mpvPos) >= 0;
+		btLog("mpv: %s at pos=%.3f mpv_pos=%s%.3f", p ? "pause" : "resume", pos, haveMpvPos ? "" : "?",
+		      haveMpvPos ? mpvPos : 0.0);
+	}
 	mpv_set_property_string(mpv, "pause", p ? "yes" : "no");
 	pausedFlag = p;
 }
@@ -442,7 +454,16 @@ void Player::pump()
 			auto* p = (mpv_event_property*)ev->data;
 			if (!p || !p->name || !p->data) break;
 			if (strcmp(p->name, "time-pos") == 0 && p->format == MPV_FORMAT_DOUBLE)
-				pos = *(double*)p->data;
+			{
+				double newPos = *(double*)p->data;
+				if (std::isfinite(newPos))
+				{
+					if (pos > 0.05 && newPos < pos - 0.02 && !seekingFlag)
+						btLog("mpv: time-pos moved backward %.3f -> %.3f (delta %+.3f, paused=%d, cache=%d)",
+						      pos, newPos, newPos - pos, pausedFlag ? 1 : 0, pausedForCache ? 1 : 0);
+					pos = newPos;
+				}
+			}
 			else if (strcmp(p->name, "duration") == 0 && p->format == MPV_FORMAT_DOUBLE)
 				dur = *(double*)p->data;
 			else if (strcmp(p->name, "pause") == 0 && p->format == MPV_FORMAT_FLAG)

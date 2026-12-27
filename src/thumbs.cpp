@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <dirent.h>
@@ -728,9 +729,11 @@ void Thumbs::releaseSmall(SDL_Renderer* ren)
 		                           [](const Job& j) { return j.wantSmall && !j.avatar; }),
 		            jobs_.end());
 	}
+	int released = 0;
 	for (auto& kv : entries_)
 	{
 		if (kv.first.size() >= 3 && kv.first.compare(0, 3, "av:") == 0) continue;
+		if (kv.second.smallTex || kv.second.small.ok()) released++;
 		if (kv.second.smallTex)
 		{
 			if (ren) SDL_DestroyTexture(kv.second.smallTex);
@@ -742,4 +745,5 @@ void Thumbs::releaseSmall(SDL_Renderer* ren)
 	smallPending_.clear();
 	smallFailed_.clear();
 	version_++;
+	if (getenv("BT_DEBUG")) btLog("thumbs: released small thumbnails (%d entries)", released);
 }
