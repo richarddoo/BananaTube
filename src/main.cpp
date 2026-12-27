@@ -38,6 +38,7 @@
 #include "lidsleep.h"
 #include "localprofile.h"
 #include "player.h"
+#include "player_ui.h"
 #include "shorts.h"
 #include "sha256.h"
 #include "sponsorblock.h"
@@ -890,8 +891,24 @@ static int qualityIndex(int q) { return q >= 720 ? 2 : (q >= 480 ? 1 : 0); }
 static int qualityFromIndex(int i) { return i <= 0 ? 360 : (i == 1 ? 480 : 720); }
 static int qualityClamp(int q) { return q >= 720 ? 720 : (q >= 480 ? 480 : 360); }
 static std::string gNotice, gErrorMsg, gCanonical;
-static bool gRoutePauseNotice = false;
-static const char* const kRoutePauseNoticeText = "Paused - headphones disconnected";
+static bool gHeadphonePauseMsg = false;
+static const char* const kRoutePauseNoticeText = "Headphones unplugged. Press A to resume.";
+static playui::UndoState gUndoState;
+static bool gPlayerSheetOpen = false;
+static int gPlayerSheetRow = 1, gPlayerSheetCol = 0;
+// Sheet rows: 0 header (Quit app, App settings, Done), 1 Quality, 2 Speed, 3 Picture, 4 Volume.
+static int playerSheetCols(int row)
+{
+	switch (row)
+	{
+	case 0: return 3;
+	case 1: return 3;
+	case 2: return 5;
+	case 3: return 2;
+	case 4: return 2;
+	default: return 1;
+	}
+}
 static long long gStateStartMs = 0;
 static ResolvedMedia gMedia;
 static double gPendingSeek = 0;
@@ -981,7 +998,10 @@ enum HitAction {
 	HA_OPEN_LIBRARY, HA_ACCOUNT_PRIMARY, HA_LIB_REFRESH,
 	HA_DOCK_HOME, HA_DOCK_SHORTS, HA_DOCK_SUBS, HA_DOCK_YOU,
 	HA_YOU_HISTORY, HA_YOU_LIBRARY, HA_YOU_SETTINGS, HA_YOU_SIGNIN,
-	HA_QUALITY_OPEN, HA_QUALITY_OPT, HA_QUALITY_CLOSE, HA_PLAYER_MORE,
+	HA_QUALITY_OPEN, HA_QUALITY_OPT, HA_QUALITY_CLOSE, HA_PLAYER_MORE, HA_PLAYER_SPEED,
+	HA_SHEET_OPEN_QUALITY, HA_SHEET_OPEN_SPEED, HA_SHEET_OPEN_MORE, HA_SHEET_DONE, HA_SHEET_BACKDROP,
+	HA_SHEET_QUIT, HA_SHEET_SETTINGS, HA_SHEET_QUALITY, HA_SHEET_SPEED, HA_SHEET_PICTURE,
+	HA_SHEET_VOL_DOWN, HA_SHEET_VOL_UP, HA_UNDO_SKIP,
 	HA_UPDATE_CHECK, HA_UPDATE_INSTALL, HA_UPDATE_RESTART,
 	HA_LIST_MORE,
 	HA_SHORTS_ENTER, HA_SHORTS_EXIT, HA_SHORTS_HOME, HA_SHORTS_PREV, HA_SHORTS_NEXT, HA_SHORTS_PAUSE, HA_SHORTS_COMMENTS,
@@ -1178,6 +1198,16 @@ static void drawSpecTextCenteredMid(TTF_Font* f, const std::string& s, int cxPx,
 {
 	if (!f || s.empty()) return;
 	drawText(f, s, PX(cxPx) - textWidth(f, s) / 2, PX(cyPx) - textHeight(f) / 2, c);
+}
+static void drawSpecTextLeftMid(TTF_Font* f, const std::string& s, int leftPx, int cyPx, SDL_Color c)
+{
+	if (!f || s.empty()) return;
+	drawText(f, s, PX(leftPx), PX(cyPx) - textHeight(f) / 2, c);
+}
+static void drawSpecTextRightMid(TTF_Font* f, const std::string& s, int rightPx, int cyPx, SDL_Color c)
+{
+	if (!f || s.empty()) return;
+	drawText(f, s, PX(rightPx) - textWidth(f, s), PX(cyPx) - textHeight(f) / 2, c);
 }
 static void drawSpecIconCentered(BtIcon ic, int cxPx, int cyPx, int sizePx, SDL_Color c)
 {
@@ -1513,6 +1543,7 @@ static const std::vector<YtItem>& homeItems();
 static int homeTabCount();
 static std::string homeTabName(int idx);
 static void applyQualityChoice(int q);
+static void setVideoFillMode(bool on);
 static void openQualityMenu();
 static void adjustVideoVolume(int delta);
 static void drawTopBlank();
@@ -3602,14 +3633,34 @@ static void drawUpdateTab()
 static void sbDoUndo()
 {
 	if (gState != ST_PLAYING) return;
-	double target = 0;
-	std::string toast;
-	if (gSbSkip.undo(target, toast))
+	long long now = btNowMs();
+	double prev = 0;
+	bool wasSponsorSkip = false;
+	if (!playui::takeUndo(gUndoState, prev, wasSponsorSkip, now))
 	{
-		bool ok = gPlayer.seekAbsolute(target);
-		sbToastSet(toast, 4000);
-		btLog("sb: undo -> seek %.2f ok=%d", target, ok ? 1 : 0);
+		if (getenv("BT_DEBUG")) btLog("player: undo unavailable");
+		return;
 	}
+	gHeadphonePauseMsg = false;
+	double target = prev;
+	if (wasSponsorSkip)
+	{
+		double sbTarget = 0;
+		std::string toast;
+		if (gSbSkip.undo(sbTarget, toast))
+		{
+			target = sbTarget;
+			btLog("sb: undo -> replay segment");
+		}
+	}
+	target = playui::clampSeekTarget(target, currentDuration());
+	gSbSkip.onUserSeek(target, now);
+	gSbToast.clear();
+	gSbToastUntil = 0;
+	bool ok = gPlayer.seekAbsolute(target);
+	if (!gOfflinePlayback) gWatch.seeked(target);
+	gBottomDirty = true;
+	btLog("player: undo -> seek %.2f ok=%d", target, ok ? 1 : 0);
 }
 static void drawSBSettings()
 {
@@ -4013,40 +4064,254 @@ static void drawPlayCommentsPage()
 	}
 }
 
-static void drawQualityMenu()
-{
-	addHit(0, 0, 640, 480, HA_QUALITY_CLOSE);
-	int x = 110, y = 80, w = 420, h = 316;
-	fillRoundBorder(x, y, w, h, 18, C_PANEL2, C_PANEL);
-	drawText(gFBig, "Video quality", x + 22, y + 14, C_TEXT);
-	drawTextRight(gFSmall, "Reloads at the current position", x + w - 22, y + 22, C_DIM);
-	struct QOpt { int q; const char* title; const char* sub; };
-	const QOpt opts[3] = {
-		{360, "360p", "Faster - saves data and CPU"},
-		{480, "480p", "Balanced - default"},
-		{720, "720p", "Sharpest - more CPU and data"},
-	};
-	for (int i = 0; i < 3; i++)
-	{
-		int q = opts[i].q;
-		bool cur = gQuality == q;
-		bool sel = gQualitySel == i;
-		int rx = x + 16, ry = y + 52 + i * 72, rw = w - 32;
-		fillRoundBorder(rx, ry, rw, 64, 12, sel ? C_ACCENT : C_PANEL2, sel ? C_PANEL2 : C_PANEL);
-		drawText(gFBig, opts[i].title, rx + 16, ry + 8, sel ? C_ACCENT : C_TEXT);
-		drawText(gFSmall, opts[i].sub, rx + 86, ry + 14, C_DIM);
-		if (cur)
-		{
-			drawTextRight(gFSmall, "Current", rx + rw - 38, ry + 23, C_ACCENT);
-			drawIcon(IC_CHECK, rx + rw - 32, ry + 22, 18, C_ACCENT);
-		}
-		else drawTextRight(gFSmall, "Tap / A", rx + rw - 16, ry + 23, C_DIM);
-		addHit(rx, ry, rw, 64, HA_QUALITY_OPT, q);
-	}
-	drawTextCentered(gFSmall, "D-pad: choose   A: apply   B: close", 320, y + h - 26, C_DIM);
-}
-
 static const double kPlayerSpeeds[5] = {0.75, 1.0, 1.25, 1.5, 2.0};
+static const char* const kPlayerSpeedLabels[5] = {"0.75x", "1x", "1.25x", "1.5x", "2x"};
+static const int kPlayerQualityOptions[3] = {360, 480, 720};
+static const char* const kPlayerQualityLabels[3] = {"360p", "480p", "720p"};
+
+static void playerSetSpeedIndex(int idx)
+{
+	if (idx < 0 || idx >= 5) return;
+	gPlayer.setSpeed(kPlayerSpeeds[idx]);
+	gBottomDirty = true;
+	btLog("player: speed %.2f", kPlayerSpeeds[idx]);
+}
+static int playerSpeedIndexOf(double speed)
+{
+	int best = 0;
+	double bestDiff = 1e9;
+	for (int i = 0; i < 5; i++)
+	{
+		double d = std::fabs(speed - kPlayerSpeeds[i]);
+		if (d < bestDiff) { bestDiff = d; best = i; }
+	}
+	return best;
+}
+static void openPlayerSheet(int row, int col)
+{
+	if (gState != ST_PLAYING) return;
+	gPlayerSheetOpen = true;
+	gPlayerSheetRow = std::max(0, std::min(4, row));
+	if (col < 0)
+	{
+		if (gPlayerSheetRow == 1) col = qualityIndex(gOfflinePlayback ? (gOfflineQuality > 0 ? gOfflineQuality : 360) : gQuality);
+		else if (gPlayerSheetRow == 2) col = playerSpeedIndexOf(gPlayer.speed());
+		else if (gPlayerSheetRow == 3) col = gVideoFill ? 1 : 0;
+		else col = gPlayerSheetRow == 0 ? 2 : 0;
+	}
+	gPlayerSheetCol = std::max(0, std::min(playerSheetCols(gPlayerSheetRow) - 1, col));
+	gBottomDirty = true;
+	btLog("player: options sheet open row=%d col=%d", gPlayerSheetRow, gPlayerSheetCol);
+}
+static void closePlayerSheet()
+{
+	if (!gPlayerSheetOpen) return;
+	gPlayerSheetOpen = false;
+	gBottomDirty = true;
+	btLog("player: options sheet close");
+}
+static void playerSheetMove(int dx, int dy)
+{
+	if (!gPlayerSheetOpen) return;
+	if (dx != 0)
+	{
+		int cols = playerSheetCols(gPlayerSheetRow);
+		gPlayerSheetCol = std::max(0, std::min(cols - 1, gPlayerSheetCol + dx));
+	}
+	else if (dy != 0)
+	{
+		int next = std::max(0, std::min(4, gPlayerSheetRow + dy));
+		if (next != gPlayerSheetRow)
+		{
+			gPlayerSheetRow = next;
+			gPlayerSheetCol = std::min(gPlayerSheetCol, playerSheetCols(gPlayerSheetRow) - 1);
+		}
+	}
+	gBottomDirty = true;
+}
+static void playerSheetApplyQuality(int col)
+{
+	if (col < 0 || col > 2) return;
+	int q = kPlayerQualityOptions[col];
+	if (!gOfflinePlayback && q != gQuality)
+	{
+		closePlayerSheet();
+		applyQualityChoice(q);
+	}
+	else
+	{
+		gBottomDirty = true;
+	}
+}
+static void playerSheetActivate()
+{
+	if (!gPlayerSheetOpen) return;
+	int row = gPlayerSheetRow, col = gPlayerSheetCol;
+	if (row == 0)
+	{
+		if (col == 0) { gPlayerSheetOpen = false; gQuit = true; btLog("player: quit from options sheet"); }
+		else if (col == 1) { closePlayerSheet(); sbOpenSettings(); }
+		else closePlayerSheet();
+	}
+	else if (row == 1) playerSheetApplyQuality(col);
+	else if (row == 2) playerSetSpeedIndex(col);
+	else if (row == 3) setVideoFillMode(col == 1);
+	else if (row == 4) adjustVideoVolume(col == 0 ? -5 : 5);
+}
+struct SheetHeaderGroup
+{
+	int x = 0, y = 260, w = 0, h = 76, labelX = 0, badgeCx = 0;
+};
+static SheetHeaderGroup sheetHeaderGroup(const char* label, const char* badge, int centerOrRight, bool alignRight)
+{
+	SheetHeaderGroup g;
+	int lw = specTextWidthPx(gFPlayerLabel, label);
+	int bw = badgeWidthPx(badge);
+	int total = lw + 10 + bw;
+	if (alignRight)
+	{
+		g.w = total + 24;
+		g.x = centerOrRight - g.w;
+	}
+	else
+	{
+		g.x = centerOrRight - (total + 24) / 2;
+		g.w = total + 24;
+	}
+	g.labelX = g.x + 12;
+	g.badgeCx = g.labelX + lw + 10 + bw / 2;
+	return g;
+}
+static SDL_Rect sheetOptionSpecRect(int row, int col)
+{
+	int n = playerSheetCols(row);
+	int avail = 784 - (n - 1) * 10;
+	int base = avail / n, rem = avail % n;
+	int x = 208;
+	for (int i = 0; i < col; i++)
+	{
+		int w = base + (i < rem ? 1 : 0);
+		x += w + 10;
+	}
+	int w = base + (col < rem ? 1 : 0);
+	int y = 352 + (row - 1) * 98;
+	return SDL_Rect{x, y, w, 84};
+}
+static void drawPlayerSheetOption(int x, int y, int w, const std::string& label, bool selected, bool focused)
+{
+	SDL_Color bg = selected ? C_P_YELLOW : C_P_SHEET_BTN;
+	if (focused) fillSpecRoundBorder(x, y, w, 84, 16, C_P_TEXT, bg, 4);
+	else fillSpecRoundRect(x, y, w, 84, 16, bg);
+	drawSpecTextCenteredMid(selected ? gFPlayerLabelBold : gFPlayerLabel, label, x + w / 2, y + 42,
+	                        selected ? C_P_DARK : C_P_TEXT);
+}
+static void drawPlayerSheet()
+{
+	if (!gPlayerSheetOpen) return;
+	SDL_SetRenderDrawBlendMode(gRen, SDL_BLENDMODE_BLEND);
+	fillRect(0, 0, UI_W, UI_H, SDL_Color{0, 0, 0, 153});
+	SDL_SetRenderDrawBlendMode(gRen, SDL_BLENDMODE_NONE);
+	specHit(0, 0, 1024, 768, HA_SHEET_BACKDROP);
+	specHit(0, 240, 1024, 528, 0);
+	// Sheet with rounded top corners only.
+	fillSpecRoundRect(0, 240, 1024, 64, 32, C_P_SHEET);
+	{
+		SDL_Rect body = specRect(0, 272, 1024, 496);
+		fillRect(body.x, body.y, body.w, body.h, C_P_SHEET);
+	}
+
+	int hcy = 298;
+	drawSpecTextLeftMid(gFPlayerValue, "Options", 32, hcy, C_P_TEXT);
+	SheetHeaderGroup quit = sheetHeaderGroup("Quit app", "SELECT", 480, false);
+	SheetHeaderGroup apps = sheetHeaderGroup("App settings", "L3", 812, true);
+	if (gPlayerSheetRow == 0 && gPlayerSheetCol == 0)
+		fillSpecRoundBorder(quit.x, quit.y, quit.w, quit.h, 18, C_P_TEXT, C_P_SHEET, 4);
+	if (gPlayerSheetRow == 0 && gPlayerSheetCol == 1)
+		fillSpecRoundBorder(apps.x, apps.y, apps.w, apps.h, 18, C_P_TEXT, C_P_SHEET, 4);
+	drawSpecTextLeftMid(gFPlayerLabel, "Quit app", quit.labelX, hcy, C_P_SECONDARY);
+	drawBadgeAt(quit.badgeCx, hcy, "SELECT");
+	specHit(quit.x, quit.y, quit.w, quit.h, HA_SHEET_QUIT);
+	drawSpecTextLeftMid(gFPlayerLabel, "App settings", apps.labelX, hcy, C_P_SECONDARY);
+	drawBadgeAt(apps.badgeCx, hcy, "L3");
+	specHit(apps.x, apps.y, apps.w, apps.h, HA_SHEET_SETTINGS);
+	bool doneFocus = gPlayerSheetRow == 0 && gPlayerSheetCol == 2;
+	if (doneFocus) fillSpecRoundBorder(832, 260, 160, 76, 20, C_P_TEXT, C_P_SHEET_BTN, 4);
+	else fillSpecRoundRect(832, 260, 160, 76, 20, C_P_SHEET_BTN);
+	drawSpecTextCenteredMid(gFPlayerLabelBold, "Done", 912, hcy, C_P_TEXT);
+	specHit(832, 260, 160, 76, HA_SHEET_DONE);
+
+	const char* rowLabels[4] = {"Quality", "Speed", "Picture", "Volume"};
+	for (int r = 1; r <= 4; r++)
+	{
+		int ry = 352 + (r - 1) * 98;
+		drawSpecTextLeftMid(gFPlayerLabel, rowLabels[r - 1], 32, ry + 42, C_P_SECONDARY);
+	}
+	// Quality row (row 1).
+	int curQ = gOfflinePlayback ? (gOfflineQuality > 0 ? gOfflineQuality : 360) : gQuality;
+	for (int c = 0; c < 3; c++)
+	{
+		SDL_Rect orc = sheetOptionSpecRect(1, c);
+		bool selected = curQ == kPlayerQualityOptions[c];
+		bool focused = gPlayerSheetRow == 1 && gPlayerSheetCol == c;
+		drawPlayerSheetOption(orc.x, orc.y, orc.w, kPlayerQualityLabels[c], selected, focused);
+		specHit(orc.x, orc.y, orc.w, orc.h, HA_SHEET_QUALITY, kPlayerQualityOptions[c]);
+	}
+	// Speed row (row 2).
+	int curSpeed = playerSpeedIndexOf(gPlayer.speed());
+	for (int c = 0; c < 5; c++)
+	{
+		SDL_Rect orc = sheetOptionSpecRect(2, c);
+		bool selected = c == curSpeed;
+		bool focused = gPlayerSheetRow == 2 && gPlayerSheetCol == c;
+		drawPlayerSheetOption(orc.x, orc.y, orc.w, kPlayerSpeedLabels[c], selected, focused);
+		specHit(orc.x, orc.y, orc.w, orc.h, HA_SHEET_SPEED, c);
+	}
+	// Picture row (row 3).
+	for (int c = 0; c < 2; c++)
+	{
+		SDL_Rect orc = sheetOptionSpecRect(3, c);
+		bool selected = (gVideoFill ? 1 : 0) == c;
+		bool focused = gPlayerSheetRow == 3 && gPlayerSheetCol == c;
+		drawPlayerSheetOption(orc.x, orc.y, orc.w, c == 0 ? "Fit" : "Fill", selected, focused);
+		specHit(orc.x, orc.y, orc.w, orc.h, HA_SHEET_PICTURE, c);
+	}
+	// Volume row (row 4).
+	int vy = 646;
+	bool fMinus = gPlayerSheetRow == 4 && gPlayerSheetCol == 0;
+	if (fMinus) fillSpecRoundBorder(208, vy, 110, 84, 16, C_P_TEXT, C_P_SHEET_BTN, 4);
+	else fillSpecRoundRect(208, vy, 110, 84, 16, C_P_SHEET_BTN);
+	drawSpecTextCenteredMid(gFPlayerLabelBold, "-", 263, vy + 42, C_P_TEXT);
+	specHit(208, vy, 110, 84, HA_SHEET_VOL_DOWN);
+	bool fPlus = gPlayerSheetRow == 4 && gPlayerSheetCol == 1;
+	if (fPlus) fillSpecRoundBorder(882, vy, 110, 84, 16, C_P_TEXT, C_P_SHEET_BTN, 4);
+	else fillSpecRoundRect(882, vy, 110, 84, 16, C_P_SHEET_BTN);
+	drawSpecTextCenteredMid(gFPlayerLabelBold, "+", 937, vy + 42, C_P_TEXT);
+	specHit(882, vy, 110, 84, HA_SHEET_VOL_UP);
+	double vol = std::max(0.0, std::min(150.0, gPlayer.volume()));
+	double vfrac = std::max(0.0, std::min(1.0, vol / 100.0));
+	fillSpecRoundRect(328, vy + 34, 474, 16, 8, C_P_TRACK);
+	int fw = (int)lround(474.0 * vfrac);
+	if (fw > 0) fillSpecRoundRect(328, vy + 34, std::max(8, std::min(474, fw)), 16, 8, C_P_TEXT);
+	char pct[16];
+	snprintf(pct, sizeof pct, "%d%%", (int)lround(vol));
+	drawSpecTextRightMid(gFPlayerLabel, pct, 872, vy + 42, C_P_TEXT);
+}
+static void drawPlayerMessageSlot(long long nowMs)
+{
+	bool undoVis = playui::undoAvailable(gUndoState, nowMs);
+	playui::Message msg = playui::slotMessage(gHeadphonePauseMsg, undoVis);
+	if (msg == playui::Message::Headphones)
+	{
+		drawSpecTextCenteredMid(gFPlayerBody, "Headphones unplugged. Press A to resume.", 512, 458, C_P_YELLOW);
+	}
+	else if (msg == playui::Message::Undo)
+	{
+		fillSpecRoundRect(392, 426, 240, 64, 32, C_P_PANEL);
+		drawSpecTextCenteredMid(gFPlayerBodyBold, "Undo skip", 490, 458, C_P_TEXT);
+		drawBadgeAt(612, 458, "X");
+		specHit(392, 420, 240, 76, HA_UNDO_SKIP);
+	}
+}
 
 static const int kPlayerTabOrder[PLAY_PAGE_COUNT] = {PP_CONTROLS, PP_RELATED, PP_COMMENTS, PP_INFO};
 static int playerTabSlot(int page)
@@ -4191,7 +4456,7 @@ static void drawPlayerControlsPage(long long nowMs)
 	struct PlayerTile { int x; const char* label; std::string value; int action; const char* badge; };
 	PlayerTile tiles[4] = {
 		{32, "Quality", playerQualityValue(), HA_QUALITY_OPEN, "Y"},
-		{275, "Speed", playerSpeedValue(), HA_SPEED, nullptr},
+		{275, "Speed", playerSpeedValue(), HA_PLAYER_SPEED, nullptr},
 		{518, "Audio only", audioOn ? "On" : "Off", HA_AUDIO_ONLY, "L"},
 		{761, "Picture, volume", "More", HA_PLAYER_MORE, nullptr},
 	};
@@ -4204,6 +4469,7 @@ static void drawPlayerControlsPage(long long nowMs)
 		specHit(t.x, 504, 231, 104, t.action);
 		if (t.badge) drawBadgeAt(t.x + 231 - 32, 504 + 34, t.badge);
 	}
+	drawPlayerMessageSlot(nowMs);
 }
 
 static void drawPlaying()
@@ -4214,7 +4480,7 @@ static void drawPlaying()
 	{
 		drawPlayerControlsPage(nowMs);
 		drawPlayerBottomNav();
-		if (gQualityMenu) drawQualityMenu();
+		if (gPlayerSheetOpen) drawPlayerSheet();
 		return;
 	}
 	if (gPlayPage == PP_INFO)
@@ -4300,7 +4566,7 @@ static void drawPlaying()
 		});
 	}
 	drawPlayerBottomNav();
-	if (gQualityMenu) drawQualityMenu();
+	if (gPlayerSheetOpen) drawPlayerSheet();
 }
 
 // ======================= Phase 5 browsing UI / actions =======================
@@ -5974,15 +6240,10 @@ static void ensurePlayDetails(const std::string& videoId)
 
 static void cycleSpeed()
 {
-	static const double speeds[] = {0.75, 1.0, 1.25, 1.5, 2.0};
-	double next = speeds[0];
-	for (double s : speeds)
-		if (s > gPlayer.speed() + 0.01) { next = s; break; }
-	gPlayer.setSpeed(next);
-	char b[48];
-	snprintf(b, sizeof b, "Speed: %.3gx", next);
-	sbToastSet(b, 2000);
-	btLog("player: speed %.2f", next);
+	int idx = 0;
+	for (int i = 0; i < 5; i++)
+		if (kPlayerSpeeds[i] > gPlayer.speed() + 0.01) { idx = i; break; }
+	playerSetSpeedIndex(idx);
 }
 
 static int playPageCount()
@@ -5997,6 +6258,7 @@ static void playPageSet(int p)
 	if (gKidsMode && (p == PP_RELATED || p == PP_COMMENTS)) p = PP_CONTROLS;
 	if (gOfflinePlayback && (p == PP_RELATED || p == PP_COMMENTS)) p = PP_CONTROLS;
 	if (p == gPlayPage) return;
+	if (gPlayerSheetOpen) { gPlayerSheetOpen = false; }
 	gPlayPage = p;
 	if (p == PP_INFO) gPlayInfoScroll = 0;
 	if (p == PP_RELATED) { gPlayRelSel = 0; gPlayRelTop = 0; }
@@ -10133,30 +10395,38 @@ static double currentDuration()
 }
 static void userSeekAbsolute(double target)
 {
+	if (gState != ST_PLAYING) return;
+	double pos = gPlayer.position();
+	if (!std::isfinite(pos) || pos < 0) pos = 0;
 	double dur = currentDuration();
-	if (dur > 0) target = std::max(0.0, std::min(dur - 0.05, target));
-	else target = std::max(0.0, target);
-	gSbSkip.onUserSeek(target, btNowMs());
+	double tgt = playui::clampSeekTarget(target, dur);
+	long long now = btNowMs();
+	if (std::fabs(tgt - pos) > 0.01) playui::recordUndo(gUndoState, pos, now, 5000, false);
+	gHeadphonePauseMsg = false;
+	gSbSkip.onUserSeek(tgt, now);
+	gSbToast.clear();
+	gSbToastUntil = 0;
+	gPlayer.seekAbsolute(tgt);
+	if (!gOfflinePlayback) gWatch.seeked(tgt);
+	gBottomDirty = true;
+}
+static void userSeekRelative(double delta)
+{
+	if (gState != ST_PLAYING) return;
+	double pos = gPlayer.position();
+	if (!std::isfinite(pos) || pos < 0) pos = 0;
+	double dur = currentDuration();
+	double target = playui::relativeSeekTarget(pos, delta, dur);
+	long long now = btNowMs();
+	if (std::fabs(target - pos) > 0.01) playui::recordUndo(gUndoState, pos, now, 5000, false);
+	gHeadphonePauseMsg = false;
+	gSbSkip.onUserSeek(target, now);
 	gSbToast.clear();
 	gSbToastUntil = 0;
 	gPlayer.seekAbsolute(target);
 	if (!gOfflinePlayback) gWatch.seeked(target);
 	gBottomDirty = true;
-}
-static void userSeekRelative(double delta)
-{
-	double pos = gPlayer.position();
-	if (pos < 0) pos = 0;
-	double target = pos + delta;
-	double dur = currentDuration();
-	if (dur > 0) target = std::max(0.0, std::min(dur - 0.05, target));
-	else target = std::max(0.0, target);
-	gSbSkip.onUserSeek(target, btNowMs());
-	gSbToast.clear();
-	gSbToastUntil = 0;
-	gPlayer.seekRelative(delta);
-	if (!gOfflinePlayback) gWatch.seeked(target);
-	gBottomDirty = true;
+	btLog("player: seek %+.0f -> %.2f (dur=%.2f)", delta, target, dur);
 }
 
 static void cancelResolve()
@@ -10226,23 +10496,13 @@ static void adjustVideoVolume(int delta)
 static void openQualityMenu()
 {
 	if (gState != ST_PLAYING) return;
-	if (gOfflinePlayback)
-	{
-		if (gOfflineVideoPath.empty())
-			sbToastSet("Saved music plays offline", 2000);
-		else
-			sbToastSet("Offline copy plays at " + std::to_string(gOfflineQuality) + "p", 2000);
-		return;
-	}
-	gQualityMenu = true;
-	gQualitySel = qualityIndex(gQuality);
-	gBottomDirty = true;
-	btLog("player: quality menu open");
+	openPlayerSheet(1, -1);
 }
 
 static void applyQualityChoice(int q)
 {
 	gQualityMenu = false;
+	gPlayerSheetOpen = false;
 	if (gOfflinePlayback)
 	{
 		gBottomDirty = true;
@@ -10270,6 +10530,9 @@ static void applyQualityChoice(int q)
 static void triggerPlay()
 {
 	gKbdLayer = 0;
+	gPlayerSheetOpen = false;
+	gHeadphonePauseMsg = false;
+	playui::clearUndo(gUndoState);
 	if (gOfflinePlayback)
 	{
 		if (gState == ST_RESOLVING) return;
@@ -10398,6 +10661,9 @@ static void startPlayback(const ResolvedMedia& m, double startPos)
 	      btNowMs() - gResolveStartMs, m.title.size(), m.duration, gPendingSeek, m.audioUrl.empty() ? 0 : 1);
 	gTopArtShown = "#video";
 	gQualityMenu = false;
+	gPlayerSheetOpen = false;
+	gHeadphonePauseMsg = false;
+	playui::clearUndo(gUndoState);
 	gVideoNeedsRedraw = true;
 	gTopChromeKey.clear();
 	gPlayPage = PP_CONTROLS;
@@ -10484,6 +10750,9 @@ static void stopPlayback()
 	clearTopScreen();
 	gTopArtShown.clear();
 	gQualityMenu = false;
+	gPlayerSheetOpen = false;
+	gHeadphonePauseMsg = false;
+	playui::clearUndo(gUndoState);
 	gVideoVolUntil = 0;
 	gMediaLoaded = false;
 	gPendingSeek = 0;
@@ -10519,6 +10788,9 @@ static void backToIdle()
 	clearTopScreen();
 	gTopArtShown.clear();
 	gQualityMenu = false;
+	gPlayerSheetOpen = false;
+	gHeadphonePauseMsg = false;
+	playui::clearUndo(gUndoState);
 	gVideoVolUntil = 0;
 	AppState ret = gPlaybackReturn;
 	if (!(ret == ST_IDLE || isBrowsingState(ret))) ret = ST_IDLE;
@@ -11489,6 +11761,9 @@ static void failPlayback(const std::string& msg)
 	clearTopScreen();
 	gTopArtShown.clear();
 	gQualityMenu = false;
+	gPlayerSheetOpen = false;
+	gHeadphonePauseMsg = false;
+	playui::clearUndo(gUndoState);
 	gVideoNeedsRedraw = false;
 	gVideoVolUntil = 0;
 	gMediaLoaded = false;
@@ -11844,12 +12119,15 @@ static void pressButton(int b)
 	}
 	else if (gState == ST_PLAYING)
 	{
-		if (gQualityMenu)
+		if (gPlayerSheetOpen)
 		{
-			if (b == LB_UP) { gQualitySel = std::max(0, gQualitySel - 1); gBottomDirty = true; }
-			else if (b == LB_DOWN) { gQualitySel = std::min(2, gQualitySel + 1); gBottomDirty = true; }
-			else if (b == LB_A || b == LB_START) applyQualityChoice(qualityFromIndex(gQualitySel));
-			else if (b == LB_B) { gQualityMenu = false; gBottomDirty = true; }
+			if (b == LB_UP) playerSheetMove(0, -1);
+			else if (b == LB_DOWN) playerSheetMove(0, 1);
+			else if (b == LB_LEFT) playerSheetMove(-1, 0);
+			else if (b == LB_RIGHT) playerSheetMove(1, 0);
+			else if (b == LB_A) playerSheetActivate();
+			else if (b == LB_B) closePlayerSheet();
+			else if (b == LB_L3) { closePlayerSheet(); sbOpenSettings(); }
 			return;
 		}
 		if (gPlayPage == PP_CONTROLS)
@@ -12652,20 +12930,56 @@ static void handleHit(const Hit& hit, int clickX)
 		if (gPinPurpose != PIN_NONE) { btLog("kids: pin prompt cancelled"); pinClose(); }
 		break;
 	case HA_QUALITY_OPEN:
-		if (gState == ST_PLAYING) openQualityMenu();
+		if (gState == ST_PLAYING) openPlayerSheet(1, -1);
+		break;
+	case HA_PLAYER_SPEED:
+		if (gState == ST_PLAYING) openPlayerSheet(2, -1);
 		break;
 	case HA_PLAYER_MORE:
-		if (gState == ST_PLAYING) openQualityMenu(); // replaced by the More sheet in phase 3
+		if (gState == ST_PLAYING) openPlayerSheet(1, -1);
 		break;
-	case HA_QUALITY_OPT:
-		if (gState == ST_PLAYING && gQualityMenu)
+	case HA_SHEET_DONE:
+	case HA_SHEET_BACKDROP:
+		if (gState == ST_PLAYING && gPlayerSheetOpen) closePlayerSheet();
+		break;
+	case HA_SHEET_QUIT:
+		if (gState == ST_PLAYING && gPlayerSheetOpen) { gPlayerSheetOpen = false; gQuit = true; btLog("player: quit from options sheet"); }
+		break;
+	case HA_SHEET_SETTINGS:
+		if (gState == ST_PLAYING && gPlayerSheetOpen) { closePlayerSheet(); sbOpenSettings(); }
+		break;
+	case HA_SHEET_QUALITY:
+		if (gState == ST_PLAYING && gPlayerSheetOpen && hit.value >= 360)
 		{
-			gQualitySel = qualityIndex(hit.value);
-			applyQualityChoice(hit.value);
+			gPlayerSheetRow = 1;
+			gPlayerSheetCol = std::max(0, std::min(2, qualityIndex(hit.value)));
+			playerSheetApplyQuality(gPlayerSheetCol);
 		}
 		break;
-	case HA_QUALITY_CLOSE:
-		if (gState == ST_PLAYING && gQualityMenu) { gQualityMenu = false; gBottomDirty = true; }
+	case HA_SHEET_SPEED:
+		if (gState == ST_PLAYING && gPlayerSheetOpen)
+		{
+			gPlayerSheetRow = 2;
+			gPlayerSheetCol = std::max(0, std::min(4, hit.value));
+			playerSetSpeedIndex(gPlayerSheetCol);
+		}
+		break;
+	case HA_SHEET_PICTURE:
+		if (gState == ST_PLAYING && gPlayerSheetOpen)
+		{
+			gPlayerSheetRow = 3;
+			gPlayerSheetCol = hit.value ? 1 : 0;
+			setVideoFillMode(gPlayerSheetCol == 1);
+		}
+		break;
+	case HA_SHEET_VOL_DOWN:
+		if (gState == ST_PLAYING && gPlayerSheetOpen) { gPlayerSheetRow = 4; gPlayerSheetCol = 0; adjustVideoVolume(-5); }
+		break;
+	case HA_SHEET_VOL_UP:
+		if (gState == ST_PLAYING && gPlayerSheetOpen) { gPlayerSheetRow = 4; gPlayerSheetCol = 1; adjustVideoVolume(5); }
+		break;
+	case HA_UNDO_SKIP:
+		if (gState == ST_PLAYING) sbDoUndo();
 		break;
 	case HA_UPDATE_CHECK:
 		gUpdateSel = 0;
@@ -13846,11 +14160,7 @@ int main(int argc, char** argv)
 				}
 				if (wasPlaying)
 				{
-					if (!gShortsMode)
-					{
-						gNotice = kRoutePauseNoticeText;
-						gRoutePauseNotice = true;
-					}
+					if (!gShortsMode) gHeadphonePauseMsg = true;
 					btLog("app: headphones disconnected - paused playback");
 				}
 				else
@@ -13859,15 +14169,10 @@ int main(int argc, char** argv)
 				}
 			}
 		}
-		if (gRoutePauseNotice)
+		if (gHeadphonePauseMsg && !gPlayer.paused())
 		{
-			if (gNotice != kRoutePauseNoticeText) gRoutePauseNotice = false;
-			else if (!gPlayer.paused())
-			{
-				gNotice.clear();
-				gRoutePauseNotice = false;
-				gBottomDirty = true;
-			}
+			gHeadphonePauseMsg = false;
+			gBottomDirty = true;
 		}
 		processPlayerEvents();
 		if (gState == ST_PLAYING && gMediaLoaded && !gKidsMode && !gOfflinePlayback)
@@ -13958,6 +14263,11 @@ int main(int argc, char** argv)
 		{
 			gVideoVolUntil = 0;
 			gBottomDirty = true;
+		}
+		if (gUndoState.active && now >= gUndoState.untilMs)
+		{
+			playui::clearUndo(gUndoState);
+			if (gState == ST_PLAYING) gBottomDirty = true;
 		}
 		if (gImportNoticeUntil && now >= gImportNoticeUntil)
 		{
@@ -14098,7 +14408,8 @@ int main(int argc, char** argv)
 					else if (a == "voldown") adjustVideoVolume(-5);
 					else if (a == "q360") applyQualityChoice(360);
 					else if (a == "q480") applyQualityChoice(480);
-					else if (a == "qualitymenu") { gQualityMenu = true; gQualitySel = qualityIndex(gQuality); gBottomDirty = true; }
+					else if (a == "qualitymenu") { openPlayerSheet(1, -1); }
+					else if (a == "sheet") { openPlayerSheet(1, -1); }
 					else if (a == "pause") { gPlayer.togglePause(); gVideoNeedsRedraw = true; gBottomDirty = true; }
 					else if (a == "audio") toggleAudioOnly();
 					else if (a == "like") toggleLikeCurrent();
@@ -14113,8 +14424,14 @@ int main(int argc, char** argv)
 				double dur = gPlayer.duration() > 0 ? gPlayer.duration() : gMedia.duration;
 				if (gSbSkip.poll(gPlayer.position(), dur, gPlayer.paused(), gPlayer.buffering(), gPlayer.seeking(), now, p))
 				{
+					double before = gPlayer.position();
 					bool ok = gPlayer.seekAbsolute(p.seekTo);
 					gSbSkip.commit(p, ok, now);
+					if (ok)
+					{
+						playui::recordUndo(gUndoState, before, now, 5000, true);
+						gHeadphonePauseMsg = false;
+					}
 					sbToastSet(p.toast, 5000);
 					btLog("sb: skipped range %d [%.2f-%.2f] -> seek %.2f ok=%d: %s", p.range, p.start, p.end, p.seekTo,
 					      ok ? 1 : 0, p.toast.c_str());
