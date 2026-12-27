@@ -97,7 +97,7 @@ static SDL_GLContext gGl = nullptr;
 static SDL_Renderer* gRen = nullptr;
 static TTF_Font *gFTitle = nullptr, *gFBig = nullptr, *gFMed = nullptr, *gFSmall = nullptr;
 static TTF_Font *gFPlayerTitle = nullptr, *gFPlayerValue = nullptr, *gFPlayerBody = nullptr, *gFPlayerBodyBold = nullptr;
-static TTF_Font *gFPlayerLabel = nullptr, *gFBadge = nullptr, *gFComment = nullptr;
+static TTF_Font *gFPlayerLabel = nullptr, *gFPlayerLabelBold = nullptr, *gFPlayerLarge = nullptr, *gFBadge = nullptr, *gFComment = nullptr;
 static float gUiScale = 1.0f;
 
 static const SDL_Color C_BG{15, 15, 15, 255};
@@ -981,7 +981,7 @@ enum HitAction {
 	HA_OPEN_LIBRARY, HA_ACCOUNT_PRIMARY, HA_LIB_REFRESH,
 	HA_DOCK_HOME, HA_DOCK_SHORTS, HA_DOCK_SUBS, HA_DOCK_YOU,
 	HA_YOU_HISTORY, HA_YOU_LIBRARY, HA_YOU_SETTINGS, HA_YOU_SIGNIN,
-	HA_QUALITY_OPEN, HA_QUALITY_OPT, HA_QUALITY_CLOSE,
+	HA_QUALITY_OPEN, HA_QUALITY_OPT, HA_QUALITY_CLOSE, HA_PLAYER_MORE,
 	HA_UPDATE_CHECK, HA_UPDATE_INSTALL, HA_UPDATE_RESTART,
 	HA_LIST_MORE,
 	HA_SHORTS_ENTER, HA_SHORTS_EXIT, HA_SHORTS_HOME, HA_SHORTS_PREV, HA_SHORTS_NEXT, HA_SHORTS_PAUSE, HA_SHORTS_COMMENTS,
@@ -1150,6 +1150,40 @@ static int specTextHeightPx(TTF_Font* f)
 {
 	return (int)lround((double)textHeight(f) * gUiScale);
 }
+static SDL_Rect specRect(int x, int y, int w, int h)
+{
+	return SDL_Rect{PX(x), PX(y), PXSpan(x, w), PXSpan(y, h)};
+}
+static void fillSpecRoundRect(int x, int y, int w, int h, int r, SDL_Color c)
+{
+	SDL_Rect R = specRect(x, y, w, h);
+	fillRoundRect(R.x, R.y, R.w, R.h, std::max(1, PX(r)), c);
+}
+static void fillSpecRoundBorder(int x, int y, int w, int h, int r, SDL_Color border, SDL_Color fill, int borderPx = 1)
+{
+	SDL_Rect R = specRect(x, y, w, h);
+	drawRoundBorderAA(R.x, R.y, R.w, R.h, std::max(1, PX(r)),
+	                  std::max(1, (int)lround((double)borderPx / gUiScale)), border, fill);
+}
+static void fillSpecCircle(int cx, int cy, int r, SDL_Color c)
+{
+	fillCircle(PX(cx), PX(cy), std::max(1, PX(r)), c);
+}
+static void specHit(int x, int y, int w, int h, int action, int value = 0)
+{
+	SDL_Rect R = specRect(x, y, w, h);
+	addHit(R.x, R.y, R.w, R.h, action, value);
+}
+static void drawSpecTextCenteredMid(TTF_Font* f, const std::string& s, int cxPx, int cyPx, SDL_Color c)
+{
+	if (!f || s.empty()) return;
+	drawText(f, s, PX(cxPx) - textWidth(f, s) / 2, PX(cyPx) - textHeight(f) / 2, c);
+}
+static void drawSpecIconCentered(BtIcon ic, int cxPx, int cyPx, int sizePx, SDL_Color c)
+{
+	int sz = std::max(4, PX(sizePx));
+	drawIcon(ic, PX(cxPx) - sz / 2, PX(cyPx) - sz / 2, sz, c);
+}
 // Small control badge: #0F0F0F fill, 2 px #6B6B6B border, #D0D0D0 18 px text.
 static int badgeWidthPx(const std::string& label)
 {
@@ -1186,10 +1220,10 @@ static void drawBadgeDpadAt(int centerXPx, int centerYPx, bool left)
 	int halfW = std::max(2, PX(5)), halfH = std::max(3, PX(6));
 	for (int dy = -halfH; dy <= halfH; dy++)
 	{
-		int frac = halfH > 0 ? (halfH - std::abs(dy)) : 0;
-		int ww = std::max(1, (int)lround((double)frac * halfW / (double)halfH));
-		// mirror: for left, tip at left; fill narrowing towards tip
-		fillRect(left ? cx - halfW + (halfW - ww) : cx + halfW - (halfW - ww), cy + dy, ww, 1, C_P_BADGE_TEXT);
+		int pct = halfH > 0 ? (halfH - std::abs(dy)) * 100 / halfH : 0;
+		int ww = std::max(1, (int)lround(2.0 * halfW * pct / 100.0));
+		int x = left ? (cx + halfW - ww) : (cx - halfW);
+		fillRect(x, cy + dy, ww, 1, C_P_BADGE_TEXT);
 	}
 }
 
@@ -3054,17 +3088,6 @@ static void drawVideoVolumeIndicator(long long nowMs)
 	if (fw > 0) fillRoundRect(bx, by, std::max(8, fw), bh, 4, C_ACCENT_DEEP);
 }
 
-static void drawBottomPlayHints()
-{
-	if (gState != ST_PLAYING || gBottomHints.empty()) return;
-	int y = UI_H - 8 - (int)gBottomHints.size() * 18;
-	for (const auto& l : gBottomHints)
-	{
-		drawText(gFSmall, l, 14, y, C_DIM);
-		y += 18;
-	}
-}
-
 // ---------- SponsorBlock preferences / UI state ----------
 static void sbToastSet(const std::string& text, long long ms = 4000)
 {
@@ -3737,21 +3760,6 @@ static void drawResolving()
 	drawHints({"B: cancel extraction"});
 }
 
-static void drawPlayTabs()
-{
-	const char* names[PLAY_PAGE_COUNT] = {"Controls", "Info", "Related", "Comments"};
-	int tabs = playPageCount();
-	for (int i = 0; i < tabs; i++)
-	{
-		bool sel = gPlayPage == i;
-		drawButton(10 + i * 116, 42, 110, 28, names[i], sel ? C_ACCENT : C_PANEL2, sel ? C_DARK : C_TEXT,
-		           sel ? C_ACCENT : C_PANEL2, gFSmall, HA_PLAY_PAGE, i);
-	}
-	char sv[64];
-	snprintf(sv, sizeof sv, "%.3gx  Video vol %d%%", gPlayer.speed(), (int)lround(gPlayer.volume()));
-	drawTextRight(gFSmall, sv, 630, 48, C_DIM);
-}
-
 static const int NCOMM_X = 8, NCOMM_Y = 74, NCOMM_W = 624, NCOMM_H = 338;
 
 static std::string ncommCountText(const std::string& raw)
@@ -4038,131 +4046,178 @@ static void drawQualityMenu()
 	drawTextCentered(gFSmall, "D-pad: choose   A: apply   B: close", 320, y + h - 26, C_DIM);
 }
 
+static const double kPlayerSpeeds[5] = {0.75, 1.0, 1.25, 1.5, 2.0};
+
+static const int kPlayerTabOrder[PLAY_PAGE_COUNT] = {PP_CONTROLS, PP_RELATED, PP_COMMENTS, PP_INFO};
+static int playerTabSlot(int page)
+{
+	for (int i = 0; i < PLAY_PAGE_COUNT; i++)
+		if (kPlayerTabOrder[i] == page) return i;
+	return 0;
+}
+static const char* playerTabLabel(int page)
+{
+	if (page == PP_CONTROLS) return "Player";
+	if (page == PP_RELATED) return "Up next";
+	if (page == PP_COMMENTS) return "Comments";
+	return "Info";
+}
+static bool playerTabAvailable(int page)
+{
+	if (page == PP_CONTROLS || page == PP_INFO) return true;
+	if (gKidsMode || gOfflinePlayback) return false;
+	return true;
+}
+static int nextPlayerTab(int page, int dir)
+{
+	int slot = playerTabSlot(page);
+	for (int step = 0; step < PLAY_PAGE_COUNT; step++)
+	{
+		slot = (slot + dir + PLAY_PAGE_COUNT) % PLAY_PAGE_COUNT;
+		int p = kPlayerTabOrder[slot];
+		if (playerTabAvailable(p)) return p;
+	}
+	return PP_CONTROLS;
+}
+static void cyclePlayerTab(int dir)
+{
+	int p = nextPlayerTab(gPlayPage, dir);
+	if (p != gPlayPage) playPageSet(p);
+}
+static std::string playerSpeedValue()
+{
+	char b[32];
+	snprintf(b, sizeof b, "%.3gx", gPlayer.speed());
+	return b;
+}
+static std::string playerQualityValue()
+{
+	if (gOfflinePlayback && gOfflineVideoPath.empty() && !gOfflineAudioPath.empty()) return "Music";
+	int q = gOfflinePlayback ? gOfflineQuality : gQuality;
+	if (q <= 0) return "Music";
+	return std::to_string(q) + "p";
+}
+static void drawPlayerBottomNav()
+{
+	SDL_Rect nav = specRect(0, 640, 1024, 128);
+	fillRect(nav.x, nav.y, nav.w, nav.h, C_P_NAV);
+	for (int i = 0; i < PLAY_PAGE_COUNT; i++)
+	{
+		int page = kPlayerTabOrder[i];
+		if (!playerTabAvailable(page)) continue;
+		int x = 16 + i * 230;
+		bool active = gPlayPage == page;
+		if (active)
+		{
+			int bx = x + (230 - 150) / 2;
+			SDL_Rect bar = specRect(bx, 640, 150, 6);
+			fillRect(bar.x, bar.y, bar.w, bar.h, C_P_YELLOW);
+		}
+		drawSpecTextCentered(active ? gFPlayerLabelBold : gFPlayerLabel, playerTabLabel(page), x + 115, 714,
+		                     active ? C_P_TEXT : C_P_SECONDARY);
+		specHit(x, 640, 230, 128, HA_PLAY_PAGE, page);
+	}
+	drawBadgeAt(974, 705, "R");
+}
+static void drawPlayerControlsPage(long long nowMs)
+{
+	(void)nowMs;
+	bool offlineMusic = gOfflinePlayback && gOfflineVideoPath.empty() && !gOfflineAudioPath.empty();
+	std::string title = displayTitleFor(gMedia.videoId, gMedia.title.empty() ? gMedia.videoId : gMedia.title);
+	int fitW = std::max(20, (int)floor(840.0 / gUiScale));
+	drawSpecText(gFPlayerTitle, fitHead(gFPlayerTitle, title, fitW), 32, 74, C_P_TEXT);
+	std::string ch = gPlayDetails.channel.empty() ? gMedia.uploader : gPlayDetails.channel;
+	if (ch.empty()) ch = "Unknown channel";
+	drawSpecText(gFPlayerBody, fitHead(gFPlayerBody, ch, fitW), 32, 116, C_P_SECONDARY);
+
+	// Neutral close button + B badge.
+	fillSpecRoundRect(904, 28, 88, 88, 20, C_P_PANEL);
+	drawSpecIconCentered(IC_CLOSE, 948, 72, 36, C_P_TEXT);
+	specHit(904, 28, 88, 88, HA_STOP);
+	drawBadgeAt(981, 105, "B");
+
+	// Seek track + knob + generous seek hit area.
+	double pos = gPlayer.position();
+	if (!std::isfinite(pos) || pos < 0) pos = 0;
+	double dur = currentDuration();
+	if (!std::isfinite(dur) || dur < 0) dur = 0;
+	bool hasDur = dur > 0.0;
+	double frac = hasDur ? std::max(0.0, std::min(1.0, pos / dur)) : 0.0;
+	fillSpecRoundRect(32, 170, 960, 12, 6, C_P_TRACK);
+	if (hasDur)
+	{
+		int knobX = 32 + (int)lround(960.0 * frac);
+		int fillW = knobX - 32;
+		if (fillW > 0) fillSpecRoundRect(32, 170, std::min(960, std::max(12, fillW)), 12, 6, C_P_YELLOW);
+		fillSpecCircle(knobX, 176, 18, C_P_YELLOW);
+	}
+	specHit(32, 138, 960, 76, HA_SEEK_ABS, 0);
+	drawSpecText(gFPlayerBody, fmtTime(pos), 32, 230, C_P_TEXT);
+	drawSpecTextRight(gFPlayerBody, hasDur ? fmtTime(dur) : std::string("--:--"), 992, 230, C_P_SECONDARY);
+
+	// -30 / +30 secondary text controls.
+	drawSpecTextCenteredMid(gFPlayerLarge, "-30", 124, 334, C_P_SECONDARY);
+	drawBadgeAt(124, 374, "L2");
+	specHit(60, 280, 128, 108, HA_SEEK_REL, -30);
+	drawSpecTextCenteredMid(gFPlayerLarge, "+30", 900, 334, C_P_SECONDARY);
+	drawBadgeAt(900, 374, "R2");
+	specHit(836, 280, 128, 108, HA_SEEK_REL, 30);
+
+	// -10 / +10 panel circles with D-pad badges.
+	fillSpecCircle(312, 334, 60, C_P_PANEL);
+	drawSpecTextCenteredMid(gFPlayerValue, "-10", 312, 334, C_P_TEXT);
+	drawBadgeDpadAt(357, 379, true);
+	specHit(252, 274, 120, 120, HA_SEEK_REL, -10);
+	fillSpecCircle(712, 334, 60, C_P_PANEL);
+	drawSpecTextCenteredMid(gFPlayerValue, "+10", 712, 334, C_P_TEXT);
+	drawBadgeDpadAt(757, 379, false);
+	specHit(652, 274, 120, 120, HA_SEEK_REL, 10);
+
+	// Primary play/pause circle.
+	bool paused = gPlayer.paused();
+	fillSpecCircle(512, 334, 78, C_P_YELLOW);
+	drawSpecIconCentered(paused ? IC_PLAY : IC_PAUSE, 512, 334, 96, C_P_DARK);
+	drawBadgeAt(568, 392, "A");
+	specHit(434, 256, 156, 156, HA_TOGGLE_PAUSE);
+
+	// Four quick tiles.
+	SDL_Color tileBg = C_P_PANEL;
+	bool audioOn = offlineMusic ? true : gPlayer.audioOnly();
+	if (audioOn) fillSpecRoundBorder(518, 504, 231, 104, 20, C_P_YELLOW, tileBg, 2);
+	else fillSpecRoundRect(518, 504, 231, 104, 20, tileBg);
+	fillSpecRoundRect(32, 504, 231, 104, 20, tileBg);
+	fillSpecRoundRect(275, 504, 231, 104, 20, tileBg);
+	fillSpecRoundRect(761, 504, 231, 104, 20, tileBg);
+	struct PlayerTile { int x; const char* label; std::string value; int action; const char* badge; };
+	PlayerTile tiles[4] = {
+		{32, "Quality", playerQualityValue(), HA_QUALITY_OPEN, "Y"},
+		{275, "Speed", playerSpeedValue(), HA_SPEED, nullptr},
+		{518, "Audio only", audioOn ? "On" : "Off", HA_AUDIO_ONLY, "L"},
+		{761, "Picture, volume", "More", HA_PLAYER_MORE, nullptr},
+	};
+	for (int i = 0; i < 4; i++)
+	{
+		const PlayerTile& t = tiles[i];
+		drawSpecText(gFPlayerLabel, t.label, t.x + 16, 542, C_P_SECONDARY);
+		SDL_Color vc = (i == 2 && audioOn) ? C_P_YELLOW : C_P_TEXT;
+		drawSpecText(gFPlayerValue, t.value, t.x + 16, 584, vc);
+		specHit(t.x, 504, 231, 104, t.action);
+		if (t.badge) drawBadgeAt(t.x + 231 - 32, 504 + 34, t.badge);
+	}
+}
+
 static void drawPlaying()
 {
 	gHits.clear();
-	bool offlineMusic = gOfflinePlayback && gOfflineVideoPath.empty() && !gOfflineAudioPath.empty();
-	drawPlainHeader("Now playing");
-	drawPlayTabs();
-	{
-		// Neutral top-right Close button (B badge).
-		int bx = PX(904), by = PX(28), bw = PXSpan(904, 88), bh = PXSpan(28, 88);
-		fillRoundBorder(bx, by, bw, bh, std::max(2, PX(20)), C_P_BADGE_BORDER, C_P_PANEL);
-		int ix = PX(948) - PX(18);
-		int iy = PX(72) - PX(18);
-		drawIcon(IC_CLOSE, ix, iy, std::max(8, PX(36)), C_P_TEXT);
-		addHit(bx, by, bw, bh, HA_STOP);
-		drawBadgeAt(904 + 88 - 12, 28 + 88 - 12, "B");
-	}
-
 	long long nowMs = btNowMs();
 	if (gPlayPage == PP_CONTROLS)
 	{
-		std::string title = displayTitleFor(gMedia.videoId, gMedia.title.empty() ? gMedia.videoId : gMedia.title);
-		auto tl = wrapText(gFBig, title, 604);
-		for (size_t i = 0; i < tl.size() && i < 2; i++)
-			drawText(gFBig, tl[i], 14, 74 + (int)i * 21, C_TEXT);
-		if (!gMedia.uploader.empty())
-			drawText(gFSmall, fitHead(gFSmall, gMedia.uploader, 600), 14, 118, C_DIM);
-
-		double pos = gPlayer.position();
-		double dur = gPlayer.duration() > 0 ? gPlayer.duration() : gMedia.duration;
-		double frac = dur > 0 ? std::max(0.0, std::min(1.0, pos / dur)) : 0.0;
-		int px = 16, py = 140, pw = 608, ph = 12;
-		fillRoundRect(px, py, pw, ph, ph / 2, C_PANEL2);
-		int fw = (int)lround(pw * frac);
-		if (fw > 0) fillRoundRect(px, py, std::max(ph, fw), ph, ph / 2, C_ACCENT);
-		addHit(px, py - 8, pw, ph + 30, HA_SEEK_ABS, 0);
-		drawText(gFSmall, fmtTime(pos), px, 156, C_TEXT);
-		drawTextRight(gFSmall, fmtTime(dur), px + pw, 156, C_DIM);
-
-		// row 1: playback controls (Close is the top-right X; Stop button removed)
-		const int bw = 97, bh = 52, gap = 6, bx = 65, by = 214;
-		std::vector<std::pair<std::string, int>> labels = {
-			{"-30s", -30}, {"-10s", -10}, {gPlayer.paused() ? "Play" : "Pause", 0}, {"+10s", 10}, {"+30s", 30}
-		};
-		for (int i = 0; i < (int)labels.size(); i++)
-		{
-			int x = bx + i * (bw + gap);
-			if (labels[i].second != 0)
-				drawButton(x, by, bw, bh, labels[i].first, C_PANEL2, C_TEXT, C_PANEL2, gFMed, HA_SEEK_REL, labels[i].second);
-			else
-			{
-				bool paused = gPlayer.paused();
-				drawIconLabelButton(x, by, bw, bh, paused ? IC_PLAY : IC_PAUSE, labels[i].first,
-				                    paused ? C_ACCENT : C_ACCENT_BG, paused ? C_DARK : C_ACCENT, C_ACCENT,
-				                    gFMed, HA_TOGGLE_PAUSE);
-			}
-			if (i == 0) drawBadgeAt((int)lround((x + bw - 4) * gUiScale), (int)lround((by + bh + 2) * gUiScale), "L2");
-			else if (i == 1) drawBadgeAt((int)lround((x + bw - 4) * gUiScale), (int)lround((by + bh + 2) * gUiScale), "L");
-			else if (i == 2) drawBadgeAt((int)lround((x + bw - 4) * gUiScale), (int)lround((by + bh + 2) * gUiScale), "A");
-			else if (i == 3) drawBadgeAt((int)lround((x + bw - 4) * gUiScale), (int)lround((by + bh + 2) * gUiScale), "R");
-			else if (i == 4) drawBadgeAt((int)lround((x + bw - 4) * gUiScale), (int)lround((by + bh + 2) * gUiScale), "R2");
-		}
-		// row 2: speed / quality / player volume
-		const int y2 = 274, h2 = 36, bw2 = 150, gap2 = 4;
-		char sp[32];
-		snprintf(sp, sizeof sp, "Speed %.3gx", gPlayer.speed());
-		char qlbl[32];
-		if (offlineMusic)
-			snprintf(qlbl, sizeof qlbl, "Saved music");
-		else
-			snprintf(qlbl, sizeof qlbl, "%s %dp", gOfflinePlayback ? "Saved" : "Quality",
-			         gOfflinePlayback ? gOfflineQuality : gQuality);
-		drawButton(bx, y2, bw2, h2, sp, C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_SPEED);
-		SDL_Color qbg = (!offlineMusic && gQualityMenu) ? C_ACCENT : C_PANEL2;
-		SDL_Color qfg = offlineMusic ? C_DIM : (gQualityMenu ? C_DARK : C_ACCENT);
-		SDL_Color qbd = (!offlineMusic && gQualityMenu) ? C_ACCENT : C_PANEL2;
-		drawButton(bx + (bw2 + gap2), y2, bw2, h2, qlbl, qbg, qfg, qbd, gFSmall, HA_QUALITY_OPEN);
-		drawBadgeAt((int)lround((bx + bw2 + gap2 + bw2 - 4) * gUiScale), (int)lround((y2 + h2 + 2) * gUiScale), "Y");
-		drawButton(bx + 2 * (bw2 + gap2), y2, bw2, h2, "Volume -", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_VOL_DOWN);
-		drawButton(bx + 3 * (bw2 + gap2), y2, bw2, h2, "Volume +", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_VOL_UP);
-		// row 3: Fit / Fill video size (two options), Audio-only, Settings
-		const int y3 = 316, h3 = 36, bw3 = 200, gap3 = 6, sw3 = 98;
-		bool fillOn = gVideoFill;
-		drawButton(bx, y3, sw3, h3, "Fit", fillOn ? C_PANEL2 : C_ACCENT, fillOn ? C_TEXT : C_DARK,
-		           fillOn ? C_PANEL2 : C_ACCENT, gFSmall, HA_VIDEO_ASPECT, 0);
-		drawButton(bx + sw3 + gap2, y3, sw3, h3, "Fill", fillOn ? C_ACCENT : C_PANEL2, fillOn ? C_DARK : C_TEXT,
-		           fillOn ? C_ACCENT : C_PANEL2, gFSmall, HA_VIDEO_ASPECT, 1);
-		bool ao = gPlayer.audioOnly();
-		int ax = bx + (bw3 + gap3);
-		if (offlineMusic)
-			drawButton(ax, y3, bw3, h3, "Music only", C_PANEL2, C_DIM, C_PANEL2, gFSmall, 0);
-		else
-			drawButton(ax, y3, bw3, h3, ao ? "Show video" : "Audio only", ao ? C_ACCENT : C_PANEL2,
-			           ao ? C_DARK : C_TEXT, ao ? C_ACCENT : C_PANEL2, gFSmall, HA_AUDIO_ONLY);
-		drawBadgeAt((int)lround((ax + bw3 - 4) * gUiScale), (int)lround((y3 + h3 + 2) * gUiScale), "L");
-		int sx = bx + 2 * (bw3 + gap3);
-		drawButton(sx, y3, bw3, h3, "Settings", C_PANEL2, C_TEXT, C_PANEL2, gFSmall, HA_SB_SETTINGS);
-		drawBadgeAt((int)lround((sx + bw3 - 4) * gUiScale), (int)lround((y3 + h3 + 2) * gUiScale), "L3");
-
-		if (!gNotice.empty())
-			drawTextCentered(gFMed, fitHead(gFMed, gNotice, 604), 320, 360, C_ACCENT);
-		if (!gSbToast.empty() && nowMs < gSbToastUntil)
-			drawTextCentered(gFMed, fitHead(gFMed, gSbToast, 604), 320, gNotice.empty() ? 360 : 382, C_ACCENT);
-		drawVideoVolumeIndicator(nowMs);
-		if (offlineMusic)
-			drawHints({
-				"A: pause   B: stop   Left/Right: -10/+10s   L2/R2: -30/+30s",
-				"X: undo skip   R: switch tab   L3: settings   SELECT: quit"
-			});
-		else if (gOfflinePlayback)
-			drawHints({
-				"A: pause   B: stop   Left/Right: -10/+10s   L2/R2: -30/+30s",
-				"X: undo skip   L: audio-only   R: switch tab   L3: settings   SELECT: quit"
-			});
-		else if (gKidsMode)
-			drawHints({
-				"A: pause   B: stop   Left/Right: -10/+10s   L2/R2: -30/+30s   Y: quality",
-				"X: undo skip   L: audio-only   R: switch tab   L3: parent controls   SELECT: quit"
-			});
-		else
-			drawHints({
-				"A: pause   B: stop   Left/Right: -10/+10s   L2/R2: -30/+30s   Y: quality",
-				"X: undo skip   L: audio-only   R: switch tab   L3: settings   SELECT: quit"
-			});
+		drawPlayerControlsPage(nowMs);
+		drawPlayerBottomNav();
+		if (gQualityMenu) drawQualityMenu();
+		return;
 	}
-	else if (gPlayPage == PP_INFO)
+	if (gPlayPage == PP_INFO)
 	{
 		std::string vid = gPlayDetails.videoId.empty() ? gMedia.videoId : gPlayDetails.videoId;
 		std::string origTitle = gPlayDetails.title.empty() ? (gMedia.title.empty() ? gMedia.videoId : gMedia.title) : gPlayDetails.title;
@@ -4244,9 +4299,8 @@ static void drawPlaying()
 			"Tap a replies button to load replies   Y: quality   X: undo skip   L3: settings   SELECT: quit"
 		});
 	}
+	drawPlayerBottomNav();
 	if (gQualityMenu) drawQualityMenu();
-	else if (gPlayPage != PP_CONTROLS && !gSbToast.empty() && nowMs < gSbToastUntil)
-		drawTextCentered(gFSmall, fitHead(gFSmall, gSbToast, 560), 320, 412, C_ACCENT);
 }
 
 // ======================= Phase 5 browsing UI / actions =======================
@@ -9994,7 +10048,6 @@ static void drawBottom()
 	if (isBrowsingState(gState) &&
 	    !(gState == ST_HISTORY && (gHistClearDialogOpen || gHistMenuIndex >= 0)))
 		drawDock(dockActiveForState());
-	if (gState == ST_PLAYING) drawBottomPlayHints();
 	if (gPinPurpose != PIN_NONE) drawPinModal();
 	if (gSysVol >= 0 && gSysVolUntil > btNowMs()) drawSysVolumeOverlay(gSysVol);
 	SDL_RenderPresent(gRen);
@@ -11811,35 +11864,33 @@ static void pressButton(int b)
 			else if (b == LB_X) sbDoUndo();
 			else if (b == LB_Y) openQualityMenu();
 			else if (b == LB_L3) sbOpenSettings();
-			else if (b == LB_R) playPageSet((gPlayPage + 1) % playPageCount());
+			else if (b == LB_R) cyclePlayerTab(1);
 		}
 		else if (gPlayPage == PP_INFO)
 		{
 			if (b == LB_UP) moveActiveSel(-1);
 			else if (b == LB_DOWN) moveActiveSel(1);
-			else if (b == LB_B) playPageSet(PP_CONTROLS);
-			else if (b == LB_LEFT) playPageSet(PP_CONTROLS);
-			else if (b == LB_RIGHT) playPageSet((gKidsMode || gOfflinePlayback) ? PP_CONTROLS : PP_RELATED);
+			else if (b == LB_B || b == LB_RIGHT) playPageSet(PP_CONTROLS);
+			else if (b == LB_LEFT) cyclePlayerTab(-1);
 			else if (b == LB_A || b == LB_START) { gPlayer.togglePause(); gVideoNeedsRedraw = true; gBottomDirty = true; }
 			else if (b == LB_L) toggleAudioOnly();
 			else if (b == LB_Y) openQualityMenu();
 			else if (b == LB_X) sbDoUndo();
 			else if (b == LB_L3) sbOpenSettings();
-			else if (b == LB_R) playPageSet((gPlayPage + 1) % playPageCount());
+			else if (b == LB_R) cyclePlayerTab(1);
 		}
 		else if (gPlayPage == PP_RELATED)
 		{
 			if (b == LB_UP) moveActiveSel(-1);
 			else if (b == LB_DOWN) moveActiveSel(1);
 			else if (b == LB_A || b == LB_START) activateActiveItem();
-			else if (b == LB_B) playPageSet(PP_CONTROLS);
-			else if (b == LB_LEFT) playPageSet(PP_CONTROLS);
-			else if (b == LB_RIGHT) playPageSet(PP_COMMENTS);
+			else if (b == LB_B || b == LB_LEFT) playPageSet(PP_CONTROLS);
+			else if (b == LB_RIGHT) cyclePlayerTab(1);
 			else if (b == LB_L) toggleAudioOnly();
 			else if (b == LB_Y) openQualityMenu();
 			else if (b == LB_X) sbDoUndo();
 			else if (b == LB_L3) sbOpenSettings();
-			else if (b == LB_R) playPageSet((gPlayPage + 1) % playPageCount());
+			else if (b == LB_R) cyclePlayerTab(1);
 		}
 		else
 		{
@@ -11848,13 +11899,14 @@ static void pressButton(int b)
 			else if (b == LB_L2) { gPlayCommentsScroll = std::max(0, gPlayCommentsScroll - 220); gPlayCommentsAutoMoreArmed = true; gBottomDirty = true; }
 			else if (b == LB_R2) { gPlayCommentsScroll = std::min(gPlayCommentsMaxScroll, gPlayCommentsScroll + 220); gPlayCommentsAutoMoreArmed = true; gBottomDirty = true; }
 			else if (b == LB_A || b == LB_START) { gPlayer.togglePause(); gVideoNeedsRedraw = true; gBottomDirty = true; }
-			else if (b == LB_B || b == LB_RIGHT) playPageSet(PP_CONTROLS);
-			else if (b == LB_LEFT) playPageSet(PP_RELATED);
+			else if (b == LB_B) playPageSet(PP_CONTROLS);
+			else if (b == LB_LEFT) cyclePlayerTab(-1);
+			else if (b == LB_RIGHT) cyclePlayerTab(1);
 			else if (b == LB_L) toggleAudioOnly();
 			else if (b == LB_Y) openQualityMenu();
 			else if (b == LB_X) sbDoUndo();
 			else if (b == LB_L3) sbOpenSettings();
-			else if (b == LB_R) playPageSet((gPlayPage + 1) % playPageCount());
+			else if (b == LB_R) cyclePlayerTab(1);
 		}
 	}
 	else if (gState == ST_ENDED)
@@ -12601,6 +12653,9 @@ static void handleHit(const Hit& hit, int clickX)
 		break;
 	case HA_QUALITY_OPEN:
 		if (gState == ST_PLAYING) openQualityMenu();
+		break;
+	case HA_PLAYER_MORE:
+		if (gState == ST_PLAYING) openQualityMenu(); // replaced by the More sheet in phase 3
 		break;
 	case HA_QUALITY_OPT:
 		if (gState == ST_PLAYING && gQualityMenu)
@@ -13501,10 +13556,12 @@ int main(int argc, char** argv)
 	gFPlayerBody = openFontPx(inter, 26);
 	gFPlayerBodyBold = openFontPx(interBold, 26);
 	gFPlayerLabel = openFontPx(inter, 22);
+	gFPlayerLabelBold = openFontPx(interBold, 22);
+	gFPlayerLarge = openFontPx(inter, 30);
 	gFBadge = openFontPx(inter, 18);
 	gFComment = openFontPx(inter, 28);
 	if (!gFTitle || !gFBig || !gFMed || !gFSmall || !gFPlayerTitle || !gFPlayerValue || !gFPlayerBody ||
-	    !gFPlayerBodyBold || !gFPlayerLabel || !gFBadge || !gFComment)
+	    !gFPlayerBodyBold || !gFPlayerLabel || !gFPlayerLabelBold || !gFPlayerLarge || !gFBadge || !gFComment)
 	{
 		btLog("fatal: fonts missing under %s", fontsDir.c_str());
 		return 1;
