@@ -174,7 +174,8 @@ def https_url(f):
     return u
 
 def probe_url(url, clen):
-    # Mirrors HttpStreams::probeUrl: verify the URL is usable beyond the first MiB.
+    # Mirrors HttpStreams::probeUrl: only a real HTTP 401/403/410 denial should block playback;
+    # transient network errors/timeouts let mpv try the stream instead of stalling resolution.
     if not https_url_ok(url) or len(url) > 4000:
         return False
     off = 2 * 1024 * 1024
@@ -184,12 +185,12 @@ def probe_url(url, clen):
         off = 0
     req = urllib.request.Request(url, headers={'User-Agent': UA_WEB, 'Range': 'bytes=%d-%d' % (off, off + 2047)})
     try:
-        with make_opener().open(req, timeout=10) as r:
+        with make_opener().open(req, timeout=8) as r:
             return r.status in (200, 206, 416)
     except urllib.error.HTTPError as e:
-        return e.code in (200, 206, 416)
+        return e.code not in (401, 403, 410)
     except Exception:
-        return False
+        return True
 
 def probe_url_pair(video_url, video_clen, audio_url, audio_clen, skip=False):
     # Prefetches verify URLs by downloading them with Range requests immediately, so skip the redundant probe.
@@ -316,13 +317,17 @@ def build_fields(video_id, data, quality, portrait=False, skip_probe=False):
 
 def resolve(video_id, quality, state_dir, portrait=False, skip_probe=False):
     last = 'unavailable'
+    opener = make_opener()
+    visitor = None
+    refreshed = False
     for attempt in range(MAX_ATTEMPTS):
-        opener = make_opener()
         try:
-            # attempt 0 uses the cached visitor first; retries refresh the anonymous session
-            visitor = load_visitor(video_id, state_dir, opener, force=(attempt in (1, 3)))
+            # Reuse the cached anonymous visitor; refresh it once only if YouTube rejects it/playability.
+            if visitor is None:
+                visitor = load_visitor(video_id, state_dir, opener, force=False)
             data = player_response(video_id, visitor, opener)
             ps = data.get('playabilityStatus') or {}
+            used_alt = False
             # Made-for-kids videos report UNPLAYABLE on the visionOS client. Retry the same anonymous
             # player endpoint with the anonymous iOS producer client before falling back to yt-dlp.
             if isinstance(ps, dict) and ps.get('status') != 'OK':
@@ -333,10 +338,49 @@ def resolve(video_id, quality, state_dir, portrait=False, skip_probe=False):
                 aps = (alt or {}).get('playabilityStatus') or {}
                 if isinstance(aps, dict) and aps.get('status') == 'OK':
                     data = alt
-            return build_fields(video_id, data, quality, portrait, skip_probe)
+                    used_alt = True
+                elif not refreshed:
+                    visitor = load_visitor(video_id, state_dir, opener, force=True)
+                    refreshed = True
+                    continue
+            try:
+                return build_fields(video_id, data, quality, portrait, skip_probe)
+            except Fallback as be:
+                if str(be) == 'restricted stream URLs' and not used_alt:
+                    try:
+                        alt = player_response(video_id, visitor, opener, 'ios_producer')
+                    except Fallback:
+                        alt = None
+                    aps = (alt or {}).get('playabilityStatus') or {}
+                    if isinstance(aps, dict) and aps.get('status') == 'OK':
+                        try:
+                            return build_fields(video_id, alt, quality, portrait, skip_probe)
+                        except Fallback:
+                            pass
+                raise
         except Fallback as e:
             last = str(e)
-            continue
+            if last.startswith('http 400') or last.startswith('http 401') or last.startswith('http 403'):
+                if not refreshed:
+                    try:
+                        visitor = load_visitor(video_id, state_dir, opener, force=True)
+                        refreshed = True
+                        continue
+                    except Fallback as e2:
+                        last = str(e2)
+                break
+            if last.startswith('playability') or last.startswith('bad json'):
+                if not refreshed:
+                    try:
+                        visitor = load_visitor(video_id, state_dir, opener, force=True)
+                        refreshed = True
+                        continue
+                    except Fallback as e2:
+                        last = str(e2)
+                break
+            if last.startswith('network '):
+                continue
+            break
     raise Fallback(last)
 
 def main():

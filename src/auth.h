@@ -31,8 +31,10 @@ public:
 	std::string userCode() const;
 	std::string verificationUrl() const;
 	std::string accountName() const;
+	std::string accountAvatarUrl() const;
 	std::string error() const;
 	uint64_t version() const { return version_.load(); }
+	bool networkTrouble() const { return networkTrouble_.load(); }
 
 	// Returns a valid Bearer access token, refreshing it synchronously if needed ("" if signed out/unavailable).
 	std::string accessToken();
@@ -73,9 +75,11 @@ private:
 
 	mutable std::mutex m_; // UI-visible state
 	std::string stateDir_;
-	std::string userCode_, verificationUrl_, error_, accountName_;
+	std::string userCode_, verificationUrl_, error_, accountName_, accountAvatarUrl_;
+	bool hasProfileRefresh_ = false;
 	std::atomic<bool> signedIn_{false};
 	std::atomic<int> status_{SignedOut};
+	std::atomic<bool> networkTrouble_{false};
 	std::atomic<uint64_t> version_{0};
 
 	mutable std::mutex tokenM_; // token material; never logged

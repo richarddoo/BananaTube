@@ -47,6 +47,7 @@ struct FileSink
 	std::atomic<int>* pct = nullptr;
 	std::atomic<bool>* cancel = nullptr;
 	bool overflow = false;
+	bool writeFailed = false;
 };
 
 size_t writeFile(char* p, size_t s, size_t n, void* ud)
@@ -55,7 +56,7 @@ size_t writeFile(char* p, size_t s, size_t n, void* ud)
 	if (w->cancel && w->cancel->load()) return 0;
 	size_t len = s * n;
 	if (w->got + (long long)len > w->maxBytes) { w->overflow = true; return 0; }
-	if (len && fwrite(p, 1, len, w->f) != len) return 0;
+	if (len && fwrite(p, 1, len, w->f) != len) { w->writeFailed = true; return 0; }
 	w->got += (long long)len;
 	if (w->pct && w->total > 0)
 	{
@@ -127,14 +128,14 @@ std::string cleanNotes(const std::string& in)
 		if (c == '#' || c == '*' || c == '`') continue;
 		if (space)
 		{
-			if (out.size() < 230) out += ' ';
+			if (out.size() < 1600) out += ' ';
 			space = false;
 		}
-		if (out.size() < 230) out += (char)c;
+		if (out.size() < 1600) out += (char)c;
 	}
 	while (!out.empty() && ((unsigned char)out.back() & 0xC0) == 0x80) out.pop_back();
 	while (!out.empty() && out.back() == ' ') out.pop_back();
-	if (out.size() >= 230) out += "...";
+	if (out.size() >= 1600) out += "...";
 	return out;
 }
 
@@ -375,9 +376,11 @@ bool UpdateService::fetchSmall(const std::string& url, size_t cap, std::string& 
 	return true;
 }
 
-bool UpdateService::downloadZip(const std::string& url, const std::string& path, long long expectedSize, long& code)
+bool UpdateService::downloadZip(const std::string& url, const std::string& path, long long expectedSize, long& code,
+                                bool& writeFailed)
 {
 	code = 0;
+	writeFailed = false;
 	CURL* c = curl_easy_init();
 	if (!c) return false;
 	FILE* f = fopen(path.c_str(), "wb");
@@ -416,6 +419,7 @@ bool UpdateService::downloadZip(const std::string& url, const std::string& path,
 	bool fileOk = fflush(f) == 0 && !ferror(f);
 	fsync(fileno(f));
 	fclose(f);
+	writeFailed = sink.writeFailed || !fileOk;
 	if (rc != CURLE_OK || sink.overflow || !fileOk) return false;
 	(void)expectedSize;
 	return true;
@@ -543,11 +547,13 @@ void UpdateService::download()
 		// Start the progress bar at the old/partial state.
 		progress_.store(0);
 		long zcode = 0;
-		if (!downloadZip(zipUrl, tmp, zipSize, zcode))
+		bool writeFailed = false;
+		if (!downloadZip(zipUrl, tmp, zipSize, zcode, writeFailed))
 		{
 			cleanupStaging();
 			if (cancel_.load()) { st_.store(State::Idle); bump(); return; }
-			setFailed("Download failed - check Wi-Fi and try again");
+			setFailed(writeFailed ? "Could not save the update - check free space"
+			                      : "Download failed - check Wi-Fi and try again");
 			return;
 		}
 		if (zcode != 200)

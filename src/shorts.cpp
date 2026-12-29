@@ -22,6 +22,7 @@ namespace {
 
 constexpr const char* UA_WEB = "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 constexpr const char* UA_IOS = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+constexpr const char* UA_IOS_PRODUCER = "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 constexpr const char* UA_VISIONOS = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 constexpr const char* UA_TV = "Mozilla/5.0 (SMART-TV; Linux; Tizen 8.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/7.0 Chrome/108.0.5359.1 TV Safari/537.36";
 constexpr const char* WEB_VERSION = "2.20261215.00.00";
@@ -128,7 +129,8 @@ CURL* threadCurl()
 }
 
 bool httpPost(const std::string& url, const std::string& body, const std::vector<std::string>& headers, const std::string& ua,
-              std::string& out, std::string& err, const HttpCancel& cancel, long timeoutSec = 12, bool allowRedirects = true)
+              std::string& out, std::string& err, const HttpCancel& cancel, long timeoutSec = 12, bool allowRedirects = true,
+              long httpVersion = 0)
 {
 	out.clear();
 	err.clear();
@@ -139,6 +141,7 @@ bool httpPost(const std::string& url, const std::string& body, const std::vector
 	HttpSink sink;
 	sink.cancel = &cancel;
 	curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+	curl_easy_setopt(c, CURLOPT_COOKIEFILE, "");
 	curl_easy_setopt(c, CURLOPT_POST, 1L);
 	curl_easy_setopt(c, CURLOPT_POSTFIELDS, body.data());
 	curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)body.size());
@@ -154,6 +157,7 @@ bool httpPost(const std::string& url, const std::string& body, const std::vector
 	curl_easy_setopt(c, CURLOPT_MAXREDIRS, 3L);
 	curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 4L);
 	curl_easy_setopt(c, CURLOPT_TIMEOUT, timeoutSec);
+	if (httpVersion) curl_easy_setopt(c, CURLOPT_HTTP_VERSION, httpVersion);
 	curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
 	curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, httpXferCb);
@@ -185,6 +189,7 @@ bool httpGet(const std::string& url, const std::vector<std::string>& headers, co
 	HttpSink sink;
 	sink.cancel = &cancel;
 	curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+	curl_easy_setopt(c, CURLOPT_COOKIEFILE, "");
 	curl_easy_setopt(c, CURLOPT_HTTPGET, 1L);
 	curl_easy_setopt(c, CURLOPT_HTTPHEADER, sl);
 	curl_easy_setopt(c, CURLOPT_USERAGENT, ua.c_str());
@@ -634,23 +639,61 @@ bool resolvePrefetchFast(const std::string& stateDir, const std::string& videoId
 {
 	std::string visitor;
 	if (!loadPrefetchVisitor(stateDir, videoId, cancel, visitor, err)) return false;
-	std::string body = std::string("{\"context\":{\"client\":{\"clientName\":\"VISIONOS\",\"clientVersion\":\"1.02\",") +
-	                   "\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\",\"userAgent\":\"" + UA_VISIONOS +
-	                   "\",\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"hl\":\"en\",\"timeZone\":\"UTC\",\"utcOffsetMinutes\":0}}," +
-	                   "\"videoId\":\"" + videoId +
-	                   "\",\"contentCheckOk\":true,\"racyCheckOk\":true,\"playbackContext\":{\"contentPlaybackContext\":{\"html5Preference\":\"HTML5_PREF_WANTS\"}}}";
-	std::vector<std::string> headers = {
-		"Content-Type: application/json", "Accept: application/json", "X-YouTube-Client-Name: 101",
-		"X-YouTube-Client-Version: 1.02", "Origin: https://www.youtube.com", "Referer: https://www.youtube.com/",
-		"Accept-Language: en-US,en;q=0.9", "X-Goog-Visitor-Id: " + visitor};
-	std::string resp;
-	if (!httpPost("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", body, headers, UA_VISIONOS, resp, err,
-	              cancel, 10))
-		return false;
+	auto fetchPlayer = [&](bool iosProducer, JsonValue& root, std::string& e) -> bool {
+		std::string body;
+		std::vector<std::string> headers = {
+			"Content-Type: application/json", "Accept: application/json", "Origin: https://www.youtube.com",
+			"Referer: https://www.youtube.com/", "Accept-Language: en-US,en;q=0.9", "X-Goog-Visitor-Id: " + visitor};
+		const char* ua = UA_VISIONOS;
+		if (iosProducer)
+		{
+			// Made-for-kids Shorts report UNPLAYABLE on visionOS; the anonymous iOS producer client returns
+			// the same avc1 + mp4a adaptive formats for them.
+			body = std::string("{\"context\":{\"client\":{\"clientName\":\"IOS_PRODUCER\",\"clientVersion\":\"0.147.945\",") +
+			       "\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\",\"osName\":\"iPhone\",\"osVersion\":\"18.3.2.22D82\"," +
+			       "\"hl\":\"en\",\"gl\":\"US\",\"timeZone\":\"UTC\",\"utcOffsetMinutes\":0}}," +
+			       "\"videoId\":\"" + videoId +
+			       "\",\"contentCheckOk\":true,\"racyCheckOk\":true,\"playbackContext\":{\"contentPlaybackContext\":{\"html5Preference\":\"HTML5_PREF_WANTS\"}}}";
+			headers.push_back("X-YouTube-Client-Name: 92");
+			headers.push_back("X-YouTube-Client-Version: 0.147.945");
+			ua = UA_IOS_PRODUCER;
+		}
+		else
+		{
+			body = std::string("{\"context\":{\"client\":{\"clientName\":\"VISIONOS\",\"clientVersion\":\"1.02\",") +
+			       "\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\",\"userAgent\":\"" + UA_VISIONOS +
+			       "\",\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"hl\":\"en\",\"timeZone\":\"UTC\",\"utcOffsetMinutes\":0}}," +
+			       "\"videoId\":\"" + videoId +
+			       "\",\"contentCheckOk\":true,\"racyCheckOk\":true,\"playbackContext\":{\"contentPlaybackContext\":{\"html5Preference\":\"HTML5_PREF_WANTS\"}}}";
+			headers.push_back("X-YouTube-Client-Name: 101");
+			headers.push_back("X-YouTube-Client-Version: 1.02");
+		}
+		std::string resp;
+		if (!httpPost("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", body, headers, ua, resp, e,
+		              cancel, 10))
+			return false;
+		std::string perr;
+		if (!btParseJson(resp, root, perr)) { e = "invalid JSON: " + perr; return false; }
+		return true;
+	};
 	JsonValue root;
-	std::string perr;
-	if (!btParseJson(resp, root, perr)) { err = "invalid JSON: " + perr; return false; }
-	return parseFastPortrait(root, videoId, quality, m, err);
+	if (!fetchPlayer(false, root, err)) return false;
+	if (parseFastPortrait(root, videoId, quality, m, err)) return true;
+	if (err == "playability not OK")
+	{
+		JsonValue alt;
+		std::string altErr;
+		ResolvedMedia altMedia;
+		std::string altParseErr;
+		if (fetchPlayer(true, alt, altErr) && parseFastPortrait(alt, videoId, quality, altMedia, altParseErr))
+		{
+			m = std::move(altMedia);
+			err.clear();
+			return true;
+		}
+		err = "playability not OK";
+	}
+	return false;
 }
 
 } // namespace
@@ -1708,7 +1751,7 @@ void ShortsPrefetcher::worker()
 				err.clear();
 				Extractor ex;
 				std::string watchUrl = "https://www.youtube.com/watch?v=" + id;
-				bool started = ex.start(watchUrl, appRoot_, quality_, err, 0, stateDir_, true, true);
+				bool started = ex.start(watchUrl, appRoot_, quality_, err, 0, stateDir_, true, true, false);
 				if (!started)
 				{
 					if (abortFlag_.load() || !stillWanted(id)) cancelled = true;
@@ -1752,7 +1795,7 @@ void ShortsPrefetcher::worker()
 		if (!ok)
 		{
 			markState(ShortPrefetchState::Failed, err.empty() ? "resolve failed" : err, 0, 0, 0, ResolvedMedia{});
-			btLog("shorts: prefetch %s resolve failed: %s", id.c_str(), err.c_str());
+			btLog("shorts: error request=prefetch attempt=1 id=%s cause=%s", id.c_str(), err.empty() ? "resolve failed" : err.c_str());
 			continue;
 		}
 		if (media.videoId != id || media.videoUrl.empty() || media.audioUrl.empty())
@@ -1955,7 +1998,7 @@ void ShortsPrefetcher::worker()
 					break;
 				}
 				markState(ShortPrefetchState::Failed, dlErr.empty() ? "download failed" : dlErr, resolveMs, 0, 0, media);
-				btLog("shorts: prefetch %s download failed after %lld ms: %s", id.c_str(), btNowMs() - tDl0, dlErr.c_str());
+				btLog("shorts: error request=prefetch attempt=1 id=%s cause=download failed after %lld ms: %s", id.c_str(), btNowMs() - tDl0, dlErr.c_str());
 				break;
 			}
 			long long downloadMs = btNowMs() - tDl0;
@@ -2468,7 +2511,7 @@ bool ShortsComments::fetchRepliesFor(const std::string& videoId, const std::stri
 	HttpCancel cancel{&jobGen_, gen};
 	std::string resp, err;
 	bool ok = httpPost("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", webNextBody("continuation", token),
-	                   headers, UA_WEB, resp, err, cancel, 12);
+	                   headers, UA_WEB, resp, err, cancel, 12, true, CURL_HTTP_VERSION_1_1);
 	auto finishState = [&](int newState) {
 		std::lock_guard<std::mutex> g(m_);
 		auto it = cache_.find(videoId);
@@ -2613,7 +2656,7 @@ bool ShortsComments::httpCommentsJob(const Job& job, std::string& err)
 	{
 		std::string resp;
 		if (!httpPost("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", webNextBody("videoId", job.videoId), headers,
-		              UA_WEB, resp, err, cancel, 12))
+		              UA_WEB, resp, err, cancel, 12, true, CURL_HTTP_VERSION_1_1))
 		{
 			if (isCancelled(gen)) { cancelledReset(); return false; }
 			publishFailed(err.empty() ? "Could not load comments" : "Could not load comments: " + err);
@@ -2647,7 +2690,7 @@ bool ShortsComments::httpCommentsJob(const Job& job, std::string& err)
 		std::string resp2;
 		std::string err2;
 		if (!httpPost("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", webNextBody("continuation", token), headers,
-		              UA_WEB, resp2, err2, cancel, 12))
+		              UA_WEB, resp2, err2, cancel, 12, true, CURL_HTTP_VERSION_1_1))
 		{
 			if (isCancelled(gen)) { cancelledReset(); return false; }
 			publishFailed(err2.empty() ? "Could not load comments" : "Could not load comments: " + err2);
@@ -2704,7 +2747,7 @@ bool ShortsComments::httpCommentsJob(const Job& job, std::string& err)
 	}
 	std::string resp;
 	if (!httpPost("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", webNextBody("continuation", token), headers, UA_WEB,
-	              resp, err, cancel, 12))
+	              resp, err, cancel, 12, true, CURL_HTTP_VERSION_1_1))
 	{
 		if (isCancelled(gen)) { cancelledReset(); return false; }
 		publishFailed("Could not load more comments");

@@ -76,6 +76,9 @@ public:
 	std::string lastImportMessage() const;
 
 	void refreshRecommendations(bool force);
+	// Ignores the current history.tsv mtime for automatic For You refreshes (e.g. after marking a
+	// video watched in the feed); a later playback history edit or manual refresh still rebuilds.
+	void ignoreCurrentHistoryEdit();
 	void clearImported();
 	// Removes only the imported watch history (keeps imported subscriptions and recommendations).
 	void clearImportedHistory();
@@ -109,8 +112,10 @@ private:
 	std::vector<LocalHomeTopic> homeTopics_;
 	long long recBuiltAt_ = 0;
 	long long subFeedBuiltAt_ = 0;
+	bool subFeedDurations_ = false;
 	long long homeTopicsBuiltAt_ = 0;
 	long long recAttemptAt_ = 0;
+	long long ignoredHistoryMtime_ = 0;
 	bool recBuilding_ = false;
 	bool recWant_ = false, recWantForce_ = false;
 	std::string recError_;

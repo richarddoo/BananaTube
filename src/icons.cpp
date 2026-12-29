@@ -16,6 +16,7 @@ SDL_Renderer* gRen = nullptr;
 float gScale = 1.0f;
 std::map<uint64_t, SDL_Texture*> gCache;
 std::map<uint64_t, SDL_Texture*> gLogoCache;
+std::map<uint64_t, SDL_Texture*> gSpinnerCache;
 struct CornerKey
 {
 	int r;
@@ -144,6 +145,102 @@ bool gearInside(float x, float y)
 	return shape <= 0.f && sdCircle(x, y, 12.f, 12.f, 3.05f) > 0.f;
 }
 
+float sdLikeUnion(float x, float y)
+{
+	// Thumb-up outline: separate cuff on the left and a raised thumb joining the palm.
+	float cuff = sdRoundBox(x, y, 4.4f, 14.6f, 1.5f, 4.2f, 0.7f);
+	float palm = sdRoundBox(x, y, 13.7f, 15.0f, 4.7f, 4.0f, 1.5f);
+	float thumb = sdCapsule(x, y, 10.4f, 11.2f, 12.0f, 5.9f, 1.85f);
+	float join = sdCircle(x, y, 10.9f, 11.4f, 1.7f);
+	return std::min(std::min(cuff, palm), std::min(thumb, join));
+}
+
+float sdBookmarkPoly(float x, float y)
+{
+	static const float p[] = {7.0f, 4.0f, 17.0f, 4.0f, 17.0f, 20.2f, 12.0f, 16.2f, 7.0f, 20.2f};
+	return sdPoly(x, y, p, 5);
+}
+
+// Tabler outline icons (24x24 grid, ~2px round strokes).
+bool tablerHomeInside(float x, float y)
+{
+	const float w = 0.92f;
+	// Roof and eaves: M5 12H3l9-9 9 9h-2
+	if (sdCapsule(x, y, 3.2f, 12.0f, 12.0f, 3.2f, w) <= 0.f) return true;
+	if (sdCapsule(x, y, 12.0f, 3.2f, 20.8f, 12.0f, w) <= 0.f) return true;
+	// Walls: open-top rounded U (M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7)
+	if (sdCapsule(x, y, 5.0f, 12.0f, 5.0f, 19.0f, w) <= 0.f) return true;
+	if (sdCapsule(x, y, 19.0f, 12.0f, 19.0f, 19.0f, w) <= 0.f) return true;
+	if (arcRing(x, y, 7.0f, 19.0f, 2.0f, w * 2.f, kPi * 0.5f, kPi) ) return true;
+	if (arcRing(x, y, 17.0f, 19.0f, 2.0f, w * 2.f, 0.f, kPi * 0.5f)) return true;
+	if (sdCapsule(x, y, 7.0f, 21.0f, 17.0f, 21.0f, w) <= 0.f) return true;
+	// Door: M9 21v-6a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v6
+	if (sdCapsule(x, y, 9.0f, 21.0f, 9.0f, 15.0f, w) <= 0.f) return true;
+	if (sdCapsule(x, y, 15.0f, 21.0f, 15.0f, 15.0f, w) <= 0.f) return true;
+	if (arcRing(x, y, 11.0f, 15.0f, 2.0f, w * 2.f, kPi, kPi * 1.5f)) return true;
+	if (arcRing(x, y, 13.0f, 15.0f, 2.0f, w * 2.f, -kPi * 0.5f, 0.f)) return true;
+	if (sdCapsule(x, y, 11.0f, 13.0f, 13.0f, 13.0f, w) <= 0.f) return true;
+	return false;
+}
+
+bool tablerMessageInside(float x, float y)
+{
+	const float w = 0.92f;
+	if (std::fabs(sdRoundBox(x, y, 12.0f, 11.0f, 8.8f, 6.8f, 3.0f)) <= w) return true;
+	if (sdCapsule(x, y, 10.0f, 17.8f, 5.2f, 21.0f, w) <= 0.f) return true;
+	if (sdCapsule(x, y, 5.2f, 21.0f, 5.2f, 17.8f, w) <= 0.f) return true;
+	if (sdCapsule(x, y, 8.0f, 9.0f, 16.0f, 9.0f, w) <= 0.f) return true;
+	if (sdCapsule(x, y, 8.0f, 13.0f, 14.0f, 13.0f, w) <= 0.f) return true;
+	return false;
+}
+
+bool tablerVolumeInside(float x, float y)
+{
+	static const float spk[] = {3.4f, 9.4f, 7.0f, 9.4f, 11.6f, 5.0f, 11.6f, 19.0f, 7.0f, 14.6f, 3.4f, 14.6f};
+	if (std::fabs(sdPoly(x, y, spk, 6)) <= 0.92f) return true;
+	if (arcRing(x, y, 11.8f, 12.0f, 4.8f, 1.7f, -0.82f, 0.82f)) return true;
+	if (arcRing(x, y, 11.8f, 12.0f, 7.8f, 1.7f, -0.82f, 0.82f)) return true;
+	return false;
+}
+
+bool tablerEyeInside(float x, float y)
+{
+	// Tabler eye outline: almond-shaped lid plus an outlined pupil.
+	const float nx = (x - 12.0f) / 9.0f;
+	const float h = 5.55f;
+	bool outer = false;
+	if (std::fabs(nx) <= 1.0f)
+	{
+		float curve = h * (1.0f - nx * nx);
+		float side = y >= 12.0f ? 1.0f : -1.0f;
+		float ey = 12.0f + side * curve;
+		float slope = side * h * (-2.0f * nx / 9.0f);
+		float d = std::fabs(y - ey) / std::sqrt(1.0f + slope * slope);
+		outer = d <= 0.98f;
+	}
+	if (len2(x - 3.0f, y - 12.0f) <= 0.98f || len2(x - 21.0f, y - 12.0f) <= 0.98f) outer = true;
+	if (outer) return true;
+	return std::fabs(len2(x - 12.0f, y - 12.0f) - 2.35f) <= 0.92f;
+}
+
+bool tablerPhotoInside(float x, float y)
+{
+	if (std::fabs(sdRoundBox(x, y, 12.0f, 12.0f, 8.4f, 7.2f, 2.0f)) <= 0.95f) return true;
+	if (std::fabs(sdCircle(x, y, 8.4f, 9.2f, 1.55f)) <= 0.85f) return true;
+	if (sdCapsule(x, y, 4.8f, 17.0f, 9.4f, 12.4f, 0.85f) <= 0.f) return true;
+	if (sdCapsule(x, y, 9.4f, 12.4f, 13.2f, 16.2f, 0.85f) <= 0.f) return true;
+	if (sdCapsule(x, y, 13.2f, 16.2f, 15.4f, 14.0f, 0.85f) <= 0.f) return true;
+	if (sdCapsule(x, y, 15.4f, 14.0f, 19.2f, 17.8f, 0.85f) <= 0.f) return true;
+	return false;
+}
+
+bool tablerShiftInside(float x, float y)
+{
+	static const float arrow[] = {12.0f, 3.4f, 21.0f, 12.4f, 15.4f, 12.4f, 15.4f, 20.0f,
+	                              8.6f, 20.0f, 8.6f, 12.4f, 3.0f, 12.4f};
+	return std::fabs(sdPoly(x, y, arrow, 7)) <= 1.0f;
+}
+
 bool iconInside(BtIcon ic, float x, float y)
 {
 	switch (ic)
@@ -211,6 +308,70 @@ bool iconInside(BtIcon ic, float x, float y)
 		       std::fabs(sdRoundBox(x, y, 12.f, 14.3f, 5.4f, 6.6f, 1.4f)) <= 1.05f ||
 		       sdCapsule(x, y, 9.9f, 10.3f, 9.9f, 17.8f, 0.75f) <= 0.f ||
 		       sdCapsule(x, y, 14.1f, 10.3f, 14.1f, 17.8f, 0.75f) <= 0.f;
+	case IC_LIKE:
+		return std::fabs(sdLikeUnion(x, y)) <= 1.05f;
+	case IC_BOOKMARK:
+		return std::fabs(sdBookmarkPoly(x, y)) <= 1.15f;
+	case IC_BACK:
+		return sdCapsule(x, y, 20.0f, 12.f, 5.0f, 12.f, 1.55f) <= 0.f ||
+		       sdCapsule(x, y, 11.4f, 6.3f, 5.2f, 12.f, 1.55f) <= 0.f ||
+		       sdCapsule(x, y, 11.4f, 17.7f, 5.2f, 12.f, 1.55f) <= 0.f;
+	case IC_VIDEO:
+		return std::fabs(sdRoundBox(x, y, 12.f, 12.f, 8.4f, 7.4f, 1.5f)) <= 1.0f ||
+		       sdCapsule(x, y, 12.f, 4.6f, 12.f, 19.4f, 0.85f) <= 0.f ||
+		       sdCapsule(x, y, 3.6f, 12.f, 20.4f, 12.f, 0.85f) <= 0.f;
+	case IC_MUSIC:
+		return sdCircle(x, y, 7.6f, 17.8f, 2.6f) <= 0.f ||
+		       sdCircle(x, y, 16.4f, 15.8f, 2.6f) <= 0.f ||
+		       sdCapsule(x, y, 9.9f, 17.8f, 9.9f, 7.2f, 1.15f) <= 0.f ||
+		       sdCapsule(x, y, 18.7f, 15.8f, 18.7f, 5.2f, 1.15f) <= 0.f ||
+		       sdCapsule(x, y, 9.9f, 6.8f, 18.7f, 4.8f, 1.6f) <= 0.f;
+	case IC_PLUS:
+		return sdCapsule(x, y, 4.8f, 12.f, 19.2f, 12.f, 1.55f) <= 0.f ||
+		       sdCapsule(x, y, 12.f, 4.8f, 12.f, 19.2f, 1.55f) <= 0.f;
+	case IC_MINUS:
+		return sdCapsule(x, y, 4.8f, 12.f, 19.2f, 12.f, 1.55f) <= 0.f;
+	case IC_BACKSPACE:
+	{
+		static const float tag[] = {9.0f, 4.8f, 20.4f, 4.8f, 20.4f, 19.2f, 9.0f, 19.2f, 3.8f, 12.f};
+		return std::fabs(sdPoly(x, y, tag, 5)) <= 1.15f ||
+		       sdCapsule(x, y, 11.4f, 9.2f, 15.8f, 14.8f, 1.05f) <= 0.f ||
+		       sdCapsule(x, y, 15.8f, 9.2f, 11.4f, 14.8f, 1.05f) <= 0.f;
+	}
+	case IC_CHEVRON_LEFT:
+		return sdCapsule(x, y, 15.8f, 5.8f, 8.5f, 12.f, 1.55f) <= 0.f ||
+		       sdCapsule(x, y, 8.5f, 12.f, 15.8f, 18.2f, 1.55f) <= 0.f;
+	case IC_TABLER_SWAP:
+		return sdCapsule(x, y, 16.0f, 3.6f, 20.0f, 7.6f, 0.95f) <= 0.f ||
+		       sdCapsule(x, y, 20.0f, 7.6f, 16.0f, 11.6f, 0.95f) <= 0.f ||
+		       sdCapsule(x, y, 4.0f, 7.6f, 20.0f, 7.6f, 0.95f) <= 0.f ||
+		       sdCapsule(x, y, 8.0f, 20.4f, 4.0f, 16.4f, 0.95f) <= 0.f ||
+		       sdCapsule(x, y, 4.0f, 16.4f, 8.0f, 12.4f, 0.95f) <= 0.f ||
+		       sdCapsule(x, y, 4.0f, 16.4f, 20.0f, 16.4f, 0.95f) <= 0.f;
+	case IC_TABLER_HOME: return tablerHomeInside(x, y);
+	case IC_TABLER_CHEVRON_UP:
+		return sdCapsule(x, y, 6.2f, 14.8f, 12.0f, 9.0f, 0.95f) <= 0.f ||
+		       sdCapsule(x, y, 12.0f, 9.0f, 17.8f, 14.8f, 0.95f) <= 0.f;
+	case IC_TABLER_CHEVRON_DOWN:
+		return sdCapsule(x, y, 6.2f, 9.2f, 12.0f, 15.0f, 0.95f) <= 0.f ||
+		       sdCapsule(x, y, 12.0f, 15.0f, 17.8f, 9.2f, 0.95f) <= 0.f;
+	case IC_TABLER_PLAYER_PLAY:
+	{
+		static const float tri[] = {7.2f, 4.4f, 7.2f, 19.6f, 19.6f, 12.0f};
+		return std::fabs(sdPoly(x, y, tri, 3)) <= 0.95f;
+	}
+	case IC_TABLER_PLAYER_PAUSE:
+		return std::fabs(sdRoundBox(x, y, 8.0f, 12.0f, 2.1f, 7.0f, 1.0f)) <= 0.92f ||
+		       std::fabs(sdRoundBox(x, y, 16.0f, 12.0f, 2.1f, 7.0f, 1.0f)) <= 0.92f;
+	case IC_TABLER_MESSAGE: return tablerMessageInside(x, y);
+	case IC_TABLER_VOLUME: return tablerVolumeInside(x, y);
+	case IC_TABLER_ARROW_LEFT:
+		return sdCapsule(x, y, 19.0f, 12.0f, 5.0f, 12.0f, 0.95f) <= 0.f ||
+		       sdCapsule(x, y, 5.0f, 12.0f, 11.0f, 6.0f, 0.95f) <= 0.f ||
+		       sdCapsule(x, y, 5.0f, 12.0f, 11.0f, 18.0f, 0.95f) <= 0.f;
+	case IC_TABLER_EYE: return tablerEyeInside(x, y);
+	case IC_TABLER_SHIFT: return tablerShiftInside(x, y);
+	case IC_TABLER_PHOTO: return tablerPhotoInside(x, y);
 	default: return false;
 	}
 }
@@ -273,10 +434,12 @@ void iconsShutdown()
 {
 	for (auto& kv : gCache) if (kv.second) SDL_DestroyTexture(kv.second);
 	for (auto& kv : gLogoCache) if (kv.second) SDL_DestroyTexture(kv.second);
+	for (auto& kv : gSpinnerCache) if (kv.second) SDL_DestroyTexture(kv.second);
 	for (auto& kv : gCornerCache) if (kv.second) SDL_DestroyTexture(kv.second);
 	for (auto& kv : gMaskCache) if (kv.second) SDL_DestroyTexture(kv.second);
 	gCache.clear();
 	gLogoCache.clear();
+	gSpinnerCache.clear();
 	gCornerCache.clear();
 	gMaskCache.clear();
 	gRen = nullptr;
@@ -319,6 +482,71 @@ void drawIcon(BtIcon ic, int x, int y, int size, SDL_Color c)
 		gCache[key] = tex;
 	}
 	SDL_Rect dst{x, y, size, size};
+	SDL_RenderCopy(gRen, tex, nullptr, &dst);
+}
+
+void drawSpinnerAA(int cx, int cy, int size, SDL_Color c, int phase)
+{
+	if (!gRen || size <= 0) return;
+	int pw = std::max(1, (int)std::lround(size * gScale));
+	int ph = ((phase % 12) + 12) % 12;
+	uint64_t key = (uint64_t)pw | ((uint64_t)ph << 16) | ((uint64_t)c.r << 24) | ((uint64_t)c.g << 32) |
+	               ((uint64_t)c.b << 40) | ((uint64_t)c.a << 48);
+	auto it = gSpinnerCache.find(key);
+	SDL_Texture* tex = it != gSpinnerCache.end() ? it->second : nullptr;
+	if (!tex)
+	{
+		std::vector<uint8_t> px((size_t)pw * pw * 4, 0);
+		const float start = (-120.0f + (float)ph * 30.0f) * kPi / 180.0f;
+		const float sweep = 270.0f * kPi / 180.0f;
+		const float ringR = 8.40f, halfStroke = 1.08f;
+		for (int py = 0; py < pw; py++)
+		{
+			for (int pxl = 0; pxl < pw; pxl++)
+			{
+				int hits = 0;
+				for (int sy = 0; sy < kSS; sy++)
+				{
+					for (int sx = 0; sx < kSS; sx++)
+					{
+						float gx = (pxl + (sx + 0.5f) / kSS) * 24.f / pw;
+						float gy = (py + (sy + 0.5f) / kSS) * 24.f / pw;
+						float dx = gx - 12.f, dy = gy - 12.f;
+						float rr = std::sqrt(dx * dx + dy * dy);
+						bool in = false;
+						if (std::fabs(rr - ringR) <= halfStroke)
+						{
+							float a = std::atan2(dy, dx) - start;
+							while (a < 0.f) a += 2.f * kPi;
+							while (a >= 2.f * kPi) a -= 2.f * kPi;
+							if (a <= sweep) in = true;
+							else
+							{
+								float ax = 12.f + std::cos(start) * ringR, ay = 12.f + std::sin(start) * ringR;
+								float bx = 12.f + std::cos(start + sweep) * ringR, by = 12.f + std::sin(start + sweep) * ringR;
+								if (len2(gx - ax, gy - ay) <= halfStroke || len2(gx - bx, gy - by) <= halfStroke) in = true;
+							}
+						}
+						if (in) hits++;
+					}
+				}
+				if (!hits) continue;
+				float cov = (float)hits / (float)(kSS * kSS);
+				size_t o = ((size_t)py * pw + pxl) * 4;
+				px[o] = c.r; px[o + 1] = c.g; px[o + 2] = c.b;
+				px[o + 3] = (uint8_t)std::lround(cov * c.a);
+			}
+		}
+		tex = makeTexture(pw, pw, px.data());
+		if (!tex) return;
+		if (gSpinnerCache.size() > 96)
+		{
+			for (auto& kv : gSpinnerCache) if (kv.second) SDL_DestroyTexture(kv.second);
+			gSpinnerCache.clear();
+		}
+		gSpinnerCache[key] = tex;
+	}
+	SDL_Rect dst{cx - size / 2, cy - size / 2, size, size};
 	SDL_RenderCopy(gRen, tex, nullptr, &dst);
 }
 
@@ -472,6 +700,34 @@ void drawTextureRoundedAA(SDL_Texture* tex, int x, int y, int w, int h, int r, S
 	if (!tex || !gRen || w <= 0 || h <= 0) return;
 	SDL_Rect dst{x, y, w, h};
 	SDL_RenderCopy(gRen, tex, nullptr, &dst);
+	r = std::max(0, std::min(r, std::min(w, h) / 2));
+	if (r == 0) return;
+	SDL_Color m = bg;
+	m.a = 255;
+	SDL_Texture* mask = cornerTexture(r, m, true, true);
+	drawCorners(mask, x, y, w, h, r);
+}
+
+void drawTextureAspectFillRoundedAA(SDL_Texture* tex, int x, int y, int w, int h, int r, SDL_Color bg)
+{
+	if (!tex || !gRen || w <= 0 || h <= 0) return;
+	int tw = 0, th = 0;
+	if (SDL_QueryTexture(tex, nullptr, nullptr, &tw, &th) != 0 || tw <= 0 || th <= 0) return;
+	SDL_Rect src{0, 0, tw, th};
+	double srcAspect = (double)tw / (double)th;
+	double dstAspect = (double)w / (double)h;
+	if (srcAspect > dstAspect)
+	{
+		src.w = std::max(1, (int)std::lround((double)th * dstAspect));
+		src.x = (tw - src.w) / 2;
+	}
+	else if (srcAspect < dstAspect)
+	{
+		src.h = std::max(1, (int)std::lround((double)tw / dstAspect));
+		src.y = (th - src.h) / 2;
+	}
+	SDL_Rect dst{x, y, w, h};
+	SDL_RenderCopy(gRen, tex, &src, &dst);
 	r = std::max(0, std::min(r, std::min(w, h) / 2));
 	if (r == 0) return;
 	SDL_Color m = bg;

@@ -108,3 +108,68 @@ inline bool idleDue(bool eligible, long long lastInputMs, long long nowMs, long 
 	return eligible && lastInputMs > 0 && nowMs - lastInputMs >= idleMs;
 }
 } // namespace playui
+
+// Signed-out Home / Subscriptions "Mark as watched" swipe rules (shared with History delete).
+namespace feedui
+{
+inline bool markWatchedAvailable(bool signedIn, bool kidsMode) { return !signedIn && !kidsMode; }
+
+inline bool markWatchedEligible(bool available, bool isChannel, bool isPlaylist)
+{
+	return available && !isChannel && !isPlaylist;
+}
+
+// Icon-only trailing action panel: a full-row-height block, a little wider than the row is tall so
+// the centered icon has breathing room. Never narrower than the icon plus its horizontal padding.
+inline int swipeActionRevealWidth(int rowHeight, int iconSize, int padX)
+{
+	int row = std::max(1, rowHeight);
+	int panel = row + row / 3;
+	int minForIcon = std::max(1, iconSize) + 2 * std::max(0, padX);
+	return std::max(panel, minForIcon);
+}
+
+// A short swipe (about a sixth of the action width, matching History's short swipe) commits to the
+// fully open state.
+inline int markWatchedOpenThreshold(int revealWidth)
+{
+	int reveal = std::max(1, revealWidth);
+	int threshold = std::max(24, (reveal + 5) / 6);
+	return std::max(1, std::min(reveal, threshold));
+}
+
+inline bool markWatchedOpens(int dragOffset, int revealWidth)
+{
+	return dragOffset >= markWatchedOpenThreshold(revealWidth);
+}
+
+// Dragging an open action back toward the right closes it with a similarly short swipe.
+inline bool markWatchedCloses(int dragOffset, int revealWidth)
+{
+	int reveal = std::max(1, revealWidth);
+	return dragOffset <= std::max(0, reveal - markWatchedOpenThreshold(reveal));
+}
+
+// Smooth exponential settle used for opening/closing the swipe action. Snaps to the target
+// once within half a logical pixel so the animation reliably finishes.
+inline double markWatchedSwipeStep(double current, double target, long long dtMs, double tauMs = 45.0)
+{
+	if (!std::isfinite(current) || !std::isfinite(target)) return target;
+	if (dtMs <= 0 || tauMs <= 0) return current;
+	double dt = (double)std::min<long long>(dtMs, 50);
+	double k = 1.0 - std::exp(-dt / tauMs);
+	if (k < 0.05) k = 0.05;
+	double next = current + (target - current) * k;
+	if (std::fabs(target - next) <= 0.5) return target;
+	return next;
+}
+} // namespace feedui
+
+// Shared D-pad hold-to-repeat timing for list navigation.
+namespace navui
+{
+inline constexpr long long kDpadHoldDelayMs = 350;
+inline constexpr long long kDpadRepeatMs = 95;
+inline long long firstRepeatAt(long long pressMs) { return pressMs + kDpadHoldDelayMs; }
+inline long long nextRepeatAt(long long nowMs) { return nowMs + kDpadRepeatMs; }
+} // namespace navui

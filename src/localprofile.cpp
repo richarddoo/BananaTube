@@ -147,10 +147,11 @@ bool parseFeedItem(const std::vector<std::string>& p, YtItem& it)
 	return true;
 }
 
-bool loadFeedFile(const std::string& path, std::vector<YtItem>& out, long long& built)
+bool loadFeedFile(const std::string& path, std::vector<YtItem>& out, long long& built, bool* durationsTag = nullptr)
 {
 	out.clear();
 	built = 0;
+	if (durationsTag) *durationsTag = false;
 	std::ifstream f(path);
 	if (!f) return false;
 	std::string line;
@@ -162,6 +163,7 @@ bool loadFeedFile(const std::string& path, std::vector<YtItem>& out, long long& 
 		{
 			size_t p = line.find("built=");
 			if (p != std::string::npos) built = atoll(line.c_str() + p + 6);
+			if (durationsTag && line.find("durations=1") != std::string::npos) *durationsTag = true;
 			continue;
 		}
 		auto p = splitTabs(line);
@@ -339,7 +341,8 @@ void LocalProfileService::init(const std::string& appRoot, const std::string& st
 		{
 			long long now = (long long)time(nullptr);
 			bool recStale = recBuiltAt_ <= 0 || homeTopicsBuiltAt_ <= 0 || now - recBuiltAt_ > REC_STALE_SEC;
-			bool feedStale = !subs_.empty() && (subFeedBuiltAt_ <= 0 || now - subFeedBuiltAt_ > SUB_FEED_STALE_SEC);
+			bool feedStale = !subs_.empty() &&
+			                 (subFeedBuiltAt_ <= 0 || now - subFeedBuiltAt_ > SUB_FEED_STALE_SEC || !subFeedDurations_);
 			if (recStale || feedStale)
 			{
 				recWant_ = true;
@@ -650,7 +653,7 @@ void LocalProfileService::loadHomeTopicsLocked()
 
 void LocalProfileService::loadSubFeedLocked()
 {
-	loadFeedFile(stateDir_ + "/subscription_feed.tsv", subFeed_, subFeedBuiltAt_);
+	loadFeedFile(stateDir_ + "/subscription_feed.tsv", subFeed_, subFeedBuiltAt_, &subFeedDurations_);
 }
 
 void LocalProfileService::clearRecsLocked()
@@ -661,6 +664,7 @@ void LocalProfileService::clearRecsLocked()
 	homeTopicsBuiltAt_ = 0;
 	subFeed_.clear();
 	subFeedBuiltAt_ = 0;
+	subFeedDurations_ = false;
 	recError_.clear();
 	unlink((stateDir_ + "/recommended.tsv").c_str());
 	unlink((stateDir_ + "/recommended.tsv.tmp").c_str());
@@ -1009,6 +1013,14 @@ void LocalProfileService::refreshRecommendations(bool force)
 	}
 }
 
+void LocalProfileService::ignoreCurrentHistoryEdit()
+{
+	struct stat st{};
+	if (stat((stateDir_ + "/history.tsv").c_str(), &st) != 0) return;
+	std::lock_guard<std::mutex> g(m_);
+	ignoredHistoryMtime_ = (long long)st.st_mtime;
+}
+
 void LocalProfileService::runRecommendationTool(uint64_t gen)
 {
 	pid_t pid = -1;
@@ -1016,6 +1028,7 @@ void LocalProfileService::runRecommendationTool(uint64_t gen)
 	std::vector<YtItem> loaded, loadedFeed;
 	std::vector<LocalHomeTopic> loadedTopics;
 	long long built = 0, feedBuilt = 0, topicsBuilt = 0;
+	bool feedDurations = false;
 	if (!spawnTool(appRoot_, stateDir_, {"recommend", stateDir_}, stateDir_ + "/profile_tool.log", pid))
 		err = "Could not start subscription feed helper";
 	else
@@ -1033,7 +1046,7 @@ void LocalProfileService::runRecommendationTool(uint64_t gen)
 		if (gen == recGen_.load() && WIFEXITED(st) && WEXITSTATUS(st) == 0)
 		{
 			bool recOk = loadFeedFile(stateDir_ + "/recommended.tsv", loaded, built);
-			bool feedOk = loadFeedFile(stateDir_ + "/subscription_feed.tsv", loadedFeed, feedBuilt);
+			bool feedOk = loadFeedFile(stateDir_ + "/subscription_feed.tsv", loadedFeed, feedBuilt, &feedDurations);
 			bool topicsOk = loadHomeTopicsFile(stateDir_ + "/home_topics.tsv", loadedTopics, topicsBuilt);
 			if (!recOk || !feedOk || !topicsOk) err = "Could not read recommendation feeds";
 		}
@@ -1061,6 +1074,7 @@ void LocalProfileService::runRecommendationTool(uint64_t gen)
 				homeTopicsBuiltAt_ = topicsBuilt > 0 ? topicsBuilt : now;
 				subFeed_ = std::move(loadedFeed);
 				subFeedBuiltAt_ = feedBuilt > 0 ? feedBuilt : now;
+				subFeedDurations_ = feedDurations;
 				recError_.clear();
 				btLog("profile: For You built (%zu items), subscription feed built (%zu items), %zu personal topics",
 				      builtN, feedN, topicsN);
@@ -1095,7 +1109,8 @@ void LocalProfileService::startRecIfNeeded()
 			long long now = (long long)time(nullptr);
 			bool recStale = recs_.empty() || recBuiltAt_ <= 0 || homeTopicsBuiltAt_ <= 0 ||
 			                now - recBuiltAt_ > REC_STALE_SEC;
-			bool feedStale = !subs_.empty() && (subFeedBuiltAt_ <= 0 || now - subFeedBuiltAt_ > SUB_FEED_STALE_SEC);
+			bool feedStale = !subs_.empty() &&
+			                 (subFeedBuiltAt_ <= 0 || now - subFeedBuiltAt_ > SUB_FEED_STALE_SEC || !subFeedDurations_);
 			should = recStale || feedStale;
 		}
 		recWant_ = false;
@@ -1162,7 +1177,9 @@ void LocalProfileService::poll(bool importScreenOpen, bool homeBrowsing)
 	{
 		// Learn from videos played / liked on this device too, without rebuilding after every single
 		// play: refresh when local history or the liked/saved library changed since the last build,
-		// at most every 5 minutes (30 minutes after a failed build).
+		// at most every 5 minutes (30 minutes after a failed build). A feed "Mark as watched" edit is
+		// ignored (ignoredHistoryMtime_) so marking several videos in a row does not rebuild; the
+		// explicit refresh buttons still do.
 		std::lock_guard<std::mutex> g(m_);
 		if (!recWant_ && !recBuilding_ && recBuiltAt_ > 0 && (!subs_.empty() || !hist_.empty()))
 		{
@@ -1171,7 +1188,9 @@ void LocalProfileService::poll(bool importScreenOpen, bool homeBrowsing)
 			for (const char* name : {"/history.tsv", "/library.tsv"})
 			{
 				struct stat st{};
-				if (stat((stateDir_ + name).c_str(), &st) == 0 && (long long)st.st_mtime > recBuiltAt_ + 1)
+				long long floorMtime = recBuiltAt_ + 1;
+				if (strcmp(name, "/history.tsv") == 0) floorMtime = std::max(floorMtime, ignoredHistoryMtime_);
+				if (stat((stateDir_ + name).c_str(), &st) == 0 && (long long)st.st_mtime > floorMtime)
 				{
 					localChanged = true;
 					break;

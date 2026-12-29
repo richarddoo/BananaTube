@@ -1,5 +1,6 @@
 // BananaTube Phase 3 PoC — yt-dlp subprocess resolver (posix_spawn, nonblocking pipes).
 #include "extractor.h"
+#include "fast_resolver.h"
 #include "common.h"
 #include "json_min.h"
 #include <cerrno>
@@ -125,6 +126,15 @@ bool spawnProcess(const std::vector<std::string>& args, Spawned& sp, std::string
 }
 }
 
+Extractor::~Extractor()
+{
+	if (nativeJob)
+	{
+		fastResolverCancel(nativeJob);
+		nativeJob = 0;
+	}
+}
+
 long long Extractor::elapsedMs() const
 {
 	return st == Status::Running ? btNowMs() - startedAt : lastElapsed;
@@ -205,8 +215,13 @@ bool Extractor::spawnYtDlp(std::string& err)
 }
 
 bool Extractor::start(const std::string& canonicalUrl, const std::string& appRoot, int quality, std::string& err, int clientMode,
-                      const std::string& stateDir, bool portrait, bool skipProbe)
+                      const std::string& stateDir, bool portrait, bool skipProbe, bool allowNative)
 {
+	if (nativeJob)
+	{
+		fastResolverCancel(nativeJob);
+		nativeJob = 0;
+	}
 	if (st == Status::Running && pid > 0)
 	{
 		kill(pid, SIGKILL);
@@ -252,6 +267,21 @@ bool Extractor::start(const std::string& canonicalUrl, const std::string& appRoo
 	}
 	if (clientMode == 0)
 	{
+		std::string vid = allowNative ? videoIdFromCanonical(canonicalUrl) : std::string();
+		if (!vid.empty())
+		{
+			uint64_t job = fastResolverSubmit(vid, quality, stateDir, portrait, skipProbe);
+			if (job)
+			{
+				nativeJob = job;
+				usingFast = true;
+				st = Status::Running;
+				if (getenv("BT_DEBUG"))
+					btLog("extractor: spawned native fast resolver quality=%d portrait=%d skip_probe=%d", quality,
+					      portrait ? 1 : 0, skipProbe ? 1 : 0);
+				return true;
+			}
+		}
 		std::string ferr;
 		if (spawnFast(ferr))
 		{
@@ -276,6 +306,10 @@ void Extractor::cancel()
 	{
 		cancelled = true;
 		cancelAt = btNowMs();
+	}
+	if (nativeJob)
+	{
+		fastResolverCancel(nativeJob);
 	}
 	if (pid > 0 && !killSent)
 	{
@@ -481,6 +515,70 @@ void Extractor::reap()
 void Extractor::poll()
 {
 	if (st != Status::Running) return;
+	if (nativeJob)
+	{
+		FastResolveOutcome out;
+		if (!fastResolverPoll(nativeJob, out))
+		{
+			if (!cancelled && btNowMs() - startedAt > TIMEOUT_MS)
+			{
+				fastResolverCancel(nativeJob);
+				nativeJob = 0;
+				markFailed("Extraction timed out (120 s)");
+			}
+			return;
+		}
+		nativeJob = 0;
+		lastElapsed = out.elapsedMs;
+		if (cancelled || out.cancelled)
+		{
+			errMsg = "Cancelled";
+			st = Status::Failed;
+			lastElapsed = btNowMs() - startedAt;
+			pid = -1;
+			closeFds();
+			return;
+		}
+		if (out.ok)
+		{
+			result = out.media;
+			urlsOk_ = out.probed;
+			lastElapsed = out.elapsedMs;
+			st = Status::Done;
+			pid = -1;
+			closeFds();
+			btLog("extractor: done in %lld ms (native): id=%s title_len=%zu dur=%.1f audio=%d",
+			      lastElapsed, result.videoId.c_str(), result.title.size(), result.duration,
+			      result.audioUrl.empty() ? 0 : 1);
+			return;
+		}
+		if (out.error.compare(0, 4, "net:") == 0)
+		{
+			markFailed("Could not reach YouTube while resolving video (" + out.error.substr(5) + ")");
+			return;
+		}
+		if (out.error == "fallback: live")
+		{
+			markFailed("Live streams are not supported in this PoC");
+			return;
+		}
+		btLog("extractor: native fast resolver failed (%s); trying python fast resolver", out.error.c_str());
+		usingFast = false;
+		outBuf.clear();
+		errBuf.clear();
+		urlsOk_ = false;
+		std::string ferr;
+		if (spawnFast(ferr))
+		{
+			st = Status::Running;
+			return;
+		}
+		btLog("extractor: python fast resolver unavailable (%s); falling back to yt-dlp", ferr.c_str());
+		std::string yerr;
+		if (!spawnYtDlp(yerr)) markFailed(yerr);
+		else st = Status::Running;
+		return;
+	}
 	readPipes();
 	long long now = btNowMs();
 	if (cancelled)

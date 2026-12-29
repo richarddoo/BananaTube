@@ -58,6 +58,7 @@ struct YtDetails
 	std::string title;
 	std::string channel;
 	std::string channelId;
+	std::string channelAvatarUrl;
 	std::string subscribers;
 	std::string views;
 	std::string published;

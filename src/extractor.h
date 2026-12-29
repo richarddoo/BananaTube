@@ -20,8 +20,10 @@ class Extractor
 public:
 	enum class Status { Idle, Running, Done, Failed };
 
+	~Extractor();
 	bool start(const std::string& canonicalUrl, const std::string& appRoot, int quality, std::string& err, int clientMode = 0,
-	           const std::string& stateDir = std::string(), bool portrait = false, bool skipProbe = false);
+	           const std::string& stateDir = std::string(), bool portrait = false, bool skipProbe = false,
+	           bool allowNative = true);
 	void cancel();
 	void poll();
 	Status status() const { return st; }
@@ -29,6 +31,8 @@ public:
 	const std::string& error() const { return errMsg; }
 	// True when the fast resolver already verified both stream URLs (probe pair) before returning.
 	bool urlsVerified() const { return urlsOk_; }
+	// True when the native or Python fast resolver produced the result (not the yt-dlp fallback).
+	bool usedFastResolver() const { return usingFast; }
 	long long elapsedMs() const;
 	long long lastRunMs() const { return lastElapsed; }
 	pid_t childPid() const { return pid; }
@@ -61,4 +65,5 @@ private:
 	bool cancelled = false;
 	long long cancelAt = 0;
 	bool killSent = false;
+	uint64_t nativeJob = 0;
 };

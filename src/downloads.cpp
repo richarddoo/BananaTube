@@ -508,13 +508,14 @@ bool DownloadService::resolve(const Job& job, int quality, int clientMode, std::
                               long long& elapsedMs)
 {
 	// Keep the resolver's visitor cache separate from the main UI resolver so two python processes
-	// never race on the same cache temp file.
+	// never race on the same cache temp file. Background downloads stay on the isolated Python
+	// resolver path so they never contend with the UI's in-process native resolver worker.
 	Extractor ex;
 	std::string e;
 	std::string url = "https://www.youtube.com/watch?v=" + job.videoId;
 	std::string resolverStateDir = stateDir_ + "/downloads-resolver";
 	long long t0 = btNowMs();
-	if (!ex.start(url, appRoot_, quality, e, clientMode, resolverStateDir))
+	if (!ex.start(url, appRoot_, quality, e, clientMode, resolverStateDir, false, false, false))
 	{
 		err = e.empty() ? "Could not start resolver" : e;
 		return false;

@@ -42,11 +42,11 @@ list. On Home you can also press **R** to open Shorts directly. In **Kids mode**
 | Home / Search / lists | **D-pad / left stick** move selection; **A** open Details; **START** play the selected video immediately; **Y** refresh (Home and lists; new search on Search); on Home, pulling down on the list or tab strip refreshes the current category with an on-screen loading spinner; **X** open Search on Home/Search; **L** open Library from Home; **R** open Shorts from Home (or use the Shorts dock button); **L3** Settings; **B** back / go Home; **SELECT** quit |
 | Home tabs | **Left / Right** switch between **All** and the other tabs (signed in: your account shelves such as *Recommended*, *Recently uploaded*; signed out without an import: topic chips such as *All*, *Music*, *Gaming*, *Tech*…; signed out with imported data: **For You**, topic chips generated from your import — for example *Food & Cooking*, *Gaming*, *Music*, *Movies & TV*, *Technology* — and **Recent** at the end). The strip scrolls automatically to keep the selected chip and the next one peeking on the right, so it is clear more tabs are available. Touch a chip directly or drag the strip sideways with a finger. In **Kids mode** the first tab is **Recommended** and the rest are the parent-selected Kids categories in their custom order; a tiny right-edge arrow appears while more categories remain to the right and disappears at the end. |
 | Channels and playlists | In lists, **A** opens Details for a video, or opens a channel/playlist card. In a channel or playlist, **B** returns to the previous page. |
-| Touch | Tap cards to open, tap the dock, tabs and Search box. Drag the Home category strip sideways to reveal more tabs, then tap a chip to switch. On any Home tab, drag down from the list (or tab strip) to refresh the current category; release after the indicator changes to **Release to refresh**. Drag lists and the Details description to scroll; swipe through pages. |
+| Touch | Tap cards to open, tap the dock, tabs and Search box. Drag the Home category strip sideways to reveal more tabs, then tap a chip to switch. On any Home tab, drag down from the list (or tab strip) to refresh the current category; release after the indicator changes to **Release to refresh**. Drag lists and the Details description to scroll. Swipe a Home/Subscriptions row left to slide it over and reveal the green Mark-as-watched panel, or a History row left for the red trash panel; tap the panel to act and drag it back right (or tap elsewhere) to close. |
 | Load more | On **Subscriptions**, **History** and **Channel** pages, a **Load more (R)** bar appears at the bottom when YouTube has another page. Press **R** or tap the bar; items are appended below without moving your selection, and **R** is ignored while a page is loading. When everything is loaded the bar shows **End of list**. On the signed-out Subscriptions feed a partial next-video card peeks above the dock instead; tap it to open that video. |
-| Lists | Rows show thumbnails, title, channel/views/age and duration; the selected row has a yellow outline and plays/opens on **A**. |
-| Details | **A** play · **X** open the video's channel · **L2 / R2** Like / Save (signed out; stored only on this device) · **Y** reload details · **B** back. Drag or **Up/Down** the description box to scroll. |
-| Search | Open with **X** on Home (or tap the Search pill). Type a query, a YouTube URL, or an 11-character video ID. **Y/START** or **Done** submits; a URL/ID opens its Details directly. On results, **X** or the Search bar opens the keyboard again to edit, **Y** refreshes, **B** goes back. |
+| Lists | Rows share one layout with a rounded thumbnail, title, channel/views/age and duration; the focused row gets a white halo on a dark surface and plays/opens on **A**. |
+| Details | **A** play · **X** open the video's channel · **L2 / R2** Like / Save (signed out; stored only on this device) · **R** Download · **Y** reload details · **B** back. Drag or **Up/Down** the description box to scroll. |
+| Search | Open with **X** on Home (or tap the Search pill). The search screen has a focused field and on-screen keyboard: D-pad moves across keys, **A** types/activates, **X** toggles Shift, **Y** deletes the last character, **START** or the Search key submits, and **B** goes back. A query, YouTube URL, or 11-character video ID can be entered; a URL/ID opens Details directly. On results, **X** or the field reopens the keyboard, **Y** refreshes, **B** goes back. |
 
 ### Home, Subscriptions, You and History
 
@@ -71,7 +71,8 @@ list. On Home you can also press **R** to open Shorts directly. In **Kids mode**
   videos older than 30 days are excluded; watched items are filtered out and per-channel/category caps
   keep one channel or topic from filling the list. Recommendations refresh automatically in the
   background when the local history or Liked/Saved library changes (at most about every five minutes
-  while on Home).
+  while on Home); marking a video watched from Home/Subscriptions does not trigger a rebuild, so you can
+  mark several and refresh yourself with **Y** or pull-down when ready.
 - **Home (signed in)** shows **All** — your personalised YouTube TV home feed — and one tab per shelf the
   feed returned (for example *Recommended*, *Recently uploaded*, *Continue watching*, *Movies & TV for you*),
   up to 20 items per shelf.
@@ -87,12 +88,16 @@ list. On Home you can also press **R** to open Shorts directly. In **Kids mode**
 - **You** shows your account card when signed in (with History, Library and Settings). Signed out it shows
   the sign-in prompt with **Import YouTube**, plus History, Library and Settings rows. Imported Subscriptions
   and local/imported History are available without signing in.
+- **Home/Subscriptions swipe (signed out):** swipe a video row left to slide the row over and reveal the
+  green eye panel; tapping it marks the video watched (records a full watch in local history), removes it from
+  the current list and shows a **Marked as watched** toast. Marking several does not rebuild recommendations;
+  refresh Home/Subscriptions with **Y** or pull-down when you want them refreshed.
 - **History** (signed in) is your YouTube watch history; signed out, **History** combines local plays with
-  imported watch-history entries. The top-right **Clear history** button (**X**) clears local/imported
-  history, or asks YouTube to clear your account history when signed in. Swipe a row left to reveal the red
-  delete icon and tap it, or use the row's 3-dot menu → **Remove from history**, to delete one video (signed
-  in removes it from your YouTube watch history too). **Y** reloads it and *Recent* on Home shows the same
-  local + imported list.
+  imported watch-history entries. The top-right **Clear all history** button (**X**) clears local/imported
+  history, or asks YouTube to clear your account history when signed in. Swipe a row left to slide it over
+  and reveal the red trash panel and tap it (or use the row's 3-dot menu → **Remove from history**) to delete
+  one video; a **Removed from history** toast confirms it (signed in removes it from your YouTube watch
+  history too). **Y** reloads it and *Recent* on Home shows the same local + imported list.
 - **Library**:
   - signed in → your YouTube playlists; **A** opens one, **Y** refreshes.
   - signed out → local **Liked** and **Saved** videos. **Left/Right** or the tabs switch between them; items are
@@ -442,7 +447,7 @@ URL, one-time code, Cancel, Back), or the signed-in account card with **Sign out
 
 See [UPDATES.md](UPDATES.md). The tab shows:
 
-- **Installed: v0.9.10** and **Latest: vX.Y.Z** (once a check finishes).
+- **Installed: v0.9.11** and **Latest: vX.Y.Z** (once a check finishes).
 - Status line: checking / update available / downloading progress / update downloaded and verified / up to
   date / error.
 - **Check for updates** and a primary button that changes with state: **Download & install** → **Restart &
@@ -576,7 +581,7 @@ You shows History, Library, Settings and the Import button.
 | Symptom | What to try |
 |---|---|
 | Home or Search is empty / "network" error | Check Wi-Fi; press **Y** to refresh. Very slow networks may time out — try again. |
-| "Extracting video" or "Resolving" takes long or fails | A normal video usually resolves in about 1–2 s via the fast resolver; if it falls back to yt-dlp + QuickJS on the A55 it can take 10–20 s. Make sure the video is not live (live streams are not supported). Press **Y** to retry after an error. Check **Settings › Updates** — a newer release may carry a refreshed resolver and yt-dlp. |
+| "Extracting video" or "Resolving" takes long or fails | A normal video usually resolves in about 0.4–0.6 s with the in-process native resolver; most remaining start-up time is the CDN fetch for the first video frames. If it falls back to yt-dlp + QuickJS on the A55 it can take 10–20 s. Make sure the video is not live (live streams are not supported). Press **Y** to retry after an error. Check **Settings › Updates** — a newer release may carry a refreshed resolver and yt-dlp. |
 | Video plays but no sound | Check the handheld's **Device volume** with the physical volume keys, and the player's **Video volume** (+ button). Audio-only is **L**. |
 | Playback stops with "Stream URL expired or denied" | Press **Y** to retry; BananaTube re-extracts the stream automatically once. |
 | Subtitles? | BananaTube does not render YouTube subtitles; it is designed for video + audio with plain on-screen controls. |

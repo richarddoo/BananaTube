@@ -242,13 +242,19 @@ void GoogleAuthService::loadAccountFile()
 		accessToken_.clear();
 		accessExpiryMs_ = 0;
 	}
-	std::lock_guard<std::mutex> g(m_);
-	accountName_ = name.empty() ? "Google account" : name;
-	userCode_.clear();
-	verificationUrl_.clear();
-	error_.clear();
-	signedIn_.store(true);
-	status_.store(SignedIn);
+	{
+		std::lock_guard<std::mutex> g(m_);
+		accountName_ = name.empty() ? "Google account" : name;
+		accountAvatarUrl_.clear();
+		userCode_.clear();
+		verificationUrl_.clear();
+		error_.clear();
+		signedIn_.store(true);
+		status_.store(SignedIn);
+		hasProfileRefresh_ = true;
+		version_.fetch_add(1);
+	}
+	cv_.notify_one();
 	btLog("auth: saved account loaded from %s", path.c_str());
 }
 
@@ -300,6 +306,11 @@ std::string GoogleAuthService::accountName() const
 	std::lock_guard<std::mutex> g(m_);
 	return accountName_;
 }
+std::string GoogleAuthService::accountAvatarUrl() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return accountAvatarUrl_;
+}
 std::string GoogleAuthService::error() const
 {
 	std::lock_guard<std::mutex> g(m_);
@@ -327,6 +338,9 @@ void GoogleAuthService::startSignIn()
 		verificationUrl_.clear();
 		error_.clear();
 		accountName_.clear();
+		accountAvatarUrl_.clear();
+		hasProfileRefresh_ = false;
+		networkTrouble_.store(false);
 		job_ = Job{};
 		job_.gen = gen;
 		hasSignIn_ = true;
@@ -350,6 +364,9 @@ void GoogleAuthService::cancelSignIn()
 	verificationUrl_.clear();
 	error_.clear();
 	accountName_.clear();
+	accountAvatarUrl_.clear();
+	hasProfileRefresh_ = false;
+	networkTrouble_.store(false);
 	version_.fetch_add(1);
 	btLog("auth: sign-in cancelled");
 }
@@ -374,6 +391,8 @@ void GoogleAuthService::signOut()
 		userCode_.clear();
 		verificationUrl_.clear();
 		accountName_.clear();
+		accountAvatarUrl_.clear();
+		hasProfileRefresh_ = false;
 		if (!oldRefresh.empty()) { revokeToken_ = oldRefresh; hasRevoke_ = true; }
 		version_.fetch_add(1);
 	}
@@ -490,10 +509,12 @@ bool GoogleAuthService::pollForToken(Job& job, std::string& access, std::string&
 	if (!httpPost(TOKEN_URL, body, "application/json", "", TV_UA, resp, code, true, job.gen, err))
 	{
 		if (isCancelled(job.gen)) return false;
+		networkTrouble_.store(true);
 		pending = true;
 		err = "network: " + err;
 		return false;
 	}
+	networkTrouble_.store(false);
 	JsonValue root;
 	std::string perr;
 	if (!btParseJson(resp, root, perr) || root.type != JsonValue::Object)
@@ -545,9 +566,29 @@ void GoogleAuthService::fetchAccountName(const std::string& access, uint64_t gen
 	if (!item) return;
 	const JsonValue* nm = findKey(*item, "accountName");
 	std::string name = cleanAccountName(jtext(nm));
-	if (name.empty()) return;
-	std::lock_guard<std::mutex> g(m_);
-	if (!isCancelled(gen)) accountName_ = name;
+	std::string avatar;
+	if (const JsonValue* ph = findKey(*item, "accountPhoto"))
+	{
+		if (const JsonValue* thumbs = ph->get("thumbnails"); thumbs && thumbs->type == JsonValue::Array)
+		{
+			for (const auto& t : thumbs->arr)
+				if (const std::string* u = t.getStr("url"))
+					if (!u->empty()) avatar = *u;
+		}
+		if (avatar.empty())
+			if (const std::string* u = ph->getStr("url")) avatar = *u;
+	}
+	if (name.empty() && avatar.empty()) return;
+	{
+		std::lock_guard<std::mutex> g(m_);
+		if (!isCancelled(gen))
+		{
+			bool changed = false;
+			if (!name.empty() && name != accountName_) { accountName_ = name; changed = true; }
+			if (!avatar.empty() && avatar != accountAvatarUrl_) { accountAvatarUrl_ = avatar; changed = true; }
+			if (changed) version_.fetch_add(1);
+		}
+	}
 	btLog("auth: account profile loaded");
 }
 
@@ -744,7 +785,7 @@ void GoogleAuthService::workerLoop()
 		std::string revoke;
 		{
 			std::unique_lock<std::mutex> lk(m_);
-			cv_.wait(lk, [&] { return stop_ || hasSignIn_ || hasRevoke_; });
+			cv_.wait(lk, [&] { return stop_ || hasSignIn_ || hasRevoke_ || hasProfileRefresh_; });
 			if (stop_) break;
 			if (hasRevoke_)
 			{
@@ -753,6 +794,15 @@ void GoogleAuthService::workerLoop()
 				hasRevoke_ = false;
 				lk.unlock();
 				revokeToken(revoke);
+				continue;
+			}
+			if (hasProfileRefresh_)
+			{
+				hasProfileRefresh_ = false;
+				uint64_t gen = cancelGen_.load();
+				lk.unlock();
+				std::string access = accessToken();
+				if (!access.empty()) fetchAccountName(access, gen);
 				continue;
 			}
 			job = job_;

@@ -35,7 +35,8 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 
 | Path | Purpose |
 |---|---|
-| `src/main.cpp` | App states, dual-screen UI (Home, Search, Details, Channel, Subscriptions, You, History, Library, Playlist, Downloads, Import, player, Settings, Updates, Kids categories/feed), Music visualizer (64 rounded pill bars from a `showfreqs` FBO, bright thumbnail-derived palette), input, drawing, local history/library/profile views, autotest hooks |
+| `src/main.cpp` | App states, dual-screen UI (Home, Search, Details, Channel, Subscriptions, You, History, Library, Playlist, Downloads, Import, player, Settings, Updates, Kids categories/feed), shared unified video rows and swipe actions/toasts, Music visualizer (64 rounded pill bars from a `showfreqs` FBO, bright thumbnail-derived palette), input, drawing, local history/library/profile views, autotest hooks |
+| `src/player_ui.h`, `src/search_ui.h`, `src/details_ui.h`, `src/settings_ui.h`, `src/shorts_ui.h` | Pure UI geometry/interaction rule headers for the redesigned player, Search, Details, Settings and Shorts screens; shared with host tests |
 | `src/youtube.{h,cpp}` | InnerTube metadata client (WEB for search/details/channels; TVHTML5 Bearer for Home/account feeds), continuation paging, parsing, limits |
 | `src/auth.{h,cpp}` | Opt-in Google TV device-code OAuth, token storage/refresh/revoke (`account.conf`) |
 | `src/watchtrack.{h,cpp}` | Signed-in watch-history reporting via TVHTML5 playbackTracking URLs (strict `*.youtube.com` validation on stats hosts) |
@@ -43,7 +44,8 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 | `src/lidsleep.{h,cpp}` | Lid-sleep guard while playing: writes `lid-restore` note and edits `/data/banana/bananad.conf` only, restores on stop/crash/exit, pokes bananad; lid-switch polling and backlight relight helper |
 | `src/localprofile.{h,cpp}` | Local Takeout profile: `imported_subs.tsv` (sorted), `imported_history.tsv`, `recommended.tsv`; upload-helper process lifecycle, status polling, merge/clear, For You worker |
 | `src/kidsfeed.{h,cpp}` | Kids Home feed helper lifecycle: writes the anonymous request JSON (trusted channel whitelist, categories/buckets incl. `searchOnly`, nonce), spawns `tools/kids_feed.py` with timeout/cancel, logs helper latency, parses and atomically consumes the temporary `kids_feed.tsv` result |
-| `src/extractor.{h,cpp}` | Fast resolver subprocess + yt-dlp fallback (`posix_spawn`, no shell), output parsing, timeouts; optional portrait/Shorts format tier |
+| `src/fast_resolver.{h,cpp}` | Persistent in-process native YouTube resolver for normal videos and the current Short: visionOS InnerTube player request, anonymous iOS-producer fallback, cookie jar, cached visitor ID, concurrent URL probe and iOS/kid fallback; one worker thread reusing its HTTPS connection |
+| `src/extractor.{h,cpp}` | Resolver wrapper: native fast job, Python fast resolver subprocess and yt-dlp fallback (`posix_spawn`, no shell), output parsing, timeouts; optional portrait/Shorts format tier; background downloads stay on the isolated Python path |
 | `src/http_stream.{h,cpp}` | mpv custom stream callback `bthttps://` (256 KiB curl Range requests, HTTPS only) |
 | `src/player.{h,cpp}` | libmpv wrapper, hardened options, render API (video rotation/local paths/loop for Shorts, Fit/Fill `panscan` sizing, Music visualizer `lavfi-complex`/`showfreqs` analysis graph); external audio attached per-file via `loadfile` options so sound and video start together |
 | `src/shorts.{h,cpp}` | Shorts mode services: signed-in TVHTML5 Shorts feed with anonymous fallback + early first-item publish, signed-out seed from local profile (not inserted as an item; generic fallback), rotated-UI D-pad mapping, in-process fast prefetch resolver plus three parallel prefetch workers, audio-first prefetch + bounded video download (1 MiB HTTPS Range chunks, priority order, downloads paused during swipes, cancel/evict/cleanup), read-only comments + on-demand reply threads (bounded in-memory cache) |
@@ -167,7 +169,14 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
   new screenshots were added; the other README screens were unchanged. For **0.9.10** no repository
   screenshots were changed; the pull-to-refresh/loading spinner, personalized signed-out topics and
   headphone-disconnect pause were verified with temporary captures outside the repo and documented in
-  the controls/user guide.
+  the controls/user guide. For **0.9.11** all ten README screenshots were refreshed on the device for the
+  current UI (native-resolver build, Search/Details/Shorts/Kids redesigns, unified rows and icon-only
+  swipe actions with toasts): the signed-in `home-signedin.png` was captured from a temporary state copy of
+  the real signed-in profile with no account/profile details in frame (real account, settings, history,
+  library and downloads files verified unchanged), while the other screens used temporary signed-out/Kids
+  states. Player/Comments top video frames are clean paused frames and bottom frames show the current
+  controls; Shorts uses a clean playing frame and is rotated/composed side by side (left = top screen,
+  right = bottom touchscreen).
   Landscape screenshots are composed vertically (top screen above bottom screen, 640×960); Shorts
   screenshots are composed in the rotated orientation side by side (left = top panel, right = bottom panel,
   each 480×640, canvas 960×640), showing the **Home** header button on the touchscreen. Signed-out

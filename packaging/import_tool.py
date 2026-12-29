@@ -1386,6 +1386,62 @@ def fetch_search(query, params='EgIIBA==', limit=18):
     return out
 
 
+def fmt_duration_seconds(seconds):
+    try:
+        sec = int(seconds)
+    except Exception:
+        return ''
+    if sec <= 0:
+        return ''
+    if sec >= 3600:
+        return '%d:%02d:%02d' % (sec // 3600, (sec % 3600) // 60, sec % 60)
+    return '%d:%02d' % (sec // 60, sec % 60)
+
+
+def fetch_video_duration(video_id):
+    if not valid_video_id(video_id):
+        return ''
+    ctx = {'client': {'clientName': 'WEB', 'clientVersion': CLIENT_VERSION, 'hl': 'en', 'gl': 'US'}}
+    try:
+        data = post_json('https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+                         {'context': ctx, 'videoId': video_id}, timeout=3.5)
+    except Exception:
+        return ''
+    if not isinstance(data, dict):
+        return ''
+    vd = data.get('videoDetails')
+    if isinstance(vd, dict):
+        return fmt_duration_seconds(vd.get('lengthSeconds'))
+    return ''
+
+
+def fill_missing_durations(items, workers=16):
+    need = [it for it in items if isinstance(it, dict) and valid_video_id(it.get('videoId'))
+            and not clean_field(it.get('duration') or '', 20)]
+    if not need:
+        return 0
+    added = 0
+
+    def safe(vid):
+        try:
+            return fetch_video_duration(vid)
+        except Exception:
+            return ''
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(need))) as ex:
+        futs = {ex.submit(safe, it['videoId']): it for it in need}
+        for fut in concurrent.futures.as_completed(futs):
+            it = futs[fut]
+            try:
+                dur = fut.result()
+            except Exception:
+                dur = ''
+            if dur:
+                it['duration'] = dur
+                added += 1
+    return added
+
+
 def fetch_rss(channel_id):
     if not valid_channel_id(channel_id):
         return []
@@ -2808,9 +2864,9 @@ def build_subscription_feed(state_dir, subs, hist, local, rss_cache=None):
     tmp = out_path + '.tmp'
     if not subs:
         with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
-            f.write('# built=%d subs=0 channels=0 items=0\n' % now)
+            f.write('# built=%d subs=0 channels=0 items=0 durations=1\n' % now)
         os.replace(tmp, out_path)
-        return {'items': 0, 'channels': 0}
+        return {'items': 0, 'channels': 0, 'durations': 0}
     weights = subscription_feed_weights(subs, hist, local)
     ranked = sorted(subs, key=lambda s: (-weights.get(s['channelId'], 0.0),
                                          (s.get('title') or '').lower(), s['channelId']))
@@ -2891,15 +2947,25 @@ def build_subscription_feed(state_dir, subs, hist, local, rss_cache=None):
                 continue
             picked_ids.add(item['videoId'])
             picked.append(item)
+    durations_added = fill_missing_durations(picked)
+    if durations_added:
+        picked_durs = {it.get('videoId'): it.get('duration') for it in picked
+                       if isinstance(it, dict) and it.get('duration')}
+        for entries in cache.values():
+            if not isinstance(entries, list):
+                continue
+            for e in entries:
+                if isinstance(e, dict) and e.get('videoId') in picked_durs and not e.get('duration'):
+                    e['duration'] = picked_durs[e['videoId']]
     with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
-        f.write('# built=%d subs=%d channels=%d items=%d\n' % (now, len(subs), len(selected), len(picked)))
+        f.write('# built=%d subs=%d channels=%d items=%d durations=1\n' % (now, len(subs), len(selected), len(picked)))
         for c in picked:
             f.write('%s\t%s\t%s\t%s\t%s\t%s\t%s\n' % (
                 c['videoId'], clean_field(c.get('title', ''), 300), clean_field(c.get('channel', ''), 200),
-                clean_field(c.get('channelId', ''), 40), '', clean_field(c.get('views', ''), 60),
-                clean_field(c.get('published', ''), 80)))
+                clean_field(c.get('channelId', ''), 40), clean_field(c.get('duration', ''), 20),
+                clean_field(c.get('views', ''), 60), clean_field(c.get('published', ''), 80)))
     os.replace(tmp, out_path)
-    return {'items': len(picked), 'channels': len(selected)}
+    return {'items': len(picked), 'channels': len(selected), 'durations': durations_added}
 
 
 def load_rss_cache(state_dir):
@@ -3130,6 +3196,14 @@ def build_recommendations(state_dir):
             if not isinstance(new_items, list):
                 new_items = []
             if new_items:
+                old_durs = {}
+                for e in old_items:
+                    if isinstance(e, dict) and e.get('duration') and valid_video_id(e.get('videoId')):
+                        old_durs[e['videoId']] = e['duration']
+                if old_durs:
+                    for e in new_items:
+                        if isinstance(e, dict) and not e.get('duration') and e.get('videoId') in old_durs:
+                            e['duration'] = old_durs[e['videoId']]
                 cached[cid] = {'t': now, 'items': new_items}
             elif old_items:
                 cached[cid] = {'t': now, 'items': old_items}
@@ -3326,6 +3400,18 @@ def build_recommendations(state_dir):
     sub_res = {'items': 0, 'channels': 0}
     try:
         sub_res = build_subscription_feed(state_dir, subs, hist, local, rss_cache)
+        if sub_res.get('durations'):
+            for cid in rss_order:
+                rec = cached.get(cid)
+                items = rss_cache.get(cid)
+                if not isinstance(rec, dict) or not isinstance(items, list):
+                    continue
+                durs = {e.get('videoId'): e.get('duration') for e in items
+                        if isinstance(e, dict) and e.get('duration')}
+                for e in (rec.get('items') or []):
+                    if isinstance(e, dict) and not e.get('duration') and e.get('videoId') in durs:
+                        e['duration'] = durs[e['videoId']]
+            save_rss_cache(state_dir, {cid: cached[cid] for cid in rss_order if cid in cached})
     except Exception as e:
         print('subscription feed build failed: %s' % e, file=sys.stderr)
     return {'subs': len(subs), 'history': len(hist), 'related_seeds': len(seeds),

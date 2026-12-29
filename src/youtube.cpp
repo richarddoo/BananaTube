@@ -944,7 +944,12 @@ bool parseNext(const JsonValue& root, const std::string& videoId, bool hideShort
 			d.subscribers = jtext(vor->get("subscriberCountText"));
 			d.channelId = browseIdFrom(vor->get("navigationEndpoint"));
 			if (d.channelId.empty()) d.channelId = browseIdFrom(vor);
+			if (const JsonValue* av = vor->get("thumbnail")) d.channelAvatarUrl = thumbnailFromClassic(av);
+			if (d.channelAvatarUrl.empty())
+				if (const JsonValue* av = vor->get("avatar")) d.channelAvatarUrl = thumbnailFromClassic(av);
 		}
+		if (d.channelAvatarUrl.empty())
+			if (const JsonValue* av = owner->get("thumbnail")) d.channelAvatarUrl = thumbnailFromClassic(av);
 	}
 	if (sec)
 	{

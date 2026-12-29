@@ -39,7 +39,7 @@ private:
 	void cleanupStaging();
 	void bump() { version_.fetch_add(1, std::memory_order_relaxed); }
 	bool fetchSmall(const std::string& url, size_t cap, std::string& body, long& code);
-	bool downloadZip(const std::string& url, const std::string& path, long long expectedSize, long& code);
+	bool downloadZip(const std::string& url, const std::string& path, long long expectedSize, long& code, bool& writeFailed);
 
 	mutable std::mutex m_;
 	std::atomic<State> st_{State::Idle};
