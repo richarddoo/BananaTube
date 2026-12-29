@@ -54,7 +54,7 @@
 #include "watchtrack.h"
 #include "youtube.h"
 
-#define BT_VERSION "0.9.11"
+#define BT_VERSION "0.9.12"
 
 // ---------- globals / constants ----------
 static HttpStreams gHttp;
@@ -787,6 +787,7 @@ static double gHomePullVisual = 0.0;
 static int gHomePullTarget = 0;
 static long long gHomePullAnimLastMs = 0;
 static int gHomeRefreshRestoreTopic = -1;
+static bool gHomeProfileDirty = false;
 // Pull-to-refresh is deliberately hard to trigger: the drag must start at the top of the list,
 // stay mostly vertical and travel well past the old threshold before releasing arms it.
 static const int PULL_START_SLOP = 24;
@@ -799,6 +800,7 @@ static void homeRefreshStateReset()
 	gHomeProfileRefreshPending = false;
 	gHomeProfileRefreshSawBuild = false;
 	gHomeRefreshRestoreTopic = -1;
+	gHomeProfileDirty = false;
 	gHomePullCandidate = false;
 	gHomePullDragging = false;
 	gHomePullStartTop = false;
@@ -1926,9 +1928,11 @@ static void reloadLocalHistoryView();
 static void loadForYouHome(bool requestRefresh);
 static std::vector<YtItem> localCombinedHistory(size_t maxItems);
 static bool homeIsForYou();
+static bool personalHomeAvailable();
 static void syncLocalHomeTopics();
 static void loadLocalHomeTab(int idx, bool requestRefresh);
-static int signedOutRecentTabIndex();
+static void showProfileHome();
+static int recentHomeTabIndex();
 static void reloadHomeFeed(bool keepVisible = false);
 static const std::vector<YtItem>& homeItems();
 static int homeTabCount();
@@ -2924,6 +2928,7 @@ static void enterKidsMode()
 	bool wasSettings = (gState == ST_SB_SETTINGS);
 	gKidsMode = true;
 	gKidsUnlocked = wasSettings;
+	gProfile.setAccountSyncPaused(true);
 	kidsBlockNormalContent();
 	gYt.setHideShorts(true);
 	if (wasSettings) { gState = ST_SB_SETTINGS; gSbReturnState = ST_HOME; }
@@ -2941,6 +2946,7 @@ static void exitKidsMode()
 	kidsBlockNormalContent();
 	gKidsMode = false;
 	gKidsUnlocked = false;
+	gProfile.setAccountSyncPaused(false);
 	gYt.setHideShorts(gPrefHideShorts);
 	gState = wasSettings ? ST_SB_SETTINGS : ST_HOME;
 	gSbReturnState = ST_HOME;
@@ -6172,6 +6178,7 @@ static void handleYtFeedbackResults()
 		if (r.ok)
 		{
 			removeLocalWatchHistoryItemData(pr.item.videoId);
+			if (gAuth.signedIn()) gProfile.forgetAccountHistoryItem(pr.item.videoId);
 			if (gAuth.signedIn())
 			{
 				for (auto it = gHist.page.items.begin(); it != gHist.page.items.end();)
@@ -6207,15 +6214,23 @@ static void handleYtFeedbackResults()
 	}
 }
 
-static bool signedOutForYouAvailable()
+static bool personalHomeAvailable()
 {
-	return !gKidsMode && !gAuth.signedIn() && gProfile.hasData();
+	if (gKidsMode || !gProfile.hasData()) return false;
+	if (gAuth.signedIn())
+	{
+		// Keep the signed-in TV home visible (and usable) until the local account-backed profile
+		// has finished its first build, then switch to the algorithm For You/topic tabs.
+		if (gProfile.recBuiltAt() <= 0) return false;
+		if (gProfile.recCount() == 0 && gProfile.topicsCount() == 0) return false;
+	}
+	return true;
 }
 
 static bool homeRefreshBusy()
 {
 	if (gHomeLoading || gHomeRefreshing) return true;
-	if (!gAuth.signedIn() && signedOutForYouAvailable() && gProfile.recBuilding()) return true;
+	if (personalHomeAvailable() && gProfile.recBuilding()) return true;
 	return false;
 }
 
@@ -6257,14 +6272,15 @@ static void refreshSubsFeed()
 
 static bool homeIsForYou()
 {
-	return signedOutForYouAvailable() && gHomeTopic == 0;
+	return personalHomeAvailable() && gHomeTopic == 0;
 }
 
 static void loadForYouHome(bool requestRefresh)
 {
-	if (!signedOutForYouAvailable() || gHomeTopic != 0) return;
+	if (!personalHomeAvailable() || gHomeTopic != 0) return;
 	resetFeedSwipe();
 	gHomeForYouLoaded = true;
+	gHomeProfileDirty = false;
 	gHomeReq = 0;
 	gHomeContReq = 0;
 	gHomeAppending = false;
@@ -6281,6 +6297,7 @@ static void loadForYouHome(bool requestRefresh)
 		gHomeSel = std::max(0, std::min((int)gHomePage.items.size() - 1, gHomeSel));
 		gHomeTop = 0;
 		clampListTop(gHomeTop, gHomeSel, (int)gHomePage.items.size(), HOME_VISIBLE);
+		btLog("ui: home For You %zu items", gHomePage.items.size());
 		gBottomDirty = true;
 		return;
 	}
@@ -6289,6 +6306,7 @@ static void loadForYouHome(bool requestRefresh)
 		gHomePage = YtPage{};
 		gHomeLoaded = false;
 		gHomeLoading = true;
+		btLog("ui: home For You loading (building)");
 		gBottomDirty = true;
 		return;
 	}
@@ -6298,6 +6316,7 @@ static void loadForYouHome(bool requestRefresh)
 		gHomeLoaded = true;
 		gHomeLoading = false;
 		gHomeError = gProfile.recError();
+		btLog("ui: home For You failed: %s", gHomeError.c_str());
 		gBottomDirty = true;
 		return;
 	}
@@ -6307,6 +6326,7 @@ static void loadForYouHome(bool requestRefresh)
 		gHomeLoaded = true;
 		gHomeLoading = false;
 		gHomeError.clear();
+		btLog("ui: home For You empty");
 		gBottomDirty = true;
 		return;
 	}
@@ -6314,6 +6334,7 @@ static void loadForYouHome(bool requestRefresh)
 	gHomeLoaded = false;
 	gHomeLoading = true;
 	gProfile.refreshRecommendations(true);
+	btLog("ui: home For You loading (requested build)");
 	gBottomDirty = true;
 }
 
@@ -6327,7 +6348,7 @@ static void syncLocalHomeTopics()
 
 static void loadLocalHomeTab(int idx, bool requestRefresh)
 {
-	if (!signedOutForYouAvailable()) return;
+	if (!personalHomeAvailable()) return;
 	resetFeedSwipe();
 	int n = (int)gLocalHomeTopics.size();
 	int total = 1 + n + 1;
@@ -6337,6 +6358,7 @@ static void loadLocalHomeTab(int idx, bool requestRefresh)
 	gHomeContReq = 0;
 	gHomeAppending = false;
 	gHomeForYouLoaded = false;
+	gHomeProfileDirty = false;
 	if (idx == 0)
 	{
 		loadForYouHome(requestRefresh);
@@ -6366,6 +6388,33 @@ static void loadLocalHomeTab(int idx, bool requestRefresh)
 	clampListTop(gHomeTop, gHomeSel, (int)gHomePage.items.size(), HOME_VISIBLE);
 	btLog("ui: home personal recent (%zu items)", gHomePage.items.size());
 	gBottomDirty = true;
+}
+
+// Shows the algorithm Home for the current tab; when the signed-in TV shelf fallback is being
+// replaced by the account-backed profile, start on For You instead of reusing a shelf index.
+static void showProfileHome()
+{
+	if (!personalHomeAvailable()) return;
+	if (gAuth.signedIn() && !gHomePage.sections.empty())
+	{
+		gHomeTopic = 0;
+		gHomeSel = 0;
+		gHomeTop = 0;
+		gHomeReq = 0;
+		gHomeContReq = 0;
+		gHomeLoading = false;
+		gHomeAppending = false;
+		gHomeError.clear();
+	}
+	int n = homeTabCount();
+	if (gHomeTopic < 0 || gHomeTopic >= n)
+	{
+		gHomeTopic = 0;
+		gHomeSel = 0;
+		gHomeTop = 0;
+	}
+	loadLocalHomeTab(gHomeTopic, false);
+	gHomeProfileDirty = false;
 }
 
 // ---------- Phase 6 local library (account-free Liked / Saved) ----------
@@ -6565,7 +6614,7 @@ static void toggleAudioOnly()
 
 static const std::vector<YtItem>& homeItems()
 {
-	if (gKidsMode) return gHomePage.items;
+	if (gKidsMode || personalHomeAvailable()) return gHomePage.items;
 	if (gAuth.signedIn())
 	{
 		int si = gHomeTopic - 1;
@@ -6577,13 +6626,13 @@ static int homeTabCount()
 {
 	if (gKidsMode)
 		return 1 + (int)kidsSelectedCategories(gPrefKidsLevel).size();
+	if (personalHomeAvailable()) return 1 + (int)gLocalHomeTopics.size() + 1;
 	if (gAuth.signedIn()) return 1 + (int)gHomePage.sections.size();
-	if (signedOutForYouAvailable()) return 1 + (int)gLocalHomeTopics.size() + 1;
 	return HOME_TOPIC_COUNT;
 }
-static int signedOutRecentTabIndex()
+static int recentHomeTabIndex()
 {
-	if (signedOutForYouAvailable()) return std::max(0, homeTabCount() - 1);
+	if (personalHomeAvailable()) return std::max(0, homeTabCount() - 1);
 	return HOME_TOPIC_COUNT - 1;
 }
 static std::string homeTabName(int idx)
@@ -6596,16 +6645,9 @@ static std::string homeTabName(int idx)
 		if (ci >= 0 && ci < (int)cats.size()) return cats[ci]->name;
 		return "Recommended";
 	}
-	if (idx <= 0) return signedOutForYouAvailable() ? "For You" : "All";
-	if (gAuth.signedIn())
+	if (personalHomeAvailable())
 	{
-		int si = idx - 1;
-		if (si >= 0 && si < (int)gHomePage.sections.size() && !gHomePage.sections[si].title.empty())
-			return gHomePage.sections[si].title;
-		return "More";
-	}
-	if (signedOutForYouAvailable())
-	{
+		if (idx <= 0) return "For You";
 		int n = (int)gLocalHomeTopics.size();
 		if (idx >= 1 && idx <= n)
 		{
@@ -6615,29 +6657,35 @@ static std::string homeTabName(int idx)
 		if (idx == n + 1) return "Recent";
 		return "";
 	}
+	if (idx <= 0) return "All";
+	if (gAuth.signedIn())
+	{
+		int si = idx - 1;
+		if (si >= 0 && si < (int)gHomePage.sections.size() && !gHomePage.sections[si].title.empty())
+			return gHomePage.sections[si].title;
+		return "More";
+	}
 	if (idx < HOME_TOPIC_COUNT) return kHomeTopics[idx].name;
 	return "All";
 }
 static void refreshRecentTopic()
 {
 	if (gKidsMode) return;
-	if (!gAuth.signedIn())
+	if (personalHomeAvailable())
 	{
-		if (signedOutForYouAvailable())
-		{
-			if (gHomeTopic == signedOutRecentTabIndex()) loadLocalHomeTab(gHomeTopic, false);
-			return;
-		}
-		if (gHomeTopic >= 0 && gHomeTopic < HOME_TOPIC_COUNT && kHomeTopics[gHomeTopic].query == nullptr)
-		{
-			gHomePage = YtPage{};
-			gHomePage.items = localCombinedHistory(50);
-			gHomeSel = std::max(0, std::min(gHomeSel, (int)gHomePage.items.size() - 1));
-			gHomeTop = 0;
-			gHomeLoaded = true;
-			gHomeLoading = false;
-			gBottomDirty = true;
-		}
+		if (gHomeTopic == recentHomeTabIndex()) loadLocalHomeTab(gHomeTopic, false);
+		return;
+	}
+	if (!gAuth.signedIn() && gHomeTopic >= 0 && gHomeTopic < HOME_TOPIC_COUNT &&
+	    kHomeTopics[gHomeTopic].query == nullptr)
+	{
+		gHomePage = YtPage{};
+		gHomePage.items = localCombinedHistory(50);
+		gHomeSel = std::max(0, std::min(gHomeSel, (int)gHomePage.items.size() - 1));
+		gHomeTop = 0;
+		gHomeLoaded = true;
+		gHomeLoading = false;
+		gBottomDirty = true;
 	}
 }
 
@@ -6676,8 +6724,8 @@ static void markWatchedFromFeed(AppState st, int idx, const std::string& expecte
 	gProfile.ignoreCurrentHistoryEdit();
 	if (st == ST_HOME)
 	{
-		bool recentTab = signedOutForYouAvailable()
-		                     ? (gHomeTopic == signedOutRecentTabIndex())
+		bool recentTab = personalHomeAvailable()
+		                     ? (gHomeTopic == recentHomeTabIndex())
 		                     : (gHomeTopic >= 0 && gHomeTopic < HOME_TOPIC_COUNT && kHomeTopics[gHomeTopic].query == nullptr);
 		if (recentTab)
 		{
@@ -6742,75 +6790,89 @@ static void reloadHomeFeed(bool keepVisible)
 		selectHomeTopic(gHomeTopic, true);
 		return;
 	}
-	if (!gAuth.signedIn())
+	if (personalHomeAvailable())
 	{
-		bool imported = signedOutForYouAvailable();
-		if (gHomeTopic == signedOutRecentTabIndex())
+		if (gHomeTopic == recentHomeTabIndex())
 		{
 			// Recent is already local; show the spinner briefly while re-reading it.
 			gHomeRefreshing = true;
 			gHomeRefreshingMinUntil = btNowMs() + 1000;
 			gHomeProfileRefreshPending = false;
 			gHomeProfileRefreshSawBuild = false;
-			if (imported) loadLocalHomeTab(gHomeTopic, false);
-			else selectHomeTopic(gHomeTopic, true, keepVisible);
+			loadLocalHomeTab(gHomeTopic, false);
+			if (gAuth.signedIn()) gProfile.requestAccountSync(true);
 			btLog("ui: home recent refresh requested");
 			gBottomDirty = true;
 			return;
 		}
-		if (imported)
-		{
-			bool already = gProfile.recBuilding();
-			if (!already) gProfile.refreshRecommendations(true);
-			gHomeRefreshing = true;
-			gHomeRefreshingMinUntil = btNowMs() + 500;
-			gHomeProfileRefreshPending = true;
-			gHomeProfileRefreshSawBuild = already;
-			loadLocalHomeTab(gHomeTopic, false);
-			btLog("ui: home personal feed refresh requested (%s)", homeTabName(gHomeTopic).c_str());
-			gBottomDirty = true;
-			return;
-		}
+		bool already = gProfile.recBuilding();
+		if (!already) gProfile.refreshRecommendations(true);
+		if (gAuth.signedIn()) gProfile.requestAccountSync(true);
+		gHomeRefreshing = true;
+		gHomeRefreshingMinUntil = btNowMs() + 500;
+		gHomeProfileRefreshPending = true;
+		gHomeProfileRefreshSawBuild = already;
+		loadLocalHomeTab(gHomeTopic, false);
+		btLog("ui: home personal feed refresh requested (%s)", homeTabName(gHomeTopic).c_str());
+		gBottomDirty = true;
+		return;
+	}
+	if (gAuth.signedIn())
+	{
+		// TV shelves remain the signed-in fallback until the account-backed profile has built;
+		// a manual refresh also asks the background sync for fresh account subscriptions/history.
+		gProfile.requestAccountSync(true);
 		if (keepVisible && gHomeLoaded && !homeItems().empty())
 		{
+			gHomeRefreshRestoreTopic = gHomeTopic;
+			gHomeError.clear();
 			gHomeRefreshing = true;
 			gHomeRefreshingMinUntil = btNowMs() + 500;
 			gHomeProfileRefreshPending = false;
 			gHomeProfileRefreshSawBuild = false;
-			selectHomeTopic(gHomeTopic, true, true);
-			btLog("ui: home topic refresh requested (keep list, %s)", homeTabName(gHomeTopic).c_str());
+			gHomeAppending = false;
+			gHomeReq = gYt.homeFeed();
+			btLog("ui: home refresh keep list (signed in TV fallback)");
 			gBottomDirty = true;
 			return;
 		}
-		selectHomeTopic(gHomeTopic, true);
+		gHomeRefreshRestoreTopic = gHomeTopic;
+		gHomeTopic = 0;
+		gHomeSel = 0;
+		gHomeTop = 0;
+		gHomeError.clear();
+		gHomePage = YtPage{};
+		gHomeLoaded = false;
+		gHomeLoading = true;
+		gHomeAppending = false;
+		gHomeReq = gYt.homeFeed();
+		btLog("ui: home All loading (signed in TV fallback)");
+		gBottomDirty = true;
+		return;
+	}
+	if (gHomeTopic == recentHomeTabIndex())
+	{
+		gHomeRefreshing = true;
+		gHomeRefreshingMinUntil = btNowMs() + 1000;
+		gHomeProfileRefreshPending = false;
+		gHomeProfileRefreshSawBuild = false;
+		selectHomeTopic(gHomeTopic, true, keepVisible);
+		btLog("ui: home recent refresh requested");
+		gBottomDirty = true;
 		return;
 	}
 	if (keepVisible && gHomeLoaded && !homeItems().empty())
 	{
-		gHomeRefreshRestoreTopic = gHomeTopic;
-		gHomeError.clear();
 		gHomeRefreshing = true;
 		gHomeRefreshingMinUntil = btNowMs() + 500;
 		gHomeProfileRefreshPending = false;
 		gHomeProfileRefreshSawBuild = false;
-		gHomeAppending = false;
-		gHomeReq = gYt.homeFeed();
-		btLog("ui: home refresh keep list (signed in)");
+		selectHomeTopic(gHomeTopic, true, true);
+		btLog("ui: home topic refresh requested (keep list, %s)", homeTabName(gHomeTopic).c_str());
 		gBottomDirty = true;
 		return;
 	}
-	gHomeRefreshRestoreTopic = gHomeTopic;
-	gHomeTopic = 0;
-	gHomeSel = 0;
-	gHomeTop = 0;
-	gHomeError.clear();
-	gHomePage = YtPage{};
-	gHomeLoaded = false;
-	gHomeLoading = true;
-	gHomeAppending = false;
-	gHomeReq = gYt.homeFeed();
-	btLog("ui: home All loading (signed in)");
-	gBottomDirty = true;
+	selectHomeTopic(gHomeTopic, true);
 }
 
 static void selectHomeTopic(int idx, bool force, bool keepVisible)
@@ -6909,6 +6971,12 @@ static void selectHomeTopic(int idx, bool force, bool keepVisible)
 		gBottomDirty = true;
 		return;
 	}
+	if (personalHomeAvailable())
+	{
+		loadLocalHomeTab(idx, false);
+		gBottomDirty = true;
+		return;
+	}
 	if (gAuth.signedIn())
 	{
 		if (idx == 0)
@@ -6929,12 +6997,6 @@ static void selectHomeTopic(int idx, bool force, bool keepVisible)
 			gHomeLoaded = true;
 			btLog("ui: home shelf %d '%s' (%zu items)", idx, homeTabName(idx).c_str(), homeItems().size());
 		}
-	}
-	else if (signedOutForYouAvailable())
-	{
-		loadLocalHomeTab(idx, false);
-		gBottomDirty = true;
-		return;
 	}
 	else if (kHomeTopics[idx].query == nullptr)
 	{
@@ -7017,6 +7079,7 @@ static void kidsPollFeed()
 static void onAuthChanged()
 {
 	bool s = gAuth.signedIn();
+	gProfile.setSignedIn(s);
 	resetFeedSwipe();
 	gWatch.cancel();
 	gSubs = AccountListState{};
@@ -7059,13 +7122,16 @@ static void onAuthChanged()
 	gHomeTop = 0;
 	gHomeChipScroll = 0;
 	gHomeChipDragging = false;
+	gHomeProfileDirty = false;
 	homeRefreshStateReset();
 	if (gKidsMode) { gKidsHomeReq = 0; gKidsFeed.cancel(); gKidsFeedSeenVer = gKidsFeed.version(); gKidsPendingCacheKey.clear(); }
 	if (gState == ST_HOME || (gState == ST_SB_SETTINGS && gSbReturnState == ST_HOME))
 		selectHomeTopic(0, true);
 	if (gKidsMode) btLog("auth: signed %s; Kids Home reloaded", s ? "in" : "out");
 	else if (!s && gProfile.hasData()) btLog("auth: signed out; Home switched to For You (local profile)");
-	else btLog("auth: signed %s; Home switched to %s", s ? "in" : "out", s ? "All (personalised)" : "All (trending)");
+	else if (s && personalHomeAvailable()) btLog("auth: signed in; Home switched to For You (local account profile)");
+	else if (s) btLog("auth: signed in; Home switched to All (personalised TV; account profile sync/build pending)");
+	else btLog("auth: signed out; Home switched to All (trending)");
 	gBottomDirty = true;
 }
 
@@ -7090,8 +7156,17 @@ static void navBackOrHome()
 	if (gState == ST_HOME)
 	{
 		gNavStack.clear();
-		if (!gHomeLoaded && !gHomeLoading) selectHomeTopic(gHomeTopic, true);
-		else if (!gKidsMode && !gAuth.signedIn() && gHomeTopic == signedOutRecentTabIndex()) refreshRecentTopic();
+		if (!gKidsMode && personalHomeAvailable())
+		{
+			if (gHomeProfileDirty || (gAuth.signedIn() && !gHomePage.sections.empty())) showProfileHome();
+			else if (gHomeTopic == recentHomeTabIndex()) refreshRecentTopic();
+			if (!gHomeLoaded && !gHomeLoading) selectHomeTopic(gHomeTopic, true);
+		}
+		else
+		{
+			if (!gHomeLoaded && !gHomeLoading) selectHomeTopic(gHomeTopic, true);
+			else if (!gKidsMode && !gAuth.signedIn() && gHomeTopic == recentHomeTabIndex()) refreshRecentTopic();
+		}
 	}
 	if (!gKidsMode && !gAuth.signedIn() && gState == ST_PLAYLIST) gState = ST_YOU;
 	if (gState == ST_YOU) gYouFocusVisible = false;
@@ -7122,21 +7197,14 @@ static void goHome()
 	gNavStack.clear();
 	gDlDialogOpen = false;
 	gState = ST_HOME;
+	if (!gKidsMode && personalHomeAvailable())
+	{
+		showProfileHome();
+		gBottomDirty = true;
+		return;
+	}
 	if (!gKidsMode && !gAuth.signedIn())
 	{
-		if (signedOutForYouAvailable())
-		{
-			int n = homeTabCount();
-			if (gHomeTopic < 0 || gHomeTopic >= n)
-			{
-				gHomeTopic = 0;
-				gHomeSel = 0;
-				gHomeTop = 0;
-			}
-			loadLocalHomeTab(gHomeTopic, false);
-			gBottomDirty = true;
-			return;
-		}
 		if (gHomeTopic == 0 && gHomeForYouLoaded)
 		{
 			gHomeForYouLoaded = false;
@@ -7150,7 +7218,7 @@ static void goHome()
 		}
 	}
 	if (!gHomeLoaded && !gHomeLoading) selectHomeTopic(gHomeTopic, true);
-	else if (!gKidsMode && !gAuth.signedIn() && gHomeTopic == signedOutRecentTabIndex()) refreshRecentTopic();
+	else if (!gKidsMode && !gAuth.signedIn() && gHomeTopic == recentHomeTabIndex()) refreshRecentTopic();
 	gBottomDirty = true;
 }
 
@@ -7742,6 +7810,7 @@ static void dispatchYtResult()
 				gHistClearDialogSel = 0;
 				gHistClearError.clear();
 				clearLocalWatchHistoryData(false);
+				gProfile.clearAccountHistory();
 				gHist.page = YtPage{};
 				gHist.loading = false;
 				gHist.loaded = true;
@@ -8236,17 +8305,7 @@ static void refreshBrowsePoll()
 			else if (gState == ST_HISTORY) reloadLocalHistoryView();
 			else if (gState == ST_HOME && !gKidsMode)
 			{
-				if (signedOutForYouAvailable())
-				{
-					int n = homeTabCount();
-					if (gHomeTopic < 0 || gHomeTopic >= n)
-					{
-						gHomeTopic = 0;
-						gHomeSel = 0;
-						gHomeTop = 0;
-					}
-					loadLocalHomeTab(gHomeTopic, false);
-				}
+				if (personalHomeAvailable()) showProfileHome();
 				else selectHomeTopic(0, true);
 			}
 		}
@@ -8257,23 +8316,29 @@ static void refreshBrowsePoll()
 	{
 		gProfileRecSeenVersion = prv;
 		syncLocalHomeTopics();
-		if (gState == ST_SUBS && !gAuth.signedIn()) refreshLocalSubsView();
-		if (!gAuth.signedIn() && !gKidsMode)
+		if (!gProfile.recBuilding())
 		{
-			if (signedOutForYouAvailable())
+			if (gState == ST_SUBS && !gAuth.signedIn()) refreshLocalSubsView();
+			if (!gKidsMode)
 			{
-				int n = homeTabCount();
-				if (gHomeTopic < 0 || gHomeTopic >= n)
+				if (gState == ST_HOME)
 				{
-					gHomeTopic = 0;
-					gHomeSel = 0;
-					gHomeTop = 0;
+					if (personalHomeAvailable())
+					{
+						showProfileHome();
+						btLog("ui: home profile loaded (%zu recs, %zu topics, tab=%s)", gProfile.recCount(),
+						      gProfile.topicsCount(), homeTabName(gHomeTopic).c_str());
+					}
+					else if (!gAuth.signedIn())
+					{
+						gHomeProfileDirty = false;
+						selectHomeTopic(0, true);
+					}
 				}
-				loadLocalHomeTab(gHomeTopic, false);
-			}
-			else if (gState == ST_HOME)
-			{
-				selectHomeTopic(0, true);
+				else if (personalHomeAvailable())
+				{
+					gHomeProfileDirty = true;
+				}
 			}
 		}
 		gBottomDirty = true;
@@ -9367,7 +9432,9 @@ static void drawHome()
 		if (gKidsMode)
 			drawTextCentered(gFSmall, "Curated videos from trusted kids channels", 320, 256, C_DIM);
 		else if (homeIsForYou())
-			drawTextCentered(gFSmall, "Mixing your imported subscriptions and watch history", 320, 256, C_DIM);
+			drawTextCentered(gFSmall, gAuth.signedIn() ? "Mixing your account subscriptions, history and likes"
+			                                           : "Mixing your imported subscriptions and watch history",
+			                 320, 256, C_DIM);
 		else
 			drawTextCentered(gFSmall, gAuth.signedIn() ? "Loading your personalised Home feed from your Google account"
 			                                           : "Non-personalised topic feed from YouTube search", 320, 256, C_DIM);
@@ -9391,18 +9458,20 @@ static void drawHome()
 		else if (homeIsForYou())
 		{
 			drawTextCentered(gFMed, "No recommendations yet", 320, 220, C_DIM);
-			drawTextCentered(gFSmall, "Import subscriptions or history, or press Y to rebuild For You.", 320, 246, C_DIM);
+			drawTextCentered(gFSmall, gAuth.signedIn() ? "Watch videos or press Y to rebuild For You."
+			                                           : "Import subscriptions or history, or press Y to rebuild For You.",
+			                 320, 246, C_DIM);
 		}
-		else if (signedOutForYouAvailable())
+		else if (personalHomeAvailable())
 		{
-			bool recent = gHomeTopic == signedOutRecentTabIndex();
+			bool recent = gHomeTopic == recentHomeTabIndex();
 			drawTextCentered(gFMed, recent ? "No recently watched videos yet" : "No videos in this topic yet", 320, 220, C_DIM);
 			drawTextCentered(gFSmall, recent ? "Videos you play are listed here."
 			                                 : "Press Y to rebuild your personal recommendations.", 320, 246, C_DIM);
 		}
 		else
 		{
-			bool recent = !gAuth.signedIn() && gHomeTopic == signedOutRecentTabIndex();
+			bool recent = !gAuth.signedIn() && gHomeTopic == recentHomeTabIndex();
 			drawTextCentered(gFMed, gHomeTopic == 0 && gAuth.signedIn() ? "No recommendations returned yet" :
 			                  (recent ? "No recently watched videos yet" : "No results"), 320, 220, C_DIM);
 			if (recent) drawTextCentered(gFSmall, "Videos you play are listed here.", 320, 246, C_DIM);
@@ -13223,7 +13292,8 @@ static void stopPlayback()
 	if (ret == ST_IDLE) gNotice = "Stopped";
 	else if (ret == ST_HOME)
 	{
-		if (gAuth.signedIn()) reloadHomeFeed(); // refresh personalised Home after watching
+		if (personalHomeAvailable()) showProfileHome();
+		else if (gAuth.signedIn()) reloadHomeFeed(); // refresh TV fallback Home after watching
 		else selectHomeTopic(gHomeTopic, true);
 	}
 	gPlayPage = PP_CONTROLS;
@@ -13261,7 +13331,8 @@ static void backToIdle()
 	gErrorMsg.clear();
 	if (ret == ST_HOME)
 	{
-		if (gAuth.signedIn()) reloadHomeFeed();
+		if (personalHomeAvailable()) showProfileHome();
+		else if (gAuth.signedIn()) reloadHomeFeed();
 		else selectHomeTopic(gHomeTopic, true);
 	}
 	gBottomDirty = true;
@@ -13812,7 +13883,8 @@ static void exitShortsMode()
 	gState = isBrowsingState(gShortsReturnState) ? gShortsReturnState : ST_HOME;
 	if (gState == ST_HOME && (!gHomeLoaded || homeItems().empty()) && !gHomeLoading)
 	{
-		if (gAuth.signedIn()) reloadHomeFeed();
+		if (personalHomeAvailable()) showProfileHome();
+		else if (gAuth.signedIn()) reloadHomeFeed();
 		else selectHomeTopic(gHomeTopic, true);
 	}
 	gBottomDirty = true;
@@ -16993,6 +17065,8 @@ int main(int argc, char** argv)
 	gDl.init(gAppRoot, gStateDir);
 	syncDownloadList();
 	gDlSeenVersion = gDl.version();
+	gProfile.setAuth(&gAuth);
+	gProfile.setAccountSyncPaused(gKidsMode);
 	gProfile.init(gAppRoot, gStateDir);
 	syncLocalHomeTopics();
 	gKidsFeed.init(gAppRoot, gStateDir);
@@ -17456,7 +17530,7 @@ int main(int argc, char** argv)
 		processPlayerEvents();
 		if (gState == ST_PLAYING && gMediaLoaded && !gKidsMode && !gOfflinePlayback)
 			gWatch.progress(gPlayer.position(), !gPlayer.paused() && !gPlayer.buffering());
-		gProfile.poll(gState == ST_IMPORT, gState == ST_HOME && !gAuth.signedIn() && !gKidsMode);
+		gProfile.poll(gState == ST_IMPORT, gState == ST_HOME && !gKidsMode && gProfile.hasData());
 		kidsPollFeed();
 		if (!gShortsMode) refreshBrowsePoll();
 		shortsPollServices();

@@ -42,7 +42,7 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 | `src/watchtrack.{h,cpp}` | Signed-in watch-history reporting via TVHTML5 playbackTracking URLs (strict `*.youtube.com` validation on stats hosts) |
 | `src/downloads.{h,cpp}` | Local offline downloads: per-download quality/kind (`Video` 360p/480p/720p or audio-only `Music`), separate video/audio files in the state folder (`downloads/` for videos, `downloads/music/` for M4A audio), HTTPS Range chunks with size/free-space caps, atomic `.part` files, progress/cancel/delete, `downloads.tsv` index (quality 0 = Music, backward-compatible with existing video rows) |
 | `src/lidsleep.{h,cpp}` | Lid-sleep guard while playing: writes `lid-restore` note and edits `/data/banana/bananad.conf` only, restores on stop/crash/exit, pokes bananad; lid-switch polling and backlight relight helper |
-| `src/localprofile.{h,cpp}` | Local Takeout profile: `imported_subs.tsv` (sorted), `imported_history.tsv`, `recommended.tsv`; upload-helper process lifecycle, status polling, merge/clear, For You worker |
+| `src/localprofile.{h,cpp}` | Local profile: `imported_subs.tsv` (sorted), `imported_history.tsv` plus signed-in account sync into `account_subs.tsv`/`account_history.tsv` via a dedicated TVHTML5 `YouTubeService` worker (FEchannels + paged FEhistory, paused in Kids mode, purged on sign-out/signed-out start); `recommended.tsv`, `home_topics.tsv`, `subscription_feed.tsv`; upload-helper lifecycle, status polling, merge/clear, For You worker (`recommend --account` when signed in) |
 | `src/kidsfeed.{h,cpp}` | Kids Home feed helper lifecycle: writes the anonymous request JSON (trusted channel whitelist, categories/buckets incl. `searchOnly`, nonce), spawns `tools/kids_feed.py` with timeout/cancel, logs helper latency, parses and atomically consumes the temporary `kids_feed.tsv` result |
 | `src/fast_resolver.{h,cpp}` | Persistent in-process native YouTube resolver for normal videos and the current Short: visionOS InnerTube player request, anonymous iOS-producer fallback, cookie jar, cached visitor ID, concurrent URL probe and iOS/kid fallback; one worker thread reusing its HTTPS connection |
 | `src/extractor.{h,cpp}` | Resolver wrapper: native fast job, Python fast resolver subprocess and yt-dlp fallback (`posix_spawn`, no shell), output parsing, timeouts; optional portrait/Shorts format tier; background downloads stay on the isolated Python path |
@@ -59,7 +59,7 @@ This document is for contributors and maintainers. Users only need [INSTALL.md](
 | `packaging/launch.sh` | Ports launcher; applies staged updates via a `mktemp` helper copy; lights the bottom backlight and removes `/run/banana/panel-off` so bananad cannot darken it on wake/lid-open; crash-safe `lid_restore` restricted to `/data/banana/bananad.conf` |
 | `packaging/apply-update.py` | Validates/extracts/swaps a staged update ZIP, logs to `update.log`, restarts `launch.sh` |
 | `packaging/extract_fast.py` | Fast anonymous InnerTube resolver (Python stdlib, cached visitor ID): visionOS player client, with anonymous iOS producer fallback for made-for-kids videos; validates stream URLs, HTTPS-only redirects, bounded gzip/response caps |
-| `packaging/import_tool.py` | Local profile helper (Python stdlib): temporary Wi-Fi Takeout upload page/parser (token+Host/Origin checks, ZIP/CSV/JSON/streamed-HTML limits), anonymous For You builder (concurrent Next/RSS requests, gzip, no account token); its `kids` CLI mode delegates to `kids_feed.py` for compatibility |
+| `packaging/import_tool.py` | Local profile helper (Python stdlib): temporary Wi-Fi Takeout upload page/parser (token+Host/Origin checks, ZIP/CSV/JSON/streamed-HTML limits), anonymous For You builder (concurrent Next/RSS requests, gzip, no account token); `recommend <stateDir> --account` also merges local `account_subs.tsv`/`account_history.tsv` into the same model; its `kids` CLI mode delegates to `kids_feed.py` for compatibility |
 | `packaging/kids_feed.py` | Standalone minimal-import anonymous Kids Home feed helper: app-supplied trusted channels/categories, local `kids_history.tsv`, up to 8 concurrent channel browse/topic search/watch-next sources (plus 2 related seeds), 4 s HTTP timeout with one retry and 4 s overall deadline, strict channel/duration/Short filtering, search-only buckets for Bluey clips, diversity quotas and nonce rotation |
 | `packaging/BananaTube.sh`, `packaging/BananaTube-icon.png` | Ports entry script and 256×256 BananaOS shelf icon |
 | `tools/build/*.py` | Cross-compile (`build_app.py`), package (`assemble.py`), fetch tools/headers/dev libs |
@@ -176,7 +176,10 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
   library and downloads files verified unchanged), while the other screens used temporary signed-out/Kids
   states. Player/Comments top video frames are clean paused frames and bottom frames show the current
   controls; Shorts uses a clean playing frame and is rotated/composed side by side (left = top screen,
-  right = bottom touchscreen).
+  right = bottom touchscreen). For **0.9.12** the signed-in `home-signedin.png` was refreshed from a
+  temporary state copy of the signed-in profile after the account profile build completed, showing **For
+  You** and its algorithm-generated personal topic tabs with no profile/account details in frame; the
+  real account, settings, history, library, downloads and imported files were verified unchanged.
   Landscape screenshots are composed vertically (top screen above bottom screen, 640×960); Shorts
   screenshots are composed in the rotated orientation side by side (left = top panel, right = bottom panel,
   each 480×640, canvas 960×640), showing the **Home** header button on the touchscreen. Signed-out

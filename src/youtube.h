@@ -89,6 +89,8 @@ public:
 	YouTubeService();
 	~YouTubeService();
 	void shutdown();
+	// Cancels any queued/in-flight job without shutting the worker down (safe to call again).
+	void cancel();
 
 	void setHideShorts(bool on) { hideShorts_.store(on); }
 	bool hideShorts() const { return hideShorts_.load(); }

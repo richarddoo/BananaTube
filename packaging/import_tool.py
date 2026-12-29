@@ -2810,21 +2810,29 @@ def read_tsv_lines(path):
     return out
 
 
-def load_profile_inputs(state_dir):
+def load_profile_inputs(state_dir, include_account=False):
     subs = []
     seen_subs = set()
-    for p in read_tsv_lines(os.path.join(state_dir, 'imported_subs.tsv')):
-        if len(p) >= 3 and valid_channel_id(p[0]) and p[0] not in seen_subs:
-            seen_subs.add(p[0])
-            subs.append({'channelId': p[0], 'title': p[1], 'url': p[2]})
+    subs_files = ['imported_subs.tsv']
+    if include_account:
+        subs_files.insert(0, 'account_subs.tsv')
+    for name in subs_files:
+        for p in read_tsv_lines(os.path.join(state_dir, name)):
+            if len(p) >= 3 and valid_channel_id(p[0]) and p[0] not in seen_subs:
+                seen_subs.add(p[0])
+                subs.append({'channelId': p[0], 'title': p[1], 'url': p[2]})
     hist = []
-    for p in read_tsv_lines(os.path.join(state_dir, 'imported_history.tsv')):
-        if len(p) >= 5 and valid_video_id(p[0]):
-            try:
-                ts = int(p[1])
-            except Exception:
-                ts = 0
-            hist.append({'videoId': p[0], 'watchedAt': ts, 'title': p[2], 'channel': p[3], 'channelId': p[4]})
+    hist_files = ['imported_history.tsv']
+    if include_account:
+        hist_files.insert(0, 'account_history.tsv')
+    for name in hist_files:
+        for p in read_tsv_lines(os.path.join(state_dir, name)):
+            if len(p) >= 5 and valid_video_id(p[0]):
+                try:
+                    ts = int(p[1])
+                except Exception:
+                    ts = 0
+                hist.append({'videoId': p[0], 'watchedAt': ts, 'title': p[2], 'channel': p[3], 'channelId': p[4]})
     local = []
     for p in read_tsv_lines(os.path.join(state_dir, 'history.tsv')):
         if p and valid_video_id(p[0]):
@@ -3123,11 +3131,11 @@ def _clone_model_for_finalize(model):
     return m
 
 
-def build_recommendations(state_dir):
+def build_recommendations(state_dir, include_account=False):
     now = int(time.time())
     _CLASSIFY_CACHE.clear()
     _NORM_CACHE.clear()
-    subs, hist, local, library = load_profile_inputs(state_dir)
+    subs, hist, local, library = load_profile_inputs(state_dir, include_account=include_account)
     if not subs and not hist:
         try:
             build_subscription_feed(state_dir, subs, hist, local, {})
@@ -3432,7 +3440,7 @@ def build_recommendations(state_dir):
 def main():
     args = sys.argv[1:]
     if not args:
-        print('usage: import_tool.py server <stateDir> <statusFile> [parentPid] | recommend <stateDir> | kids <stateDir> <request.json> <out.tsv> | parse <file> <outDir>', file=sys.stderr)
+        print('usage: import_tool.py server <stateDir> <statusFile> [parentPid] | recommend <stateDir> [--account] | kids <stateDir> <request.json> <out.tsv> | parse <file> <outDir>', file=sys.stderr)
         return 2
     mode = args[0]
     if mode == 'server' and len(args) >= 3:
@@ -3441,7 +3449,7 @@ def main():
     if mode == 'recommend' and len(args) >= 2:
         state_dir = args[1]
         try:
-            res = build_recommendations(state_dir)
+            res = build_recommendations(state_dir, include_account=('--account' in args[2:]))
             print(json.dumps(res))
             return 0
         except Exception as e:

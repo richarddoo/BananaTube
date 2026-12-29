@@ -1,5 +1,6 @@
-// BananaTube local profile: imported YouTube subscriptions/history + anonymous For You recommendations.
+// BananaTube local profile: imported/signed-in subscriptions & history + anonymous For You recommendations.
 #include "localprofile.h"
+#include "auth.h"
 #include "common.h"
 
 #include <algorithm>
@@ -12,11 +13,13 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <fstream>
+#include <iterator>
 #include <spawn.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <unordered_map>
 #include <unordered_set>
 
 extern char** environ;
@@ -312,6 +315,64 @@ std::string kvGet(const std::vector<std::pair<std::string, std::string>>& kv, co
 	return "";
 }
 
+bool readWholeFile(const std::string& path, std::string& out)
+{
+	std::ifstream f(path, std::ios::binary);
+	if (!f) return false;
+	out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+	return true;
+}
+
+bool fileExists(const std::string& path)
+{
+	struct stat st{};
+	return stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+std::string accountSubsContent(std::vector<LocalSubInfo> subs)
+{
+	sortSubsAlphabetical(subs);
+	std::string data = "# BananaTube signed-in account subscriptions\n";
+	for (const auto& s : subs)
+		data += profSanitize(s.channelId) + "\t" + profSanitize(s.title) + "\t" + profSanitize(s.url) + "\n";
+	return data;
+}
+
+std::string accountHistoryContent(const std::vector<LocalHistoryInfo>& rows)
+{
+	std::string data = "# BananaTube signed-in account watch history (newest first)\n";
+	for (const auto& h : rows)
+		data += profSanitize(h.videoId) + "\t" + std::to_string(h.watchedAt) + "\t" + profSanitize(h.title) + "\t" +
+		        profSanitize(h.channel) + "\t" + profSanitize(h.channelId) + "\n";
+	return data;
+}
+
+void loadAccountHistoryRows(const std::string& path, std::vector<LocalHistoryInfo>& rows)
+{
+	rows.clear();
+	std::ifstream f(path);
+	std::string line;
+	while (std::getline(f, line))
+	{
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		if (line.empty() || line[0] == '#') continue;
+		auto p = splitTabs(line);
+		if (p.size() < 5 || !btValidVideoId(p[0])) continue;
+		bool dup = false;
+		for (const auto& ex : rows)
+			if (ex.videoId == p[0]) { dup = true; break; }
+		if (dup) continue;
+		LocalHistoryInfo h;
+		h.videoId = p[0];
+		h.watchedAt = atoll(p[1].c_str());
+		h.title = p[2].substr(0, 300);
+		h.channel = p[3].substr(0, 200);
+		h.channelId = p[4].substr(0, 40);
+		rows.push_back(std::move(h));
+		if (rows.size() >= MAX_HIST) break;
+	}
+}
+
 } // namespace
 
 LocalProfileService::LocalProfileService() = default;
@@ -327,20 +388,34 @@ void LocalProfileService::init(const std::string& appRoot, const std::string& st
 	stateDir_ = stateDir;
 	statusPath_ = stateDir_ + "/import_server_status.txt";
 	stop_ = false;
+	accountYt_.setHideShorts(false);
+	accountYt_.setAuth(auth_);
 	{
 		std::lock_guard<std::mutex> g(m_);
 		loadSubsLocked();
 		loadHistoryLocked();
+		signedIn_ = auth_ && auth_->signedIn();
+		loadAccountDataLocked();
+		bool purged = false;
+		if (!signedIn_ && (accountSubsCount_ > 0 || accountHistCount_ > 0 ||
+		                   fileExists(stateDir_ + "/account_subs.tsv") ||
+		                   fileExists(stateDir_ + "/account_history.tsv")))
+		{
+			clearAccountFilesLocked();
+			clearRecsLocked();
+			purged = true;
+		}
 		loadRecsLocked();
 		loadHomeTopicsLocked();
 		loadSubFeedLocked();
 		version_.fetch_add(1);
 		recVersion_.fetch_add(1);
 		uiVersion_.fetch_add(1);
-		if (!subs_.empty() || !hist_.empty())
+		if (hasProfileInputsLocked())
 		{
 			long long now = (long long)time(nullptr);
-			bool recStale = recBuiltAt_ <= 0 || homeTopicsBuiltAt_ <= 0 || now - recBuiltAt_ > REC_STALE_SEC;
+			bool recStale = purged || recBuiltAt_ <= 0 || homeTopicsBuiltAt_ <= 0 || now - recBuiltAt_ > REC_STALE_SEC ||
+			                accountFilesNewerThanRecLocked();
 			bool feedStale = !subs_.empty() &&
 			                 (subFeedBuiltAt_ <= 0 || now - subFeedBuiltAt_ > SUB_FEED_STALE_SEC || !subFeedDurations_);
 			if (recStale || feedStale)
@@ -349,15 +424,33 @@ void LocalProfileService::init(const std::string& appRoot, const std::string& st
 				recWantForce_ = false;
 			}
 		}
+		if (signedIn_ && !syncPaused_)
+		{
+			syncWant_ = true;
+			syncWantForce_ = false;
+		}
 	}
-	btLog("profile: loaded subs=%zu history=%zu recs=%zu topics=%zu feed=%zu", subsCount(), historyCount(), recCount(),
-	      homeTopics_.size(), subFeed_.size());
+	btLog("profile: loaded subs=%zu history=%zu recs=%zu topics=%zu feed=%zu account_subs=%zu account_history=%zu signed_in=%d",
+	      subsCount(), historyCount(), recCount(), topicsCount(), subFeed_.size(), accountSubsCount_, accountHistCount_,
+	      signedIn_ ? 1 : 0);
+}
+
+void LocalProfileService::setAuth(GoogleAuthService* auth)
+{
+	auth_ = auth;
+	accountYt_.setAuth(auth);
 }
 
 void LocalProfileService::shutdown()
 {
 	stop_ = true;
 	stopImportSession();
+	{
+		std::lock_guard<std::mutex> g(m_);
+		cancelAccountSyncLocked();
+	}
+	accountYt_.cancel();
+	accountYt_.shutdown();
 	pid_t c = recChild_.load();
 	if (c > 0) kill(c, SIGTERM);
 	if (recThread_.joinable()) recThread_.join();
@@ -369,10 +462,182 @@ void LocalProfileService::shutdown()
 	}
 }
 
+void LocalProfileService::setSignedIn(bool signedIn)
+{
+	bool cancelSync = false;
+	{
+		std::lock_guard<std::mutex> g(m_);
+		bool wasSignedIn = signedIn_;
+		if (signedIn)
+		{
+			signedIn_ = true;
+			loadAccountDataLocked();
+			if (!wasSignedIn)
+			{
+				syncWant_ = true;
+				syncWantForce_ = false;
+				version_.fetch_add(1);
+				if (hasProfileInputsLocked() && accountFilesNewerThanRecLocked())
+				{
+					recWant_ = true;
+					recWantForce_ = true;
+				}
+				btLog("profile: signed in; account profile sync queued");
+			}
+		}
+		else
+		{
+			signedIn_ = false;
+			bool hadAccount = accountSubsCount_ > 0 || accountHistCount_ > 0 ||
+			                  fileExists(stateDir_ + "/account_subs.tsv") ||
+			                  fileExists(stateDir_ + "/account_history.tsv");
+			bool hadActiveSync = syncActive_ || syncWant_;
+			cancelAccountSyncLocked();
+			clearAccountFilesLocked();
+			if (wasSignedIn || hadAccount || hadActiveSync)
+			{
+				if (hadAccount || hadActiveSync)
+				{
+					recGen_.fetch_add(1);
+					pid_t rp = recChild_.load();
+					if (rp > 0) kill(rp, SIGTERM);
+					clearRecsLocked();
+					if (hasProfileInputsLocked())
+					{
+						recWant_ = true;
+						recWantForce_ = true;
+					}
+				}
+				version_.fetch_add(1);
+				uiVersion_.fetch_add(1);
+				btLog("profile: signed out; account profile cleared%s",
+				      (hadAccount || hadActiveSync) ? " and recommendations reset" : "");
+			}
+			cancelSync = hadAccount || hadActiveSync;
+		}
+	}
+	if (cancelSync) accountYt_.cancel();
+}
+
+bool LocalProfileService::signedIn() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return signedIn_;
+}
+
+void LocalProfileService::requestAccountSync(bool force)
+{
+	std::lock_guard<std::mutex> g(m_);
+	if (!signedIn_ || syncPaused_) return;
+	if (syncActive_) return; // the active sync already fetches fresh account data
+	syncWant_ = true;
+	if (force) syncWantForce_ = true;
+}
+
+void LocalProfileService::setAccountSyncPaused(bool paused)
+{
+	bool cancel = false;
+	{
+		std::lock_guard<std::mutex> g(m_);
+		if (syncPaused_ == paused) return;
+		syncPaused_ = paused;
+		if (paused)
+		{
+			cancel = syncActive_ || syncWant_;
+			cancelAccountSyncLocked();
+		}
+		else if (signedIn_)
+		{
+			syncWant_ = true;
+			syncWantForce_ = false;
+		}
+	}
+	if (cancel) accountYt_.cancel();
+}
+
+bool LocalProfileService::hasProfileInputsLocked() const
+{
+	return !subs_.empty() || !hist_.empty() ||
+	       (signedIn_ && (accountSubsCount_ > 0 || accountHistCount_ > 0));
+}
+
+bool LocalProfileService::accountFilesNewerThanRecLocked() const
+{
+	long long newest = 0;
+	for (const char* name : {"/account_subs.tsv", "/account_history.tsv"})
+	{
+		struct stat st{};
+		if (stat((stateDir_ + name).c_str(), &st) == 0 && S_ISREG(st.st_mode) && (long long)st.st_mtime > newest)
+			newest = (long long)st.st_mtime;
+	}
+	return newest > 0 && newest > recBuiltAt_;
+}
+
+void LocalProfileService::loadAccountDataLocked()
+{
+	accountSubsCount_ = 0;
+	accountHistCount_ = 0;
+	{
+		std::ifstream f(stateDir_ + "/account_subs.tsv");
+		std::string line;
+		while (std::getline(f, line))
+		{
+			if (!line.empty() && line.back() == '\r') line.pop_back();
+			if (line.empty() || line[0] == '#') continue;
+			auto p = splitTabs(line);
+			if (p.size() >= 3 && validChannelId(p[0])) accountSubsCount_++;
+			if (accountSubsCount_ >= MAX_SUBS) break;
+		}
+	}
+	{
+		std::ifstream f(stateDir_ + "/account_history.tsv");
+		std::string line;
+		while (std::getline(f, line))
+		{
+			if (!line.empty() && line.back() == '\r') line.pop_back();
+			if (line.empty() || line[0] == '#') continue;
+			auto p = splitTabs(line);
+			if (p.size() >= 5 && btValidVideoId(p[0])) accountHistCount_++;
+			if (accountHistCount_ >= MAX_HIST) break;
+		}
+	}
+}
+
+void LocalProfileService::clearAccountFilesLocked()
+{
+	unlink((stateDir_ + "/account_subs.tsv").c_str());
+	unlink((stateDir_ + "/account_subs.tsv.tmp").c_str());
+	unlink((stateDir_ + "/account_history.tsv").c_str());
+	unlink((stateDir_ + "/account_history.tsv.tmp").c_str());
+	accountSubsCount_ = 0;
+	accountHistCount_ = 0;
+}
+
+void LocalProfileService::cancelAccountSyncLocked()
+{
+	syncActive_ = false;
+	syncWant_ = false;
+	syncWantForce_ = false;
+	syncPhase_ = ACCT_IDLE;
+	syncReqId_ = 0;
+	syncPages_ = 0;
+	syncStartMs_ = 0;
+	syncChannelsOk_ = false;
+	syncHistoryOk_ = false;
+	syncSubs_.clear();
+	syncHist_.clear();
+}
+
 bool LocalProfileService::hasData() const
 {
 	std::lock_guard<std::mutex> g(m_);
-	return !subs_.empty() || !hist_.empty();
+	return hasProfileInputsLocked();
+}
+
+size_t LocalProfileService::topicsCount() const
+{
+	std::lock_guard<std::mutex> g(m_);
+	return homeTopics_.size();
 }
 
 size_t LocalProfileService::subsCount() const
@@ -415,6 +680,7 @@ bool LocalProfileService::recStale() const
 {
 	std::lock_guard<std::mutex> g(m_);
 	if (recBuiltAt_ <= 0 || homeTopicsBuiltAt_ <= 0) return true;
+	if (accountFilesNewerThanRecLocked()) return true;
 	return (long long)time(nullptr) - recBuiltAt_ > REC_STALE_SEC;
 }
 
@@ -464,7 +730,7 @@ bool LocalProfileService::toggleSubscription(const std::string& channelId, const
 		pid_t rp = recChild_.load();
 		if (rp > 0) kill(rp, SIGTERM);
 		clearRecsLocked();
-		if (!subs_.empty() || !hist_.empty())
+		if (hasProfileInputsLocked())
 		{
 			recWant_ = true;
 			recWantForce_ = true;
@@ -679,6 +945,17 @@ void LocalProfileService::clearRecsLocked()
 	recVersion_.fetch_add(1);
 }
 
+void LocalProfileService::requestBuildRestartLocked()
+{
+	if (!hasProfileInputsLocked()) return;
+	recGen_.fetch_add(1);
+	pid_t rp = recChild_.load();
+	if (rp > 0) kill(rp, SIGTERM);
+	recError_.clear();
+	recWant_ = true;
+	recWantForce_ = true;
+}
+
 bool LocalProfileService::mergeUploadLocked(const std::string& previewSubs, const std::string& previewHist,
                                             const std::string& message)
 {
@@ -824,6 +1101,61 @@ bool LocalProfileService::removeImportedHistory(const std::string& videoId)
 	return true;
 }
 
+void LocalProfileService::clearAccountHistory()
+{
+	bool hadRows = false;
+	bool cancelSync = false;
+	{
+		std::lock_guard<std::mutex> g(m_);
+		hadRows = accountHistCount_ > 0;
+		cancelSync = syncActive_;
+		if (cancelSync) cancelAccountSyncLocked();
+		unlink((stateDir_ + "/account_history.tsv").c_str());
+		unlink((stateDir_ + "/account_history.tsv.tmp").c_str());
+		accountHistCount_ = 0;
+		syncHist_.clear();
+		if (hadRows)
+		{
+			version_.fetch_add(1);
+			if (signedIn_ && hasProfileInputsLocked()) requestBuildRestartLocked();
+		}
+	}
+	if (cancelSync) accountYt_.cancel();
+	if (hadRows) btLog("profile: account watch history cleared");
+}
+
+void LocalProfileService::forgetAccountHistoryItem(const std::string& videoId)
+{
+	if (!btValidVideoId(videoId)) return;
+	std::lock_guard<std::mutex> g(m_);
+	std::vector<LocalHistoryInfo> rows;
+	loadAccountHistoryRows(stateDir_ + "/account_history.tsv", rows);
+	bool removed = false;
+	for (auto it = rows.begin(); it != rows.end();)
+	{
+		if (it->videoId == videoId) { it = rows.erase(it); removed = true; }
+		else ++it;
+	}
+	for (auto it = syncHist_.begin(); it != syncHist_.end();)
+	{
+		if (it->videoId == videoId) { it = syncHist_.erase(it); removed = true; }
+		else ++it;
+	}
+	if (!removed) return;
+	if (rows.empty())
+	{
+		unlink((stateDir_ + "/account_history.tsv").c_str());
+		unlink((stateDir_ + "/account_history.tsv.tmp").c_str());
+		accountHistCount_ = 0;
+	}
+	else
+	{
+		std::string content = accountHistoryContent(rows);
+		if (writeFileAtomic(stateDir_ + "/account_history.tsv", content)) accountHistCount_ = rows.size();
+	}
+	btLog("profile: removed account history item from profile");
+}
+
 void LocalProfileService::clearImported()
 {
 	std::lock_guard<std::mutex> g(m_);
@@ -837,6 +1169,11 @@ void LocalProfileService::clearImported()
 	if (rp > 0) kill(rp, SIGTERM);
 	recWant_ = false;
 	recWantForce_ = false;
+	if (signedIn_ && hasProfileInputsLocked())
+	{
+		recWant_ = true;
+		recWantForce_ = true;
+	}
 	lastImportMessage_.clear();
 	importMessage_.clear();
 	importPhase_ = "idle";
@@ -1021,7 +1358,7 @@ void LocalProfileService::ignoreCurrentHistoryEdit()
 	ignoredHistoryMtime_ = (long long)st.st_mtime;
 }
 
-void LocalProfileService::runRecommendationTool(uint64_t gen)
+void LocalProfileService::runRecommendationTool(uint64_t gen, bool accountMode)
 {
 	pid_t pid = -1;
 	std::string err;
@@ -1029,7 +1366,9 @@ void LocalProfileService::runRecommendationTool(uint64_t gen)
 	std::vector<LocalHomeTopic> loadedTopics;
 	long long built = 0, feedBuilt = 0, topicsBuilt = 0;
 	bool feedDurations = false;
-	if (!spawnTool(appRoot_, stateDir_, {"recommend", stateDir_}, stateDir_ + "/profile_tool.log", pid))
+	std::vector<std::string> toolArgs = {"recommend", stateDir_};
+	if (accountMode) toolArgs.push_back("--account");
+	if (!spawnTool(appRoot_, stateDir_, toolArgs, stateDir_ + "/profile_tool.log", pid))
 		err = "Could not start subscription feed helper";
 	else
 	{
@@ -1076,8 +1415,8 @@ void LocalProfileService::runRecommendationTool(uint64_t gen)
 				subFeedBuiltAt_ = feedBuilt > 0 ? feedBuilt : now;
 				subFeedDurations_ = feedDurations;
 				recError_.clear();
-				btLog("profile: For You built (%zu items), subscription feed built (%zu items), %zu personal topics",
-				      builtN, feedN, topicsN);
+				btLog("profile: For You built (%zu items), subscription feed built (%zu items), %zu personal topics (account=%d)",
+				      builtN, feedN, topicsN, accountMode ? 1 : 0);
 			}
 		}
 		else
@@ -1099,6 +1438,7 @@ void LocalProfileService::startRecIfNeeded()
 	}
 	if (needJoin) recThread_.join();
 	bool start = false;
+	bool accountMode = false;
 	{
 		std::lock_guard<std::mutex> g(m_);
 		if (!recWant_ || recBuilding_ || stop_) return;
@@ -1108,26 +1448,216 @@ void LocalProfileService::startRecIfNeeded()
 		{
 			long long now = (long long)time(nullptr);
 			bool recStale = recs_.empty() || recBuiltAt_ <= 0 || homeTopicsBuiltAt_ <= 0 ||
-			                now - recBuiltAt_ > REC_STALE_SEC;
+			                now - recBuiltAt_ > REC_STALE_SEC || accountFilesNewerThanRecLocked();
 			bool feedStale = !subs_.empty() &&
 			                 (subFeedBuiltAt_ <= 0 || now - subFeedBuiltAt_ > SUB_FEED_STALE_SEC || !subFeedDurations_);
 			should = recStale || feedStale;
 		}
 		recWant_ = false;
 		recWantForce_ = false;
-		if (should && (!subs_.empty() || !hist_.empty()))
+		if (should && hasProfileInputsLocked())
 		{
 			recBuilding_ = true;
 			recError_.clear();
 			recAttemptAt_ = (long long)time(nullptr);
 			recVersion_.fetch_add(1);
+			accountMode = signedIn_;
 			start = true;
 		}
 	}
 	if (start)
 	{
 		uint64_t gen = recGen_.load();
-		recThread_ = std::thread([this, gen] { runRecommendationTool(gen); });
+		recThread_ = std::thread([this, gen, accountMode] { runRecommendationTool(gen, accountMode); });
+	}
+}
+
+void LocalProfileService::pollAccountSync()
+{
+	std::lock_guard<std::mutex> g(m_);
+	if (!signedIn_ || syncPaused_)
+	{
+		if (syncActive_ || syncWant_)
+		{
+			cancelAccountSyncLocked();
+			accountYt_.cancel();
+		}
+		return;
+	}
+	if (!syncActive_)
+	{
+		if (!syncWant_) return;
+		syncWant_ = false;
+		bool forced = syncWantForce_;
+		syncWantForce_ = false;
+		syncActive_ = true;
+		syncPhase_ = ACCT_CHANNELS;
+		syncReqId_ = 0;
+		syncPages_ = 0;
+		syncStartMs_ = btNowMs();
+		syncChannelsOk_ = false;
+		syncHistoryOk_ = false;
+		syncSubs_.clear();
+		syncHist_.clear();
+		syncReqId_ = accountYt_.accountBrowse("FEchannels");
+		btLog("profile: account sync started%s", forced ? " (refresh)" : "");
+		return;
+	}
+	if (syncReqId_ == 0)
+	{
+		cancelAccountSyncLocked();
+		return;
+	}
+	if (syncStartMs_ > 0 && btNowMs() - syncStartMs_ > 60000)
+	{
+		btLog("profile: account sync timed out");
+		cancelAccountSyncLocked();
+		accountYt_.cancel();
+		return;
+	}
+	if (accountYt_.resultId() != syncReqId_) return;
+	YouTubeService::Status st = accountYt_.status();
+	if (st != YouTubeService::Ready && st != YouTubeService::Failed) return;
+	bool ok = st == YouTubeService::Ready;
+	std::string err = ok ? std::string() : accountYt_.error();
+	YtPage page;
+	if (ok) page = accountYt_.page();
+	syncReqId_ = 0;
+	if (syncPhase_ == ACCT_CHANNELS)
+	{
+		if (ok)
+		{
+			syncChannelsOk_ = true;
+			for (const auto& it : page.items)
+			{
+				if (!it.isChannel || !validChannelId(it.channelId)) continue;
+				bool dup = false;
+				for (const auto& ex : syncSubs_)
+					if (ex.channelId == it.channelId) { dup = true; break; }
+				if (dup) continue;
+				LocalSubInfo s;
+				s.channelId = it.channelId;
+				s.title = profSanitizeText(it.title.empty() ? it.channelId : it.title, 200);
+				s.url = "https://www.youtube.com/channel/" + s.channelId;
+				syncSubs_.push_back(std::move(s));
+				if (syncSubs_.size() >= MAX_SUBS) break;
+			}
+			if (!page.continuation.empty() && syncSubs_.size() < MAX_SUBS && syncPages_ < 4)
+			{
+				syncPages_++;
+				syncReqId_ = accountYt_.accountBrowse("FEchannels", page.continuation);
+				return;
+			}
+		}
+		else
+		{
+			btLog("profile: account subscriptions sync failed: %s", err.c_str());
+		}
+		syncPages_ = 0;
+		syncPhase_ = ACCT_HISTORY;
+		syncReqId_ = accountYt_.accountBrowse("FEhistory");
+		return;
+	}
+	if (syncPhase_ == ACCT_HISTORY)
+	{
+		if (ok)
+		{
+			syncHistoryOk_ = true;
+			for (const auto& it : page.items)
+			{
+				if (it.isChannel || it.isPlaylist || !btValidVideoId(it.videoId)) continue;
+				bool dup = false;
+				for (const auto& ex : syncHist_)
+					if (ex.videoId == it.videoId) { dup = true; break; }
+				if (dup) continue;
+				LocalHistoryInfo h;
+				h.videoId = it.videoId;
+				h.title = profSanitizeText(it.title.empty() ? it.videoId : it.title, 300);
+				h.channel = profSanitizeText(it.channel, 200);
+				h.channelId = validChannelId(it.channelId) ? it.channelId : "";
+				syncHist_.push_back(std::move(h));
+				if (syncHist_.size() >= 150) break;
+			}
+			if (!page.continuation.empty() && syncHist_.size() < 150 && syncPages_ < 12)
+			{
+				syncPages_++;
+				syncReqId_ = accountYt_.accountBrowse("FEhistory", page.continuation);
+				return;
+			}
+		}
+		else
+		{
+			btLog("profile: account history sync failed: %s", err.c_str());
+		}
+		finishAccountSyncLocked();
+		return;
+	}
+	cancelAccountSyncLocked();
+}
+
+void LocalProfileService::finishAccountSyncLocked()
+{
+	bool channelsOk = syncChannelsOk_;
+	bool historyOk = syncHistoryOk_;
+	std::vector<LocalSubInfo> newSubs = std::move(syncSubs_);
+	std::vector<LocalHistoryInfo> newHist = std::move(syncHist_);
+	cancelAccountSyncLocked();
+	bool changed = false;
+	long long now = (long long)time(nullptr);
+	if (channelsOk)
+	{
+		std::string content = accountSubsContent(newSubs);
+		std::string old;
+		bool hasOld = readWholeFile(stateDir_ + "/account_subs.tsv", old);
+		if (!hasOld || old != content)
+		{
+			if (writeFileAtomic(stateDir_ + "/account_subs.tsv", content))
+			{
+				accountSubsCount_ = newSubs.size();
+				changed = true;
+			}
+			else btLog("profile: could not write account_subs.tsv");
+		}
+		else accountSubsCount_ = newSubs.size();
+	}
+	if (historyOk)
+	{
+		std::vector<LocalHistoryInfo> oldRows;
+		loadAccountHistoryRows(stateDir_ + "/account_history.tsv", oldRows);
+		std::unordered_map<std::string, std::pair<int, long long>> oldPos;
+		for (size_t i = 0; i < oldRows.size(); i++) oldPos[oldRows[i].videoId] = {(int)i, oldRows[i].watchedAt};
+		for (size_t i = 0; i < newHist.size(); i++)
+		{
+			auto it = oldPos.find(newHist[i].videoId);
+			if (it != oldPos.end() && it->second.first == (int)i && it->second.second > 0)
+				newHist[i].watchedAt = it->second.second;
+			else
+				newHist[i].watchedAt = std::max<long long>(1, now - (long long)i * 1800);
+		}
+		std::string content = accountHistoryContent(newHist);
+		std::string old;
+		bool hasOld = readWholeFile(stateDir_ + "/account_history.tsv", old);
+		if (!hasOld || old != content)
+		{
+			if (writeFileAtomic(stateDir_ + "/account_history.tsv", content))
+			{
+				accountHistCount_ = newHist.size();
+				changed = true;
+			}
+			else btLog("profile: could not write account_history.tsv");
+		}
+		else accountHistCount_ = newHist.size();
+	}
+	btLog("profile: account sync done subs=%zu history=%zu changed=%d", accountSubsCount_, accountHistCount_,
+	      changed ? 1 : 0);
+	if (changed)
+	{
+		version_.fetch_add(1);
+		requestBuildRestartLocked();
+	}
+	else if (accountFilesNewerThanRecLocked())
+	{
+		requestBuildRestartLocked();
 	}
 }
 
@@ -1173,6 +1703,7 @@ void LocalProfileService::poll(bool importScreenOpen, bool homeBrowsing)
 		}
 		readImportStatus();
 	}
+	pollAccountSync();
 	if (homeBrowsing)
 	{
 		// Learn from videos played / liked on this device too, without rebuilding after every single
@@ -1181,7 +1712,7 @@ void LocalProfileService::poll(bool importScreenOpen, bool homeBrowsing)
 		// ignored (ignoredHistoryMtime_) so marking several videos in a row does not rebuild; the
 		// explicit refresh buttons still do.
 		std::lock_guard<std::mutex> g(m_);
-		if (!recWant_ && !recBuilding_ && recBuiltAt_ > 0 && (!subs_.empty() || !hist_.empty()))
+		if (!recWant_ && !recBuilding_ && recBuiltAt_ > 0 && hasProfileInputsLocked())
 		{
 			long long now = (long long)time(nullptr);
 			bool localChanged = false;

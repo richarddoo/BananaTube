@@ -1,5 +1,7 @@
-// BananaTube local profile: imported YouTube subscriptions/history + anonymous For You recommendations.
-// No account tokens are used. Imported data and recommendations live only in the state folder.
+// BananaTube local profile: imported YouTube subscriptions/history, optional signed-in account
+// subscription/history sync (TVHTML5 via GoogleAuthService), and anonymous For You recommendations.
+// All profile data and recommendations live only in the state folder; the Python recommendation
+// helper never receives account tokens or cookies.
 #pragma once
 #include "youtube.h"
 #include <atomic>
@@ -10,6 +12,8 @@
 #include <sys/types.h>
 #include <thread>
 #include <vector>
+
+class GoogleAuthService;
 
 struct LocalSubInfo
 {
@@ -41,8 +45,23 @@ public:
 	~LocalProfileService();
 	void init(const std::string& appRoot, const std::string& stateDir);
 	void shutdown();
+	void setAuth(GoogleAuthService* auth);
+	// Called on sign-in transitions. Signing out removes account-synced profile files and rebuilds
+	// any recommendation cache without account-derived signals.
+	void setSignedIn(bool signedIn);
+	bool signedIn() const;
+	// Refreshes account subscriptions/history in the background when signed in (TVHTML5, own
+	// worker). force restarts a requested sync when idle; an active sync always fetches fresh data.
+	void requestAccountSync(bool force);
+	// Kids mode pauses account network sync without deleting the local account profile/cache.
+	void setAccountSyncPaused(bool paused);
+	// Removes account watch history after YouTube confirms Clear history (and schedules a rebuild).
+	void clearAccountHistory();
+	// Drops one removed account-history entry from the local account profile without a rebuild.
+	void forgetAccountHistoryItem(const std::string& videoId);
 
 	bool hasData() const;
+	size_t topicsCount() const;
 	std::vector<LocalSubInfo> subscriptions() const;
 	bool isSubscribed(const std::string& channelId) const;
 	bool toggleSubscription(const std::string& channelId, const std::string& title);
@@ -89,19 +108,29 @@ public:
 	void poll(bool importScreenOpen, bool homeBrowsing);
 
 private:
+	enum AccountSyncPhase { ACCT_IDLE = 0, ACCT_CHANNELS = 1, ACCT_HISTORY = 2 };
+
 	bool mergeUploadLocked(const std::string& previewSubs, const std::string& previewHist, const std::string& message);
 	void loadSubsLocked();
 	void loadHistoryLocked();
+	void loadAccountDataLocked();
+	bool hasProfileInputsLocked() const;
+	bool accountFilesNewerThanRecLocked() const;
+	void clearAccountFilesLocked();
 	void loadRecsLocked();
 	void loadHomeTopicsLocked();
 	void loadSubFeedLocked();
 	bool saveSubsLocked() const;
 	bool saveHistoryLocked() const;
 	void clearRecsLocked();
+	void requestBuildRestartLocked();
 	void removePreviews();
 	void readImportStatus();
-	void runRecommendationTool(uint64_t gen);
+	void runRecommendationTool(uint64_t gen, bool accountMode);
 	void startRecIfNeeded();
+	void pollAccountSync();
+	void finishAccountSyncLocked();
+	void cancelAccountSyncLocked();
 
 	mutable std::mutex m_;
 	std::string appRoot_, stateDir_;
@@ -124,6 +153,21 @@ private:
 	std::atomic<pid_t> recChild_{0};
 	std::atomic<uint64_t> recGen_{0};
 	std::atomic<uint64_t> version_{0}, recVersion_{0}, uiVersion_{0};
+
+	// Signed-in account profile sync (subscriptions + recent watch history) and local cache.
+	GoogleAuthService* auth_ = nullptr;
+	YouTubeService accountYt_;
+	bool signedIn_ = false;
+	bool syncPaused_ = false;
+	size_t accountSubsCount_ = 0, accountHistCount_ = 0;
+	bool syncActive_ = false, syncWant_ = false, syncWantForce_ = false;
+	AccountSyncPhase syncPhase_ = ACCT_IDLE;
+	uint64_t syncReqId_ = 0;
+	int syncPages_ = 0;
+	long long syncStartMs_ = 0;
+	bool syncChannelsOk_ = false, syncHistoryOk_ = false;
+	std::vector<LocalSubInfo> syncSubs_;
+	std::vector<LocalHistoryInfo> syncHist_;
 
 	// importer upload helper process/status
 	pid_t serverPid_ = -1;

@@ -1103,6 +1103,18 @@ void YouTubeService::shutdown()
 	}
 }
 
+void YouTubeService::cancel()
+{
+	std::lock_guard<std::mutex> g(m_);
+	if (stop_) return;
+	uint64_t id = ++nextId_;
+	hasJob_ = false;
+	cancelGen_.store(id);
+	latestId_.store(id);
+	error_.clear();
+	status_.store(Idle);
+}
+
 uint64_t YouTubeService::enqueue(Kind kind, const std::string& key, const std::string& extra)
 {
 	std::lock_guard<std::mutex> g(m_);
