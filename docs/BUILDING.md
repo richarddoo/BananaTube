@@ -147,18 +147,15 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
 - `BT_DEBUG=1` adds verbose logs (including `http_stream` range diagnostics; account tokens are never
   logged). `BT_MPV_LOG=info` raises mpv's log level.
 
-- Screenshots in `docs/img/` are the four shown in README (`home.png`, `search.png`, `player.png`,
-  `shorts.png`). They were captured from the device framebuffer with `startpage=...` autotest pages; the
-  Search screenshot uses “BananaOS RG DS Plus” results, and Player uses the public **“BananaOS makes the RG
-  DS Plus AMAZING”** video (`X4aR10E5akY`) by ChipsActually; Shorts uses the public **“Unboxing | Anbernic
-  RG DS Plus | New Super Mario Bros.”** Short (`Q4G1nqnG2Qw`). `home.png` is the signed-in algorithm Home
-  capture from a temporary state copy of the profile (no account details in frame; the real account,
-  settings, history, library, downloads and imported files were verified unchanged). Landscape screenshots
-  compose the top screen above the bottom screen (640×960); Shorts is composed side by side in the rotated
-  orientation (left = top panel, right = bottom panel, 960×640) with the **Home** header button visible.
-  Because raw DRM framebuffer reads (`drmpeek`) during live GL video swaps pick up tearing, Player's top
-  video frame is captured paused while its bottom controls show playback. Temporary captures use a separate
-  `XDG_CONFIG_HOME` state folder so the real account token is never moved or read.
+- Screenshots in `docs/img/` are the two shown in README (`home.png`, `player.png`). They were captured
+  from the device framebuffer with `startpage=...` autotest pages; Player uses the public **“BananaOS makes
+  the RG DS Plus AMAZING”** video (`X4aR10E5akY`) by ChipsActually. `home.png` is the signed-in algorithm
+  Home capture from a temporary state copy of the profile (no account details in frame; the real account,
+  settings, history, library, downloads and imported files were verified unchanged). Both screenshots
+  compose the top screen above the bottom screen (640×960). Because raw DRM framebuffer reads (`drmpeek`)
+  during live GL video swaps pick up tearing, Player's top video frame is captured paused while its bottom
+  controls show playback. Temporary captures use a separate `XDG_CONFIG_HOME` state folder so the real
+  account token is never moved or read.
 
 
 ### Kids feed helper

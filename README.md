@@ -16,32 +16,12 @@ Google sign-in is optional and adds your account feeds. You can also import Goog
 
 ## Screenshots
 
-<div align="center">
-<table align="center" width="100%">
-  <tr>
-    <td align="center" valign="top" width="50%">
-      <a href="docs/img/home.png"><img src="docs/img/home.png" width="300" alt="Home"></a>
-      <br><sub><b>Home</b></sub>
-    </td>
-    <td align="center" valign="top" width="50%">
-      <a href="docs/img/search.png"><img src="docs/img/search.png" width="300" alt="Search"></a>
-      <br><sub><b>Search</b></sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" valign="top" width="50%">
-      <a href="docs/img/player.png"><img src="docs/img/player.png" width="300" alt="Player"></a>
-      <br><sub><b>Player</b></sub>
-    </td>
-    <td align="center" valign="top" width="50%">
-      <a href="docs/img/shorts.png"><img src="docs/img/shorts.png" width="300" alt="Shorts mode"></a>
-      <br><sub><b>Shorts mode</b></sub>
-    </td>
-  </tr>
-</table>
-</div>
+<p align="center">
+  <a href="docs/img/home.png"><img src="docs/img/home.png" width="48%" alt="BananaTube Home"></a>
+  <a href="docs/img/player.png"><img src="docs/img/player.png" width="48%" alt="BananaTube Player"></a>
+</p>
 
-Screenshots show public YouTube videos, including “BananaOS makes the RG DS Plus AMAZING” by ChipsActually and a public Short. Titles, thumbnails and trademarks belong to their creators.
+<p align="center"><sub>Home (left) and Player (right). Screenshots show public YouTube videos, including “BananaOS makes the RG DS Plus AMAZING” by ChipsActually. Titles, thumbnails and trademarks belong to their creators.</sub></p>
 
 ## Features
 
