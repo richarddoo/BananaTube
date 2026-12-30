@@ -13,23 +13,23 @@ Google sign-in is optional and adds your account feeds. You can also import Goog
 ## Screenshots
 
 <div align="center">
-<table>
+<table align="center" width="100%">
   <tr>
-    <td align="center" valign="top">
+    <td align="center" valign="top" width="50%">
       <a href="docs/img/home.png"><img src="docs/img/home.png" width="300" alt="Home"></a>
       <br><sub><b>Home</b></sub>
     </td>
-    <td align="center" valign="top">
+    <td align="center" valign="top" width="50%">
       <a href="docs/img/search.png"><img src="docs/img/search.png" width="300" alt="Search"></a>
       <br><sub><b>Search</b></sub>
     </td>
   </tr>
   <tr>
-    <td align="center" valign="top">
+    <td align="center" valign="top" width="50%">
       <a href="docs/img/player.png"><img src="docs/img/player.png" width="300" alt="Player"></a>
       <br><sub><b>Player</b></sub>
     </td>
-    <td align="center" valign="top">
+    <td align="center" valign="top" width="50%">
       <a href="docs/img/shorts.png"><img src="docs/img/shorts.png" width="300" alt="Shorts mode"></a>
       <br><sub><b>Shorts mode</b></sub>
     </td>
