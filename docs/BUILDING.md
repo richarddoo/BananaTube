@@ -147,44 +147,18 @@ The runtime libraries shipped in `BananaTube/lib` are the minimal closure used b
 - `BT_DEBUG=1` adds verbose logs (including `http_stream` range diagnostics; account tokens are never
   logged). `BT_MPV_LOG=info` raises mpv's log level.
 
-- Screenshots in `docs/img/` are limited to the screens shown in README (`home.png`, `home-signedin.png`,
-  `search.png`, `details.png`, `player.png`, `comments.png`, `you.png`, `shorts.png`, `kids-home.png`,
-  `kids-pin.png`). They were captured from the device framebuffer with `startpage=...` autotest pages
-  plus a normal signed-in Home capture; the Search screenshot uses “BananaOS RG DS Plus” results. Details,
-  Now playing and Comments use the public **“BananaOS makes the RG DS Plus AMAZING”** video
-  (`X4aR10E5akY`) by ChipsActually, and Shorts uses the public **“Unboxing | Anbernic RG DS Plus | New
-  Super Mario Bros.”** Short (`Q4G1nqnG2Qw`). Kids mode screenshots (`kids-home.png`, `kids-pin.png`) use
-  public videos from trusted kids channels (Super Simple Songs/CoComelon) captured with a temporary
-  signed-out state folder. Because raw DRM framebuffer reads (`drmpeek`) during live GL video swaps pick up
-  scanline/tearing artifacts, the top-screen video frame for video and Shorts screenshots is captured
-  while the player is paused (the bottom UI frame is captured while playing). The signed-out `you.png`
-  and `details.png` screenshots (showing Import YouTube and Download controls) were refreshed for the
-  0.9.6 layout. For **0.9.8** the four visibly changed screens were refreshed on the device from a fresh
-  temporary state (signed-out `home.png`, `kids-home.png` showing Recommended first, `player.png` showing
-  the three-row Controls page with Fit | Fill) and the signed-in `home-signedin.png` was refreshed from
-  the normal signed-in Home (no account details in frame; real account/settings/history/library/downloads
-  hashes verified unchanged); screens that did not visibly change were left as-is. For **0.9.9** the one
-  visibly changed README screen was refreshed on the device from a temporary Kids state: `kids-home.png`
-  now shows the tiny right-edge arrow on the category strip when more categories remain to the right. No
-  new screenshots were added; the other README screens were unchanged. For **0.9.10** no repository
-  screenshots were changed; the pull-to-refresh/loading spinner, personalized signed-out topics and
-  headphone-disconnect pause were verified with temporary captures outside the repo and documented in
-  the controls/user guide. For **0.9.11** all ten README screenshots were refreshed on the device for the
-  current UI (native-resolver build, Search/Details/Shorts/Kids redesigns, unified rows and icon-only
-  swipe actions with toasts): the signed-in `home-signedin.png` was captured from a temporary state copy of
-  the real signed-in profile with no account/profile details in frame (real account, settings, history,
-  library and downloads files verified unchanged), while the other screens used temporary signed-out/Kids
-  states. Player/Comments top video frames are clean paused frames and bottom frames show the current
-  controls; Shorts uses a clean playing frame and is rotated/composed side by side (left = top screen,
-  right = bottom touchscreen). For **0.9.12** the signed-in `home-signedin.png` was refreshed from a
-  temporary state copy of the signed-in profile after the account profile build completed, showing **For
-  You** and its algorithm-generated personal topic tabs with no profile/account details in frame; the
-  real account, settings, history, library, downloads and imported files were verified unchanged.
-  Landscape screenshots are composed vertically (top screen above bottom screen, 640×960); Shorts
-  screenshots are composed in the rotated orientation side by side (left = top panel, right = bottom panel,
-  each 480×640, canvas 960×640), showing the **Home** header button on the touchscreen. Signed-out
-  screenshots are captured with a temporary `XDG_CONFIG_HOME` state folder so the real account token is
-  never moved or read.
+- Screenshots in `docs/img/` are the four shown in README (`home.png`, `search.png`, `player.png`,
+  `shorts.png`). They were captured from the device framebuffer with `startpage=...` autotest pages; the
+  Search screenshot uses “BananaOS RG DS Plus” results, and Player uses the public **“BananaOS makes the RG
+  DS Plus AMAZING”** video (`X4aR10E5akY`) by ChipsActually; Shorts uses the public **“Unboxing | Anbernic
+  RG DS Plus | New Super Mario Bros.”** Short (`Q4G1nqnG2Qw`). `home.png` is the signed-in algorithm Home
+  capture from a temporary state copy of the profile (no account details in frame; the real account,
+  settings, history, library, downloads and imported files were verified unchanged). Landscape screenshots
+  compose the top screen above the bottom screen (640×960); Shorts is composed side by side in the rotated
+  orientation (left = top panel, right = bottom panel, 960×640) with the **Home** header button visible.
+  Because raw DRM framebuffer reads (`drmpeek`) during live GL video swaps pick up tearing, Player's top
+  video frame is captured paused while its bottom controls show playback. Temporary captures use a separate
+  `XDG_CONFIG_HOME` state folder so the real account token is never moved or read.
 
 
 ### Kids feed helper
