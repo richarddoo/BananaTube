@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="packaging/BananaTube-icon.png" width="128" alt="BananaTube logo">
+</p>
+
 # BananaTube
 
 [![Latest release](https://img.shields.io/github/v/release/richarddoo/BananaTube?style=flat-square&color=FFD23F&label=release)](https://github.com/richarddoo/BananaTube/releases)
