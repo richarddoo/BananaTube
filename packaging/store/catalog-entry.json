@@ -13,7 +13,6 @@
   "icon": "apps/bananatube/icon.png",
   "screenshots": [
     "apps/bananatube/screen-home.png",
-    "apps/bananatube/screen-signedin.png",
     "apps/bananatube/screen-search.png",
     "apps/bananatube/screen-player.png"
   ],
