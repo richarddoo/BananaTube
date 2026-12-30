@@ -372,6 +372,9 @@ bool iconInside(BtIcon ic, float x, float y)
 	case IC_TABLER_EYE: return tablerEyeInside(x, y);
 	case IC_TABLER_SHIFT: return tablerShiftInside(x, y);
 	case IC_TABLER_PHOTO: return tablerPhotoInside(x, y);
+	case IC_BAN:
+		return std::fabs(sdCircle(x, y, 12.f, 12.f, 8.4f)) <= 1.15f ||
+		       sdCapsule(x, y, 6.2f, 6.2f, 17.8f, 17.8f, 1.15f) <= 0.f;
 	default: return false;
 	}
 }

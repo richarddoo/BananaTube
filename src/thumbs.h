@@ -24,6 +24,10 @@ class Thumbs
 public:
 	bool init(const std::string& stateDir);
 	void shutdown();
+	// Wraps one bottom-panel draw pass so visible thumbnail requests are prioritized and
+	// stale queued requests from rows scrolled out of view are dropped.
+	void beginFrame();
+	void endFrame();
 	void ensureSmall(const std::string& videoId);
 	void ensureBig(const std::string& videoId);
 	// Channel avatars are square images keyed by channel ID. url may be empty; the worker then resolves
@@ -44,7 +48,14 @@ public:
 	std::string cacheDir() const { return dir_; }
 
 private:
-	struct Job { std::string id; bool wantSmall = false, wantBig = false, avatar = false; std::string url; uint64_t smallGen = 0; };
+	struct Job
+	{
+		std::string id;
+		bool wantSmall = false, wantBig = false, avatar = false;
+		std::string url;
+		uint64_t smallGen = 0;
+		uint64_t frame = 0, order = 0;
+	};
 	struct Result
 	{
 		std::string id;
@@ -59,11 +70,13 @@ private:
 		bool smallTried = false, bigTried = false;
 		SDL_Texture* smallTex = nullptr;
 		SDL_Texture* bigTex = nullptr;
+		uint64_t smallStamp = 0;
 		uint64_t bigStamp = 0;
 	};
 
-	void workerLoop();
-	void enqueue(const std::string& id, bool wantSmall, bool wantBig);
+	void workerLoop(int index);
+	void enqueue(const std::string& id, bool wantSmall, bool wantBig, uint64_t frame = 0,
+	             uint64_t order = 0);
 	bool loadOrFetch(const std::string& id, bool big, ThumbImage& out, std::string& how);
 	bool loadOrFetchAvatar(const std::string& channelId, const std::string& url, ThumbImage& out, std::string& how);
 	bool fetchUrl(const std::string& url, std::string& bytes, const char*& err,
@@ -80,8 +93,10 @@ private:
 	bool stop_ = false;
 	std::vector<Job> jobs_;
 	std::vector<Result> results_;
-	std::thread worker_;
+	std::vector<std::thread> workers_;
 	bool imgInited_ = false;
+	bool frameActive_ = false;
+	uint64_t frameSeq_ = 0, frameOrder_ = 0;
 
 	std::unordered_map<std::string, Entry> entries_;
 	std::unordered_set<std::string> smallPending_, bigPending_;
@@ -89,5 +104,6 @@ private:
 	uint64_t smallGen_ = 0;
 	std::atomic<bool> cancel_{false};
 	uint64_t version_ = 0;
+	uint64_t smallCounter_ = 0;
 	uint64_t bigCounter_ = 0;
 };

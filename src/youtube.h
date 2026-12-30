@@ -39,6 +39,14 @@ struct YtFeedbackResult
 	std::string error;
 };
 
+struct YtSubscriptionResult
+{
+	uint64_t id = 0;
+	bool ok = false;
+	bool subscribe = false;
+	std::string error;
+};
+
 struct YtSection
 {
 	std::string title;
@@ -71,8 +79,10 @@ struct YtChannel
 {
 	std::string channelId;
 	std::string title;
+	std::string handle;      // e.g. "@channelname" (empty if YouTube doesn't expose one)
 	std::string description;
-	std::string subscribers;
+	std::string subscribers; // e.g. "26.4M subscribers"
+	std::string videoCount;  // e.g. "9.1K videos"
 	std::string avatarUrl;
 	std::vector<YtItem> items;
 	std::string continuation;
@@ -109,6 +119,10 @@ public:
 	uint64_t feedback(const std::string& token);
 	uint64_t feedbackVersion() const { return feedbackVersion_.load(); }
 	std::vector<YtFeedbackResult> takeFeedbackResults();
+	// Signed-in TVHTML5 subscription change; runs on its own worker queue.
+	uint64_t setSubscription(const std::string& channelId, bool subscribe);
+	uint64_t subscriptionVersion() const { return subscriptionVersion_.load(); }
+	std::vector<YtSubscriptionResult> takeSubscriptionResults();
 
 	uint64_t version() const { return version_.load(); }
 	uint64_t resultId() const { return resultId_.load(); }
@@ -132,8 +146,10 @@ private:
 	uint64_t enqueue(Kind k, const std::string& key, const std::string& extra);
 	void workerLoop();
 	void feedbackLoop();
+	void subscriptionLoop();
 	bool perform(const Job& job, std::string& err);
 	bool performFeedback(const std::string& token, std::string& err);
+	bool performSetSubscription(const std::string& channelId, bool subscribe, std::string& err);
 
 	struct FeedbackJob
 	{
@@ -141,8 +157,16 @@ private:
 		std::string token;
 	};
 
+	struct SubscriptionJob
+	{
+		uint64_t id = 0;
+		std::string channelId;
+		bool subscribe = false;
+	};
+
 	std::thread worker_;
 	std::thread feedbackWorker_;
+	std::thread subscriptionWorker_;
 	mutable std::mutex m_;
 	std::condition_variable cv_;
 	bool stop_ = false;
@@ -159,6 +183,14 @@ private:
 	std::vector<YtFeedbackResult> feedbackResults_;
 	bool feedbackStop_ = false;
 	uint64_t feedbackNextId_ = 0;
+
+	std::mutex subscriptionM_;
+	std::condition_variable subscriptionCv_;
+	std::deque<SubscriptionJob> subscriptionQueue_;
+	std::vector<YtSubscriptionResult> subscriptionResults_;
+	bool subscriptionStop_ = false;
+	uint64_t subscriptionNextId_ = 0;
+	std::atomic<uint64_t> subscriptionVersion_{0};
 
 	std::string error_;
 	YtPage page_;

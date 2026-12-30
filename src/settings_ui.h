@@ -50,11 +50,12 @@ enum Sheet {
 	SHEET_UPDATES_ABOUT,
 	SHEET_UPDATES_NOTES,
 	SHEET_KIDS_PIN,
-	SHEET_KIDS_CLEAR
+	SHEET_KIDS_CLEAR,
+	SHEET_HISTORY_CLEAR
 };
 inline bool sheetIsConfirmation(int sheet)
 {
-	return sheet == SHEET_SIGN_OUT || sheet == SHEET_KIDS_CLEAR;
+	return sheet == SHEET_SIGN_OUT || sheet == SHEET_KIDS_CLEAR || sheet == SHEET_HISTORY_CLEAR;
 }
 inline int sheetTop(int sheet)
 {
@@ -62,6 +63,7 @@ inline int sheetTop(int sheet)
 	{
 	case SHEET_SIGN_OUT: return 400;
 	case SHEET_KIDS_CLEAR: return 400;
+	case SHEET_HISTORY_CLEAR: return 400;
 	case SHEET_KIDS_PIN: return 340;
 	case SHEET_PRIVACY:
 	case SHEET_UPDATES_ABOUT:

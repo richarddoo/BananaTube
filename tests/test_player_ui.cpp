@@ -1,7 +1,9 @@
 // Unit tests for the pure player-screen rules in src/player_ui.h.
 // Build and run with: python tests/run_player_ui_tests.py
 #include "player_ui.h"
+#include "blocked_topics.h"
 #include "details_ui.h"
+#include "list_scroll.h"
 #include "settings_ui.h"
 #include "shorts_ui.h"
 #include "search_ui.h"
@@ -832,6 +834,130 @@ static void testSearchRules()
 	CHECK(clampSearchView(SearchView{14, 0}, 20).top == 10);
 }
 
+static void testListScrollRules()
+{
+	// Home: the viewport (550 px) is shorter than 5 rows at the classic pitch, so free
+	// scrolling moves past the old row-locked bottom to expose the last row and halo.
+	listscroll::Metrics home{10, 5, 116, 112, 132, 682};
+	CHECK(listscroll::viewportHeight(home) == 550);
+	CHECK(listscroll::contentHeight(home) == 1156);
+	CHECK(listscroll::maxOffset(home) == 610);
+	CHECK(listscroll::clampOffset(-20, home) == 0);
+	CHECK(listscroll::clampOffset(300, home) == 300);
+	CHECK(listscroll::clampOffset(900, home) == 610);
+	CHECK(listscroll::firstDrawRow(0, 116) == 0);
+	CHECK(listscroll::firstDrawRow(115, 116) == 0);
+	CHECK(listscroll::firstDrawRow(116, 116) == 1);
+	CHECK(listscroll::firstDrawRow(610, 116) == 5);
+	// First visible row skips the 4 px gap after a row.
+	CHECK(listscroll::firstVisibleRow(0, home) == 0);
+	CHECK(listscroll::firstVisibleRow(50, home) == 0);
+	CHECK(listscroll::firstVisibleRow(111, home) == 0);
+	CHECK(listscroll::firstVisibleRow(112, home) == 1);
+	CHECK(listscroll::firstVisibleRow(115, home) == 1);
+	CHECK(listscroll::firstVisibleRow(227, home) == 1);
+	CHECK(listscroll::firstVisibleRow(228, home) == 2);
+	CHECK(listscroll::firstVisibleRow(610, home) == 5);
+	CHECK(listscroll::firstVisibleRow(9999, home) == 9);
+	CHECK(listscroll::rowTop(3, 100, home) == 132 + 3 * 116 - 100);
+	CHECK(listscroll::visibleTop(80, home) == 132);
+	CHECK(listscroll::visibleBottom(80, home) == 192);
+	CHECK(listscroll::visibleHeight(80, home) == 60);
+	CHECK(listscroll::visibleHeight(620, home) == 62);
+	CHECK(listscroll::visibleHeight(700, home) == 0);
+
+	// D-pad selection: rows stay put while fully visible; the next row aligns its bottom
+	// above the dock, leaving the top row clipped instead of the selected one.
+	CHECK(listscroll::offsetForSelection(0, 0, home) == 0);
+	CHECK(listscroll::offsetForSelection(0, 3, home) == 0);
+	CHECK(listscroll::offsetForSelection(0, 4, home) == 30);
+	CHECK(listscroll::offsetForSelection(30, 5, home) == 146);
+	CHECK(listscroll::offsetForSelection(146, 4, home) == 146);
+	CHECK(listscroll::offsetForSelection(146, 0, home) == 0);
+	CHECK(listscroll::offsetForSelection(610, 9, home) == 610);
+	CHECK(listscroll::offsetForSelection(610, 8, home) == 610);
+	CHECK(listscroll::offsetForSelection(610, 5, home) == 580);
+	CHECK(listscroll::offsetForSelection(580, 4, home) == 464);
+	for (int row = 0; row < home.count; row++)
+	{
+		int off = listscroll::offsetForSelection(0, row, home);
+		int y = listscroll::rowTop(row, off, home);
+		CHECK(y >= home.listY && y + home.rowH + listscroll::kFocusPadPx <= home.viewportBottom);
+	}
+
+	// Search: rows fit fully above the dock, so the free limit matches the row limit.
+	listscroll::Metrics search{10, 5, 116, 112, 96, 682};
+	CHECK(listscroll::maxOffset(search) == 580);
+	CHECK(listscroll::firstVisibleRow(580, search) == 5);
+	CHECK(listscroll::offsetForSelection(0, 4, search) == 0);
+	CHECK(listscroll::offsetForSelection(0, 5, search) == 110);
+	CHECK(listscroll::offsetForSelection(0, 9, search) == 574);
+	CHECK(listscroll::offsetForSelection(110, 4, search) == 110);
+	CHECK(listscroll::offsetForSelection(110, 0, search) == 0);
+
+	// Channel list moved up 60 px; five rows share the viewport and the last row
+	// scrolls fully clear of the dock with its focus halo.
+	listscroll::Metrics channel{20, 5, 116, 112, 136, 682};
+	CHECK(listscroll::viewportHeight(channel) == 546);
+	CHECK(listscroll::maxOffset(channel) == 1774);
+	CHECK(listscroll::offsetForSelection(0, 3, channel) == 0);
+	CHECK(listscroll::offsetForSelection(0, 4, channel) == 34);
+	CHECK(listscroll::offsetForSelection(0, 19, channel) == 1774);
+	int lastChannelY = listscroll::rowTop(19, 1774, channel);
+	CHECK(lastChannelY >= channel.listY);
+	CHECK(lastChannelY + channel.rowH + listscroll::kFocusPadPx <= channel.viewportBottom);
+
+	// Related: wider 172 px rows with 3 visible slots; row-locked bottom is larger here.
+	listscroll::Metrics rel{4, 3, 172, 156, 162, 682};
+	CHECK(listscroll::maxOffset(rel) == 172);
+	CHECK(listscroll::firstVisibleRow(172, rel) == 1);
+	CHECK(listscroll::offsetForSelection(0, 2, rel) == 0);
+	CHECK(listscroll::offsetForSelection(0, 3, rel) == 156);
+	CHECK(listscroll::offsetForSelection(156, 2, rel) == 156);
+	CHECK(listscroll::offsetForSelection(156, 0, rel) == 0);
+	listscroll::Metrics rel5{5, 3, 172, 156, 162, 682};
+	CHECK(listscroll::maxOffset(rel5) == 344);
+	CHECK(listscroll::firstVisibleRow(344, rel5) == 2);
+	listscroll::Metrics rel20{20, 3, 172, 156, 162, 682};
+	CHECK(listscroll::offsetForSelection(0, 19, rel20) == 2908);
+	CHECK(listscroll::firstVisibleRow(2924, rel20) == 17);
+
+	// Short lists never scroll and stay clamped to the first row.
+	listscroll::Metrics shortList{3, 5, 116, 112, 132, 682};
+	CHECK(listscroll::maxOffset(shortList) == 0);
+	CHECK(listscroll::clampOffset(50, shortList) == 0);
+	CHECK(listscroll::firstVisibleRow(50, shortList) == 0);
+	listscroll::Metrics empty{0, 5, 116, 112, 132, 682};
+	CHECK(listscroll::maxOffset(empty) == 0);
+	CHECK(listscroll::firstVisibleRow(100, empty) == 0);
+}
+
+static void testBlockedTopicRules()
+{
+	using namespace blockedtopics;
+	CHECK(normalizeKeyword("  Minecraft   Survival  ") == "Minecraft Survival");
+	CHECK(normalizeKeyword(" \t  ") == "");
+	CHECK(normalizeKeyword("C++") == "C++");
+	CHECK(keywordKey("  Call   of Duty ") == "call of duty");
+	CHECK(tokens("Call-of-Duty: Warzone").size() == 4);
+	CHECK(matchesText("Minecraft Hardcore Episode 1", "minecraft"));
+	CHECK(matchesText("EPIC MINECRAFT!!", "Minecraft"));
+	CHECK(matchesText("Best Call-of-Duty moments", "call of duty"));
+	CHECK(matchesText("Call of Duty: Warzone", "call of duty"));
+	CHECK(!matchesText("A call about beauty", "call of duty"));
+	// Prefix matching helps topic variants without matching arbitrary substrings.
+	CHECK(matchesText("Cooking with butter", "cook"));
+	CHECK(matchesText("Cook with butter", "cooking"));
+	CHECK(matchesText("My favourite movies", "movie"));
+	CHECK(!matchesText("Education video", "cat"));
+	CHECK(!matchesText("Theatre review", "heat"));
+	CHECK(!matchesText("A cat video", "category"));
+	std::vector<std::vector<std::string>> compiled = {tokens("minecraft"), tokens("call of duty")};
+	CHECK(matchesAnyText("Minecraft skin pack", compiled));
+	CHECK(matchesAnyText("Call Of Duty trailer", compiled));
+	CHECK(!matchesAnyText("Cooking recipes", compiled));
+}
+
 int main()
 {
 	testFormatTime();
@@ -841,8 +967,10 @@ int main()
 	testDetailsRules();
 	testIdleRules();
 	testSettingsRules();
+	testBlockedTopicRules();
 	testShortsRules();
 	testSearchRules();
+	testListScrollRules();
 	if (gFailures == 0)
 		std::printf("player_ui tests: %d checks passed\n", gChecks);
 	else

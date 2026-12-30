@@ -29,6 +29,7 @@ Google sign-in is optional and adds your account feeds. You can also import Goog
 - **Home that learns from you.** For You and personal topic tabs are built from your subscriptions, watch history and likes. Import a Google Takeout ZIP when signed out, or sign in to sync your account's subscriptions and recent watch history. With no profile, Home shows YouTube's TV shelves when signed in, or generic topics when signed out.
 - **Playback.** 360p / 480p / 720p quality, playback speed, Fit or Fill, audio-only mode, SponsorBlock skipping, Return YouTube Dislike, DeArrow titles, Up next, Comments and Info tabs. Videos and music can be downloaded for offline use.
 - **Search and browse.** Search by text or paste a YouTube URL or video ID. Subscriptions, channels, history, playlists and a local Liked/Saved library are included.
+- **Block channels & topics.** Open a channel's 3-dot menu and choose **Block channel** to hide it from Home, feeds, related lists and Search; manage blocked channels and blocked topic keywords (which filter videos, channels and searches) under **Settings › Features › Blocked channels & topics**.
 - **Shorts mode.** Rotate the handheld 90° counter-clockwise for portrait Shorts with swipe or button navigation, comments and volume controls.
 - **Kids mode.** Curated channels and categories, optional search and a parent PIN.
 - **Extras.** Button and touch controls, pause when headphones disconnect, audio with the lid closed, and in-app updates.

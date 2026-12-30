@@ -24,6 +24,8 @@ const char* const UA = "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHT
 constexpr const char* TV_CLIENT_VERSION = "7.20260707.07.00";
 constexpr const char* TV_UA =
 	"Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)";
+constexpr const char* TV_ACTION_UA =
+	"Mozilla/5.0 (SMART-TV; Linux; Tizen 8.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/7.0 Chrome/108.0.5359.1 TV Safari/537.36";
 
 std::string jsonEscape(const std::string& s)
 {
@@ -549,6 +551,12 @@ bool parseTileRenderer(const JsonValue& tile, YtItem& it, bool& isShort)
 	it = YtItem{};
 	it.videoId = ep.videoId;
 	it.channelId = ep.channelId;
+	if (it.channelId.empty())
+	{
+		// TVHTML5 history tiles omit the channel from onSelectCommand/watchEndpoint; the
+		// long-press menu's "Go to channel" item still carries the channel browseId.
+		if (const JsonValue* lp = tile.get("onLongPressCommand")) it.channelId = browseIdFrom(lp);
+	}
 	if (ep.startSeconds > 0) it.resumeSeconds = ep.startSeconds;
 	const JsonValue* md = tile.get("metadata");
 	const JsonValue* tm = md ? md->get("tileMetadataRenderer") : nullptr;
@@ -968,6 +976,21 @@ bool parseNext(const JsonValue& root, const std::string& videoId, bool hideShort
 bool parseChannel(const JsonValue& root, const std::string& channelId, bool hideShorts, YtChannel& ch, std::string& err)
 {
 	if (root.type != JsonValue::Object) { err = "unexpected response"; return false; }
+	auto handleFromUrl = [](const std::string& u) -> std::string {
+		size_t p = u.find("/@");
+		if (p == std::string::npos) return "";
+		p += 1;
+		size_t e = u.find_first_of("/?#", p);
+		std::string h = u.substr(p, e == std::string::npos ? std::string::npos : e - p);
+		if (h.size() < 2 || h.size() > 80) return "";
+		return h;
+	};
+	auto lowerAscii = [](const std::string& s) {
+		std::string o;
+		o.reserve(s.size());
+		for (unsigned char c : s) o += (char)((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c);
+		return o;
+	};
 	YtChannel c;
 	c.channelId = channelId;
 	const JsonValue* cmr = findKey(root, "channelMetadataRenderer");
@@ -977,6 +1000,19 @@ bool parseChannel(const JsonValue& root, const std::string& channelId, bool hide
 		if (const std::string* s = cmr->getStr("description")) c.description = *s;
 		if (const std::string* s = cmr->getStr("externalId")) c.channelId = *s;
 		if (const JsonValue* av = cmr->get("avatar")) c.avatarUrl = thumbnailFromClassic(av);
+		if (const std::string* u = cmr->getStr("vanityChannelUrl")) c.handle = handleFromUrl(*u);
+		if (c.handle.empty())
+		{
+			if (const JsonValue* owners = cmr->get("ownerUrls"); owners && owners->type == JsonValue::Array)
+			{
+				for (const auto& o : owners->arr)
+				{
+					if (o.type != JsonValue::String) continue;
+					c.handle = handleFromUrl(o.str);
+					if (!c.handle.empty()) break;
+				}
+			}
+		}
 	}
 	if (c.title.empty())
 	{
@@ -985,10 +1021,33 @@ bool parseChannel(const JsonValue& root, const std::string& channelId, bool hide
 			if (const std::string* t = ph->getStr("pageTitle")) c.title = *t;
 		}
 	}
+	// Modern channel headers expose the handle, subscriber count and video count as metadata rows.
+	if (const JsonValue* ph = findKey(root, "pageHeaderViewModel"))
+	{
+		const JsonValue* md = ph->get("metadata");
+		const JsonValue* cm = md ? md->get("contentMetadataViewModel") : nullptr;
+		const JsonValue* rows = cm ? cm->get("metadataRows") : nullptr;
+		if (rows && rows->type == JsonValue::Array)
+		{
+			for (const auto& row : rows->arr)
+			{
+				const JsonValue* parts = row.get("metadataParts");
+				if (!parts || parts->type != JsonValue::Array) continue;
+				for (const auto& part : parts->arr)
+				{
+					std::string t = jtext(part.get("text"));
+					btTrim(t);
+					if (t.empty()) continue;
+					std::string low = lowerAscii(t);
+					if (t[0] == '@' && c.handle.empty() && t.find(' ') == std::string::npos) c.handle = t;
+					else if (low.find("subscriber") != std::string::npos && c.subscribers.empty()) c.subscribers = t;
+					else if (low.find("video") != std::string::npos && c.videoCount.empty()) c.videoCount = t;
+				}
+			}
+		}
+	}
 	if (c.title.empty()) c.title = channelId;
-	c.subscribers = firstSubscriberText(root);
-	// The channelMetadataRenderer.description is duplicated in many metadata nodes; firstSubscriberText ignores
-	// strings longer than 40 chars, so only the short "N subscribers" UI text is picked.
+	if (c.subscribers.empty()) c.subscribers = firstSubscriberText(root);
 	c.items = collectItems(root, "", 30, hideShorts);
 	c.continuation = continuationToken(root);
 	ch = std::move(c);
@@ -1071,6 +1130,7 @@ YouTubeService::YouTubeService()
 {
 	worker_ = std::thread(&YouTubeService::workerLoop, this);
 	feedbackWorker_ = std::thread(&YouTubeService::feedbackLoop, this);
+	subscriptionWorker_ = std::thread(&YouTubeService::subscriptionLoop, this);
 }
 
 YouTubeService::~YouTubeService()
@@ -1080,6 +1140,13 @@ YouTubeService::~YouTubeService()
 
 void YouTubeService::shutdown()
 {
+	{
+		std::lock_guard<std::mutex> g(subscriptionM_);
+		subscriptionStop_ = true;
+		subscriptionQueue_.clear();
+	}
+	subscriptionCv_.notify_all();
+	if (subscriptionWorker_.joinable()) subscriptionWorker_.join();
 	{
 		std::lock_guard<std::mutex> g(feedbackM_);
 		feedbackStop_ = true;
@@ -1177,6 +1244,23 @@ std::vector<YtFeedbackResult> YouTubeService::takeFeedbackResults()
 	std::lock_guard<std::mutex> g(feedbackM_);
 	std::vector<YtFeedbackResult> out;
 	out.swap(feedbackResults_);
+	return out;
+}
+
+uint64_t YouTubeService::setSubscription(const std::string& channelId, bool subscribe)
+{
+	std::lock_guard<std::mutex> g(subscriptionM_);
+	uint64_t id = ++subscriptionNextId_;
+	subscriptionQueue_.push_back(SubscriptionJob{id, channelId, subscribe});
+	subscriptionCv_.notify_one();
+	return id;
+}
+
+std::vector<YtSubscriptionResult> YouTubeService::takeSubscriptionResults()
+{
+	std::lock_guard<std::mutex> g(subscriptionM_);
+	std::vector<YtSubscriptionResult> out;
+	out.swap(subscriptionResults_);
 	return out;
 }
 
@@ -1411,6 +1495,96 @@ void YouTubeService::feedbackLoop()
 		}
 		feedbackVersion_.fetch_add(1);
 	}
+}
+
+void YouTubeService::subscriptionLoop()
+{
+	for (;;)
+	{
+		SubscriptionJob job;
+		{
+			std::unique_lock<std::mutex> lk(subscriptionM_);
+			subscriptionCv_.wait(lk, [&] { return subscriptionStop_ || !subscriptionQueue_.empty(); });
+			if (subscriptionStop_ && subscriptionQueue_.empty()) break;
+			if (subscriptionQueue_.empty()) continue;
+			job = subscriptionQueue_.front();
+			subscriptionQueue_.pop_front();
+		}
+		std::string err;
+		bool ok = performSetSubscription(job.channelId, job.subscribe, err);
+		{
+			std::lock_guard<std::mutex> g(subscriptionM_);
+			subscriptionResults_.push_back(YtSubscriptionResult{job.id, ok, job.subscribe, err});
+		}
+		subscriptionVersion_.fetch_add(1);
+	}
+}
+
+bool YouTubeService::performSetSubscription(const std::string& channelId, bool subscribe, std::string& err)
+{
+	if (channelId.size() != 24 || channelId.compare(0, 2, "UC") != 0) { err = "invalid channel"; return false; }
+	for (size_t i = 2; i < channelId.size(); i++)
+	{
+		unsigned char c = (unsigned char)channelId[i];
+		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+		{
+			err = "invalid channel";
+			return false;
+		}
+	}
+	std::string bearer = auth_ ? auth_->accessToken() : "";
+	if (bearer.empty()) { err = subscribe ? "sign in to subscribe" : "sign in to unsubscribe"; return false; }
+	CURL* c = curl_easy_init();
+	if (!c) { err = "curl init failed"; return false; }
+	std::string url = std::string("https://www.youtube.com/youtubei/v1/subscription/") +
+	                  (subscribe ? "subscribe" : "unsubscribe") + "?prettyPrint=false";
+	std::string body = std::string("{\"context\":{\"client\":{\"hl\":\"en\",\"gl\":\"US\",\"clientName\":\"TVHTML5\",\"clientVersion\":\"") +
+	                   TV_CLIENT_VERSION + "\"}},\"channelIds\":[\"" + jsonEscape(channelId) + "\"]}";
+	CurlSink sink;
+	struct curl_slist* hdrs = nullptr;
+	hdrs = curl_slist_append(hdrs, "Content-Type: application/json");
+	hdrs = curl_slist_append(hdrs, "Accept: application/json");
+	hdrs = curl_slist_append(hdrs, "Accept-Language: en-US,en;q=0.9");
+	hdrs = curl_slist_append(hdrs, "X-YouTube-Client-Name: 7");
+	hdrs = curl_slist_append(hdrs, (std::string("X-YouTube-Client-Version: ") + TV_CLIENT_VERSION).c_str());
+	hdrs = curl_slist_append(hdrs, (std::string("Authorization: Bearer ") + bearer).c_str());
+	curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+	curl_easy_setopt(c, CURLOPT_POST, 1L);
+	curl_easy_setopt(c, CURLOPT_POSTFIELDS, body.data());
+	curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)body.size());
+	curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdrs);
+	curl_easy_setopt(c, CURLOPT_USERAGENT, TV_ACTION_UA);
+	curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+	curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https");
+	curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+	curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);
+	curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L);
+	curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
+	curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 4L);
+	curl_easy_setopt(c, CURLOPT_TIMEOUT, 10L);
+	curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+	curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, writeCb);
+	curl_easy_setopt(c, CURLOPT_WRITEDATA, &sink);
+	CURLcode rc = curl_easy_perform(c);
+	long code = 0;
+	curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+	curl_slist_free_all(hdrs);
+	curl_easy_cleanup(c);
+	if (rc != CURLE_OK) { err = std::string("network: ") + curl_easy_strerror(rc); return false; }
+	if (sink.overflow) { err = "response too large"; return false; }
+	if (code == 200 || code == 201 || code == 204) return true;
+	err = "HTTP " + std::to_string(code);
+	if (!sink.data.empty())
+	{
+		JsonValue root;
+		std::string perr;
+		if (btParseJson(sink.data, root, perr) && root.type == JsonValue::Object)
+		{
+			if (const JsonValue* e = root.get("error"); e && e->type == JsonValue::Object)
+				if (const std::string* m = e->getStr("message"); m && !m->empty()) err = *m;
+		}
+	}
+	return false;
 }
 
 bool YouTubeService::performFeedback(const std::string& token, std::string& err)

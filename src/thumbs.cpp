@@ -28,6 +28,8 @@ constexpr const char* TV_UA =
 	"Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)";
 constexpr const char* TV_CLIENT_VERSION = "7.20260707.07.00";
 constexpr size_t MAX_IMG = 3 * 1024 * 1024;
+constexpr int THUMB_WORKERS = 3;
+constexpr size_t MAX_SMALL_ENTRIES = 96;
 
 bool validChannelKey(const std::string& id)
 {
@@ -225,8 +227,9 @@ bool Thumbs::init(const std::string& stateDir)
 		return false;
 	}
 	imgInited_ = true;
-	worker_ = std::thread(&Thumbs::workerLoop, this);
-	btLog("thumbs: worker started, cache %s", dir_.c_str());
+	for (int i = 0; i < THUMB_WORKERS; i++)
+		workers_.emplace_back(&Thumbs::workerLoop, this, i);
+	btLog("thumbs: workers=%d started, cache %s", THUMB_WORKERS, dir_.c_str());
 	return true;
 }
 
@@ -239,7 +242,9 @@ void Thumbs::shutdown()
 		cancel_.store(true);
 	}
 	cv_.notify_all();
-	if (worker_.joinable()) worker_.join();
+	for (auto& w : workers_)
+		if (w.joinable()) w.join();
+	workers_.clear();
 	if (imgInited_)
 	{
 		IMG_Quit();
@@ -247,7 +252,37 @@ void Thumbs::shutdown()
 	}
 }
 
-void Thumbs::enqueue(const std::string& id, bool wantSmall, bool wantBig)
+void Thumbs::beginFrame()
+{
+	frameSeq_++;
+	frameOrder_ = 0;
+	frameActive_ = true;
+}
+
+void Thumbs::endFrame()
+{
+	if (!frameActive_) return;
+	frameActive_ = false;
+	std::vector<std::string> dropped;
+	{
+		std::lock_guard<std::mutex> g(m_);
+		jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(),
+		                           [&](const Job& j) {
+			                           if (j.wantSmall && !j.avatar && j.frame != 0 && j.frame != frameSeq_)
+			                           {
+				                           dropped.push_back(j.id);
+				                           return true;
+			                           }
+			                           return false;
+		                           }),
+		            jobs_.end());
+	}
+	for (const auto& id : dropped) smallPending_.erase(id);
+	if (!dropped.empty() && getenv("BT_DEBUG"))
+		btLog("thumbs: dropped %zu stale queued thumbs", dropped.size());
+}
+
+void Thumbs::enqueue(const std::string& id, bool wantSmall, bool wantBig, uint64_t frame, uint64_t order)
 {
 	if (!btValidVideoId(id)) return;
 	{
@@ -258,6 +293,8 @@ void Thumbs::enqueue(const std::string& id, bool wantSmall, bool wantBig)
 		job.wantSmall = wantSmall;
 		job.wantBig = wantBig;
 		job.smallGen = smallGen_;
+		job.frame = frame;
+		job.order = order;
 		jobs_.push_back(std::move(job));
 	}
 	cv_.notify_one();
@@ -482,13 +519,13 @@ bool Thumbs::loadOrFetchAvatar(const std::string& channelId, const std::string& 
 	return true;
 }
 
-void Thumbs::workerLoop()
+void Thumbs::workerLoop(int index)
 {
 #ifdef __linux__
 	pid_t tid = (pid_t)syscall(SYS_gettid);
 	setpriority(PRIO_PROCESS, tid, 12);
 #endif
-	trimDir(dir_, (long long)time(nullptr));
+	if (index == 0) trimDir(dir_, (long long)time(nullptr));
 	long long now = (long long)time(nullptr);
 	int done = 0;
 	for (;;)
@@ -498,12 +535,19 @@ void Thumbs::workerLoop()
 			std::unique_lock<std::mutex> lk(m_);
 			cv_.wait(lk, [&] { return stop_ || !jobs_.empty(); });
 			if (stop_) break;
-			// Video thumbnails first, then avatars, then any pending large image.
-			auto it = std::find_if(jobs_.begin(), jobs_.end(), [](const Job& j) { return j.wantSmall && !j.avatar; });
-			if (it == jobs_.end()) it = std::find_if(jobs_.begin(), jobs_.end(), [](const Job& j) { return j.avatar; });
-			if (it == jobs_.end()) it = jobs_.begin();
-			job = *it;
-			jobs_.erase(it);
+			auto rank = [](const Job& j) {
+				if (j.wantSmall && !j.avatar) return 0;
+				if (j.avatar) return 1;
+				return 2;
+			};
+			auto best = jobs_.begin();
+			for (auto it = jobs_.begin(); it != jobs_.end(); ++it)
+			{
+				int r = rank(*it), br = rank(*best);
+				if (r < br || (r == br && it->order < best->order)) best = it;
+			}
+			job = *best;
+			jobs_.erase(best);
 		}
 		if (cancel_.load()) break;
 		Result r;
@@ -535,7 +579,7 @@ void Thumbs::workerLoop()
 			std::lock_guard<std::mutex> g(m_);
 			if (!stop_) results_.push_back(std::move(r));
 		}
-		if (++done % 50 == 0)
+		if (index == 0 && ++done % 50 == 0)
 		{
 			now = (long long)time(nullptr);
 			trimDir(dir_, now);
@@ -545,30 +589,67 @@ void Thumbs::workerLoop()
 
 void Thumbs::ensureSmall(const std::string& videoId)
 {
-	if (!btValidVideoId(videoId) || !worker_.joinable()) return;
+	if (!btValidVideoId(videoId) || workers_.empty()) return;
 	auto it = entries_.find(videoId);
 	if (it != entries_.end() && it->second.small.ok()) return;
-	if (smallFailed_.count(videoId) || smallPending_.count(videoId)) return;
+	if (smallFailed_.count(videoId)) return;
+	if (smallPending_.count(videoId))
+	{
+		if (frameActive_)
+		{
+			uint64_t order = ++frameOrder_;
+			std::lock_guard<std::mutex> g(m_);
+			for (auto& j : jobs_)
+				if (j.id == videoId && j.wantSmall && !j.avatar)
+				{
+					if (j.frame != frameSeq_ || order < j.order)
+					{
+						j.frame = frameSeq_;
+						j.order = order;
+						cv_.notify_one();
+					}
+					break;
+				}
+		}
+		return;
+	}
 	smallPending_.insert(videoId);
-	enqueue(videoId, true, false);
+	if (frameActive_) enqueue(videoId, true, false, frameSeq_, ++frameOrder_);
+	else enqueue(videoId, true, false, 0, ~0ull);
 }
 
 void Thumbs::ensureBig(const std::string& videoId)
 {
-	if (!btValidVideoId(videoId) || !worker_.joinable()) return;
+	if (!btValidVideoId(videoId) || workers_.empty()) return;
 	auto it = entries_.find(videoId);
 	if (it != entries_.end() && it->second.big.ok()) return;
 	if (bigFailed_.count(videoId) || bigPending_.count(videoId)) return;
+	// Only the currently selected video needs its large artwork. Drop older queued big jobs
+	// (for example rows scrolled past) so they never waste bandwidth or delay the current one.
+	std::vector<std::string> droppedBig;
+	{
+		std::lock_guard<std::mutex> g(m_);
+		for (auto jt = jobs_.begin(); jt != jobs_.end();)
+		{
+			if (jt->wantBig && !jt->wantSmall && !jt->avatar && jt->id != videoId)
+			{
+				droppedBig.push_back(jt->id);
+				jt = jobs_.erase(jt);
+			}
+			else ++jt;
+		}
+	}
+	for (const auto& id : droppedBig) bigPending_.erase(id);
 	// Queue the small thumbnail immediately, then the large one as a lower-priority job so a
 	// 200 KB+ detail image never delays the small thumbnails visible in lists.
 	ensureSmall(videoId);
 	bigPending_.insert(videoId);
-	enqueue(videoId, false, true);
+	enqueue(videoId, false, true, 0, ~0ull);
 }
 
 void Thumbs::ensureAvatar(const std::string& channelId, const std::string& url)
 {
-	if (!validChannelKey(channelId) || !worker_.joinable()) return;
+	if (!validChannelKey(channelId) || workers_.empty()) return;
 	const std::string key = "av:" + channelId;
 	auto it = entries_.find(key);
 	if (it != entries_.end() && it->second.small.ok()) return;
@@ -582,6 +663,8 @@ void Thumbs::ensureAvatar(const std::string& channelId, const std::string& url)
 		job.wantSmall = true;
 		job.avatar = true;
 		job.url = normalizeAvatarUrl(url);
+		job.frame = 0;
+		job.order = 0;
 		jobs_.push_back(std::move(job));
 	}
 	cv_.notify_one();
@@ -634,6 +717,26 @@ void Thumbs::poll(SDL_Renderer* ren)
 	}
 	if (changed)
 	{
+		// Keep the small-thumbnail working set bounded while preserving the rows currently on
+		// screen (their stamps are refreshed on every draw).
+		for (;;)
+		{
+			size_t count = 0;
+			std::string oldest;
+			uint64_t oldestStamp = UINT64_MAX;
+			for (auto& kv : entries_)
+			{
+				if (kv.first.size() >= 3 && kv.first.compare(0, 3, "av:") == 0) continue;
+				if (!kv.second.small.ok()) continue;
+				count++;
+				if (kv.second.smallStamp < oldestStamp) { oldestStamp = kv.second.smallStamp; oldest = kv.first; }
+			}
+			if (count <= MAX_SMALL_ENTRIES || oldest.empty()) break;
+			Entry& e = entries_[oldest];
+			if (e.smallTex && ren) { SDL_DestroyTexture(e.smallTex); e.smallTex = nullptr; }
+			e.small = ThumbImage{};
+			e.smallStamp = 0;
+		}
 		// keep at most 4 large decoded images/textures in RAM at once
 		for (;;)
 		{
@@ -679,6 +782,7 @@ SDL_Texture* Thumbs::smallTexture(const std::string& videoId, SDL_Renderer* ren)
 	auto it = entries_.find(videoId);
 	if (it == entries_.end() || !it->second.small.ok()) return nullptr;
 	Entry& e = it->second;
+	e.smallStamp = ++smallCounter_;
 	if (!e.smallTex)
 	{
 		e.smallTex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, e.small.w, e.small.h);
@@ -722,9 +826,9 @@ void Thumbs::destroyTextures(SDL_Renderer* ren)
 
 void Thumbs::releaseSmall(SDL_Renderer* ren)
 {
-	smallGen_++;
 	{
 		std::lock_guard<std::mutex> g(m_);
+		smallGen_++;
 		jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(),
 		                           [](const Job& j) { return j.wantSmall && !j.avatar; }),
 		            jobs_.end());
@@ -741,6 +845,7 @@ void Thumbs::releaseSmall(SDL_Renderer* ren)
 		}
 		kv.second.small = ThumbImage{};
 		kv.second.smallTried = false;
+		kv.second.smallStamp = 0;
 	}
 	smallPending_.clear();
 	smallFailed_.clear();

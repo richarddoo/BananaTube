@@ -1398,21 +1398,107 @@ def fmt_duration_seconds(seconds):
     return '%d:%02d' % (sec // 60, sec % 60)
 
 
-def fetch_video_duration(video_id):
+_PLAYER_META_BLOCKED = threading.Event()
+
+
+def fetch_video_oembed(video_id):
     if not valid_video_id(video_id):
-        return ''
+        return {}
+    watch_url = 'https://www.youtube.com/shorts/' + video_id
+    url = 'https://www.youtube.com/oembed?url=' + urllib.parse.quote(watch_url, safe='') + '&format=json'
+    try:
+        text = get_text(url, timeout=2.5)
+        data = json.loads(text) if text else None
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    try:
+        w = int(data.get('width') or 0)
+        h = int(data.get('height') or 0)
+    except Exception:
+        return {}
+    if w <= 0 or h <= 0:
+        return {}
+    return {'is_short': h > w}
+
+
+def _fetch_video_player_meta(video_id):
+    if _PLAYER_META_BLOCKED.is_set():
+        return {}
     ctx = {'client': {'clientName': 'WEB', 'clientVersion': CLIENT_VERSION, 'hl': 'en', 'gl': 'US'}}
     try:
         data = post_json('https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
-                         {'context': ctx, 'videoId': video_id}, timeout=3.5)
+                         {'context': ctx, 'videoId': video_id}, timeout=2.5)
     except Exception:
-        return ''
+        return {}
     if not isinstance(data, dict):
-        return ''
+        return {}
+    ps = data.get('playabilityStatus')
+    if isinstance(ps, dict) and ps.get('status') == 'LOGIN_REQUIRED':
+        _PLAYER_META_BLOCKED.set()
+        return {}
+    out = {}
     vd = data.get('videoDetails')
     if isinstance(vd, dict):
-        return fmt_duration_seconds(vd.get('lengthSeconds'))
-    return ''
+        dur = fmt_duration_seconds(vd.get('lengthSeconds'))
+        if dur:
+            out['duration'] = dur
+    mf = data.get('microformat')
+    pm = mf.get('playerMicroformatRenderer') if isinstance(mf, dict) else None
+    if isinstance(pm, dict):
+        canonical = pm.get('canonicalUrl')
+        if not isinstance(canonical, str) or not canonical:
+            canonical = pm.get('urlCanonical')
+        if isinstance(canonical, str) and canonical:
+            out['is_short'] = '/shorts/' in canonical.lower()
+        elif isinstance(pm.get('isShortsEligible'), bool):
+            out['is_short'] = bool(pm.get('isShortsEligible'))
+    return out
+
+
+def fetch_video_meta(video_id):
+    if not valid_video_id(video_id):
+        return {}
+    out = fetch_video_oembed(video_id)
+    player = _fetch_video_player_meta(video_id)
+    if player:
+        out.update(player)
+    return out
+
+
+def fetch_video_duration(video_id):
+    return _fetch_video_player_meta(video_id).get('duration', '')
+
+
+def title_marks_short(title):
+    return bool(re.search(r'#shorts?(?![a-z0-9])', str(title or '').lower()))
+
+
+def fetch_video_meta_many(video_ids, workers=32):
+    ids = []
+    seen = set()
+    for vid in video_ids or []:
+        if valid_video_id(vid) and vid not in seen:
+            seen.add(vid)
+            ids.append(vid)
+    if not ids:
+        return {}
+
+    def safe(vid):
+        try:
+            return vid, fetch_video_meta(vid)
+        except Exception:
+            return vid, {}
+
+    out = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(ids))) as ex:
+        futs = [ex.submit(safe, vid) for vid in ids]
+        for fut in concurrent.futures.as_completed(futs):
+            vid, meta = fut.result()
+            if isinstance(meta, dict) and meta:
+                out[vid] = meta
+    return out
 
 
 def fill_missing_durations(items, workers=16):
@@ -1781,6 +1867,10 @@ HOME_FRESH_AGE_DAYS = 14.0
 HOME_MAX_AGE_DAYS = 30.0
 HOME_RECENCY_BONUS = 12.0
 HOME_RECENCY_TAU_DAYS = 14.0
+# For You ordering: watched/subscribed channels first (latest uploads, then older/missed uploads),
+# then similar-content picks from other channels at the bottom of the feed.
+FOR_YOU_LATEST_FRAC = 0.60
+FOR_YOU_DISCOVERY_FRAC = 0.20
 SEARCH_RECENT_PARAMS = 'EgIIBA=='
 RSS_CACHE_FILE = 'rss_cache.json'
 RSS_CACHE_TTL_SEC = 3 * 3600
@@ -1793,6 +1883,12 @@ LINK_CACHE_FILE = 'related_cache.json'
 LINK_CACHE_TTL_SEC = 30 * 60
 LINK_CACHE_FAIL_TTL_SEC = 2 * 60
 LINK_CACHE_MAX_ITEMS = 24
+BLOCKED_FILE = 'blocked_channels.tsv'
+BLOCKED_TOPICS_FILE = 'blocked_topics.tsv'
+META_CACHE_FILE = 'video_meta_cache.json'
+META_CACHE_TTL_SEC = 30 * 86400
+META_CACHE_MAX_ITEMS = 4000
+HOME_FEED_FORMAT = 2  # v2: Home feeds exclude Shorts (long-press player canonicalUrl check)
 
 _PAUSE_WORDS = set("""
 a an the and or but if then else for of to in on at by with from as is are was were be been being
@@ -2699,6 +2795,7 @@ def _collect_candidates(model, rss_cache, seeds_with_lists, search_with_lists, n
         cid = c['channelId']
         aff = model['aff_norm'].get(cid, 0.0)
         subscribed = cid in model['sub_map']
+        c['watched_channel'] = bool(cid and (subscribed or model['ch_raw'].get(cid, 0.0) > 0))
         views = _parse_view_count(c['views'])
         pop_bonus = min(0.45, 0.11 * math.log10(views + 10.0)) if views > 0 else 0.0
         base_score = (related_score + rss_score + search_score + 1.5 * aff +
@@ -2796,6 +2893,38 @@ def _select_recent_tiered(sorted_items, limit, ch_cap_first=2, cat_frac=None, ch
     return picked
 
 
+def _select_for_you(sorted_items, limit, ch_cap_first=2, cat_frac=0.32, ch_cap_second=3):
+    # Explicit tiers: latest uploads from watched/subscribed channels first, then older/missed
+    # uploads from those channels, then similar-content candidates from other channels. The
+    # discovery tail never comes before a watched-channel pick, and unseen channels never fill
+    # the top of For You.
+    picked = []
+    if limit <= 0:
+        return picked
+    watched = [c for c in sorted_items if c.get('watched_channel')]
+    fresh = [c for c in watched if c.get('age_days', 9999.0) <= HOME_IDEAL_AGE_DAYS]
+    older = [c for c in watched if c.get('age_days', 9999.0) > HOME_IDEAL_AGE_DAYS]
+    similar = [c for c in sorted_items if not c.get('watched_channel')]
+
+    discovery_reserve = min(max(1, int(round(limit * FOR_YOU_DISCOVERY_FRAC))), len(similar))
+    watched_target = max(0, limit - discovery_reserve)
+    fresh_target = min(watched_target, max(1, int(round(limit * FOR_YOU_LATEST_FRAC))))
+
+    def take(pool, target):
+        if not pool or len(picked) >= target:
+            return
+        remaining = target - len(picked)
+        cat_cap = max(4, int(remaining * cat_frac)) if cat_frac is not None else None
+        _select_ranked(pool, target, ch_cap_first=ch_cap_first, cat_cap_first=cat_cap,
+                       ch_cap_second=ch_cap_second, picked=picked)
+
+    take(fresh, fresh_target)
+    take(older, watched_target)
+    take(fresh, watched_target)
+    take(similar, limit)
+    return picked
+
+
 def read_tsv_lines(path):
     out = []
     try:
@@ -2808,6 +2937,114 @@ def read_tsv_lines(path):
     except Exception:
         pass
     return out
+
+
+def load_blocked_channels(state_dir):
+    ids = set()
+    names = set()
+    for p in read_tsv_lines(os.path.join(state_dir, BLOCKED_FILE)):
+        if p and valid_channel_id(p[0]):
+            ids.add(p[0])
+            if len(p) > 1 and p[1].strip():
+                c = _canon_channel(p[1])
+                if c:
+                    names.add(c)
+    return ids, names
+
+
+_BLOCKED_TOPIC_TOKEN_RE = re.compile(r'[^0-9A-Za-z\u0080-\U0010ffff]+')
+
+
+def _blocked_topic_tokens(s):
+    if not s:
+        return ()
+    return tuple(_BLOCKED_TOPIC_TOKEN_RE.sub(' ', str(s).lower()).split())
+
+
+def load_blocked_topics(state_dir):
+    out = []
+    seen = set()
+    for p in read_tsv_lines(os.path.join(state_dir, BLOCKED_TOPICS_FILE)):
+        raw = p[0] if p else ''
+        toks = _blocked_topic_tokens(raw)
+        if not toks or toks in seen:
+            continue
+        seen.add(toks)
+        out.append(toks)
+        if len(out) >= 500:
+            break
+    return out
+
+
+def _blocked_topic_pair_match(candidate, keyword, last):
+    if candidate == keyword:
+        return True
+    if not last:
+        return False
+    shorter = min(len(candidate), len(keyword))
+    if shorter < 4:
+        return False
+    return candidate.startswith(keyword) or keyword.startswith(candidate)
+
+
+def _blocked_topic_tokens_match(text_tokens, keyword_tokens):
+    if not keyword_tokens or len(text_tokens) < len(keyword_tokens):
+        return False
+    k = len(keyword_tokens)
+    for i in range(len(text_tokens) - k + 1):
+        ok = True
+        for j in range(k):
+            if not _blocked_topic_pair_match(text_tokens[i + j], keyword_tokens[j], j + 1 == k):
+                ok = False
+                break
+        if ok:
+            return True
+    return False
+
+
+def _blocked_topic_matches_text(text, blocked_topics):
+    if not blocked_topics or not text:
+        return False
+    toks = _blocked_topic_tokens(text)
+    if not toks:
+        return False
+    return any(_blocked_topic_tokens_match(toks, kw) for kw in blocked_topics)
+
+
+def _blocked_topic_matches_item(item, blocked_topics):
+    if not blocked_topics or not isinstance(item, dict):
+        return False
+    for key in ('title', 'channel', 'snippet', 'description'):
+        val = item.get(key)
+        if isinstance(val, str) and val and _blocked_topic_matches_text(val, blocked_topics):
+            return True
+    return False
+
+
+def _blocked_topic_category_ids(blocked_topics):
+    out = set()
+    if not blocked_topics:
+        return out
+    for tid, name, _raw in _TOPIC_SPECS:
+        name_toks = _blocked_topic_tokens(name)
+        id_toks = _blocked_topic_tokens(tid)
+        for kw in blocked_topics:
+            if _blocked_topic_tokens_match(name_toks, kw) or _blocked_topic_tokens_match(id_toks, kw):
+                out.add(tid)
+                break
+    return out
+
+
+def _blocked_topic_matches_candidate(cand, blocked_topics, blocked_cats):
+    if _blocked_topic_matches_item(cand, blocked_topics):
+        return True
+    if blocked_cats:
+        if cand.get('primary_cat') in blocked_cats:
+            return True
+        for tid, rel in (cand.get('cats_rel') or {}).items():
+            if tid in blocked_cats and rel >= 0.5:
+                return True
+    return False
 
 
 def load_profile_inputs(state_dir, include_account=False):
@@ -2870,6 +3107,9 @@ def build_subscription_feed(state_dir, subs, hist, local, rss_cache=None):
     now = int(time.time())
     out_path = os.path.join(state_dir, 'subscription_feed.tsv')
     tmp = out_path + '.tmp'
+    blocked_ids, blocked_names = load_blocked_channels(state_dir)
+    blocked_topics = load_blocked_topics(state_dir)
+    blocked_topic_cats = _blocked_topic_category_ids(blocked_topics)
     if not subs:
         with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
             f.write('# built=%d subs=0 channels=0 items=0 durations=1\n' % now)
@@ -2882,7 +3122,9 @@ def build_subscription_feed(state_dir, subs, hist, local, rss_cache=None):
     seen_ch = set()
     for s in ranked:
         cid = s['channelId']
-        if cid in seen_ch:
+        if cid in seen_ch or cid in blocked_ids:
+            continue
+        if blocked_topics and _blocked_topic_matches_text(s.get('title') or '', blocked_topics):
             continue
         seen_ch.add(cid)
         selected.append(s)
@@ -2915,11 +3157,17 @@ def build_subscription_feed(state_dir, subs, hist, local, rss_cache=None):
     seen_v = set()
     for s in selected:
         cid = s['channelId']
+        if cid in blocked_ids or _canon_channel(s.get('title') or '') in blocked_names:
+            continue
         entries = cache.get(cid) or []
         entries = [e for e in entries if isinstance(e, dict) and valid_video_id(e.get('videoId'))]
         entries.sort(key=lambda x: -(x.get('epoch', 0) or 0))
         aff = min(15.0, weights.get(cid, 0.0) * 0.55)
         for j, e in enumerate(entries):
+            if blocked_topics and _blocked_topic_matches_item(e, blocked_topics):
+                continue
+            if blocked_topic_cats and any(tid in blocked_topic_cats for tid in classify_title(e.get('title') or '')):
+                continue
             vid = e['videoId']
             if vid in watched or vid in seen_v:
                 continue
@@ -3087,6 +3335,61 @@ def load_link_cache(state_dir):
     return out
 
 
+def load_video_meta_cache(state_dir):
+    out = {}
+    path = os.path.join(state_dir, META_CACHE_FILE)
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except Exception:
+        return out
+    videos = data.get('videos') if isinstance(data, dict) else None
+    if not isinstance(videos, dict):
+        return out
+    for vid, rec in videos.items():
+        if not valid_video_id(vid) or not isinstance(rec, dict):
+            continue
+        try:
+            t = int(rec.get('t') or 0)
+        except Exception:
+            t = 0
+        if t <= 0:
+            continue
+        dur = clean_field(rec.get('d') or rec.get('duration') or '', 20)
+        short = bool(rec.get('s') or rec.get('short'))
+        out[vid] = {'t': t, 'd': dur, 's': 1 if short else 0}
+    return out
+
+
+def save_video_meta_cache(state_dir, cache):
+    rows = []
+    for vid, rec in (cache or {}).items():
+        if not valid_video_id(vid) or not isinstance(rec, dict):
+            continue
+        t = int(rec.get('t') or 0) or 0
+        if t <= 0:
+            continue
+        rows.append((t, vid, {
+            't': t,
+            'd': clean_field(rec.get('d') or rec.get('duration') or '', 20),
+            's': 1 if (rec.get('s') or rec.get('short')) else 0,
+        }))
+    rows.sort(key=lambda x: (-x[0], x[1]))
+    videos = {vid: rec for _t, vid, rec in rows[:META_CACHE_MAX_ITEMS]}
+    path = os.path.join(state_dir, META_CACHE_FILE)
+    tmp = path + '.tmp'
+    try:
+        data = json.dumps({'version': 1, 'videos': videos}, separators=(',', ':'), ensure_ascii=False)
+        with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+
+
 def save_link_cache(state_dir, related, search):
     def clean_map(mp):
         out = {}
@@ -3131,11 +3434,18 @@ def _clone_model_for_finalize(model):
     return m
 
 
-def build_recommendations(state_dir, include_account=False):
+def build_recommendations(state_dir, include_account=False, force_refresh=False):
     now = int(time.time())
     _CLASSIFY_CACHE.clear()
     _NORM_CACHE.clear()
     subs, hist, local, library = load_profile_inputs(state_dir, include_account=include_account)
+    blocked_ids, blocked_names = load_blocked_channels(state_dir)
+    blocked_topics = load_blocked_topics(state_dir)
+    blocked_topic_cats = _blocked_topic_category_ids(blocked_topics)
+    if blocked_topics:
+        hist = [h for h in hist if not _blocked_topic_matches_item(h, blocked_topics)]
+        local = [h for h in local if not _blocked_topic_matches_item(h, blocked_topics)]
+        library = [h for h in library if not _blocked_topic_matches_item(h, blocked_topics)]
     if not subs and not hist:
         try:
             build_subscription_feed(state_dir, subs, hist, local, {})
@@ -3157,14 +3467,17 @@ def build_recommendations(state_dir, include_account=False):
     seen_cids = set()
     for s in feed_ranked:
         cid = s['channelId']
-        if cid in seen_cids:
+        if cid in seen_cids or cid in blocked_ids:
+            continue
+        if blocked_topics and _blocked_topic_matches_text(s.get('title') or '', blocked_topics):
             continue
         seen_cids.add(cid)
         feed_cids.append(cid)
         if len(feed_cids) >= 180:
             break
     rss_order = list(feed_cids)
-    hist_cids = sorted([cid for cid in model['ch_raw'].keys() if cid not in model['sub_map']],
+    hist_cids = sorted([cid for cid in model['ch_raw'].keys()
+                        if cid not in model['sub_map'] and cid not in blocked_ids],
                        key=lambda cid: -model['ch_raw'].get(cid, 0.0))[:16]
     hist_extra = []
     for cid in hist_cids:
@@ -3186,9 +3499,9 @@ def build_recommendations(state_dir, include_account=False):
         if has and items:
             plan_rss[cid] = items
         ttl = RSS_CACHE_TTL_SEC if (has and items) else RSS_CACHE_FAIL_TTL_SEC
-        fresh = has and fetched_at <= now + 300 and now - fetched_at < ttl
-        forced = cid in always and not (has and fetched_at <= now + 300 and
-                                        now - fetched_at < RSS_FORCE_MIN_AGE_SEC)
+        fresh = has and not force_refresh and fetched_at <= now + 300 and now - fetched_at < ttl
+        forced = force_refresh or (cid in always and not (has and fetched_at <= now + 300 and
+                                                          now - fetched_at < RSS_FORCE_MIN_AGE_SEC))
         if forced or not fresh:
             fetch_order.append(cid)
         else:
@@ -3241,9 +3554,19 @@ def build_recommendations(state_dir, include_account=False):
     plan_model = _clone_model_for_finalize(model)
     _finalize_channel_categories(plan_model, plan_rss, now)
     plan_scores, plan_evidence = _compute_topic_scores(plan_model)
-    plan_topics = _pick_topics(plan_scores, plan_evidence, limit=9)
+    plan_topics = [tid for tid in _pick_topics(plan_scores, plan_evidence, limit=9)
+                   if tid not in blocked_topic_cats]
     plan_seeds = _select_seeds(plan_model, plan_topics, plan_rss, now)
     search_queries = _build_home_search_queries(plan_model, plan_topics)
+    if blocked_topics:
+        def seed_blocked(s):
+            if _blocked_topic_matches_item(s, blocked_topics):
+                return True
+            cats = s.get('cats') or {}
+            return bool(blocked_topic_cats and cats and max(cats.items(), key=lambda kv: kv[1])[0] in blocked_topic_cats)
+        plan_seeds = [s for s in plan_seeds if not seed_blocked(s)]
+        search_queries = [q for q in search_queries
+                          if not _blocked_topic_matches_text(q[0], blocked_topics)]
 
     link_cached = load_link_cache(state_dir)
     cached_rel = link_cached.get('related') or {}
@@ -3260,7 +3583,7 @@ def build_recommendations(state_dir, include_account=False):
         has = rec is not None and isinstance(items, list)
         t = int(rec.get('t') or 0) if rec else 0
         ttl = LINK_CACHE_TTL_SEC if (has and items) else LINK_CACHE_FAIL_TTL_SEC
-        if has and t <= now + 300 and now - t < ttl:
+        if not force_refresh and has and t <= now + 300 and now - t < ttl:
             rel_lists[i] = items
             new_related[s['videoId']] = {'t': t, 'items': items}
         else:
@@ -3271,7 +3594,7 @@ def build_recommendations(state_dir, include_account=False):
         has = rec is not None and isinstance(items, list)
         t = int(rec.get('t') or 0) if rec else 0
         ttl = LINK_CACHE_TTL_SEC if (has and items) else LINK_CACHE_FAIL_TTL_SEC
-        if has and t <= now + 300 and now - t < ttl:
+        if not force_refresh and has and t <= now + 300 and now - t < ttl:
             search_lists[i] = items
             new_search[q] = {'t': t, 'items': items}
         else:
@@ -3341,7 +3664,8 @@ def build_recommendations(state_dir, include_account=False):
 
     _finalize_channel_categories(model, rss_cache, now)
     scores, evidence = _compute_topic_scores(model)
-    candidate_topics = _pick_topics(scores, evidence, limit=9)
+    candidate_topics = [tid for tid in _pick_topics(scores, evidence, limit=9)
+                        if tid not in blocked_topic_cats]
     top_score = max(scores.values(), default=0.0)
     interest_norm = ({tid: sc / top_score for tid, sc in scores.items()} if top_score > 0 else {})
     seeds = plan_seeds
@@ -3350,35 +3674,99 @@ def build_recommendations(state_dir, include_account=False):
     seeds_with_lists = list(zip(seeds, rel_lists))
     search_with_lists = list(zip(search_queries, search_lists))
     candidates = _collect_candidates(model, rss_cache, seeds_with_lists, search_with_lists, now, interest_norm)
+    if blocked_ids or blocked_names or blocked_topics:
+        for vid in list(candidates.keys()):
+            c = candidates[vid]
+            cid = c.get('channelId') or ''
+            cname = _canon_channel(c.get('channel') or '')
+            if ((cid and cid in blocked_ids) or (cname and cname in blocked_names) or
+                    (blocked_topics and _blocked_topic_matches_candidate(c, blocked_topics, blocked_topic_cats))):
+                del candidates[vid]
 
-    all_cands = sorted(candidates.values(),
-                       key=lambda c: (-c['base_score'], c['age_days'], -c.get('epoch', 0), c['videoId']))
-    foryou = _select_recent_tiered(all_cands, 60, ch_cap_first=2, cat_frac=0.32, ch_cap_second=3,
-                                   min_primary=24)
+    meta_cache = load_video_meta_cache(state_dir)
+    meta_dirty = False
+    for c in candidates.values():
+        c['is_short'] = title_marks_short(c.get('title'))
+        m = meta_cache.get(c['videoId'])
+        if m and now - int(m.get('t') or 0) <= META_CACHE_TTL_SEC:
+            c['meta_cached'] = True
+            if m.get('d') and not c.get('duration'):
+                c['duration'] = m['d']
+            if m.get('s'):
+                c['is_short'] = True
 
-    topic_outputs = []
-    for tid in candidate_topics:
-        if len(topic_outputs) >= 7:
-            break
-        threshold = 0.30
-        pool = []
-        while True:
-            pool = [c for c in candidates.values() if c['cats_rel'].get(tid, 0.0) >= threshold]
-            if len(pool) >= 6 or threshold <= 0.12:
+    def select_home_feeds():
+        eligible = [c for c in candidates.values() if not c.get('is_short')]
+        all_cands = sorted(eligible,
+                           key=lambda c: (-c['base_score'], c['age_days'], -c.get('epoch', 0), c['videoId']))
+        fy = _select_for_you(all_cands, 60, ch_cap_first=2, cat_frac=0.32, ch_cap_second=3)
+        touts = []
+        for tid in candidate_topics:
+            if len(touts) >= 7:
                 break
-            threshold *= 0.6
-        if len(pool) < 3:
-            continue
-        scored = []
-        for c in pool:
-            rel = c['cats_rel'].get(tid, 0.0)
-            sc = c['base_score'] + 2.8 * min(1.5, rel) + 0.9 * interest_norm.get(tid, 0.0)
-            scored.append((sc, c))
-        scored.sort(key=lambda x: (-x[0], x[1]['age_days'], -x[1].get('epoch', 0), x[1]['videoId']))
-        picked = _select_recent_tiered([x[1] for x in scored], 40, ch_cap_first=2, ch_cap_second=3,
-                                       min_primary=6)
-        if len(picked) >= 3:
-            topic_outputs.append({'id': tid, 'name': _TOPIC_NAMES.get(tid, tid), 'items': picked})
+            threshold = 0.30
+            pool = []
+            while True:
+                pool = [c for c in eligible if c['cats_rel'].get(tid, 0.0) >= threshold]
+                if len(pool) >= 6 or threshold <= 0.12:
+                    break
+                threshold *= 0.6
+            if len(pool) < 3:
+                continue
+            scored = []
+            for c in pool:
+                rel = c['cats_rel'].get(tid, 0.0)
+                sc = c['base_score'] + 2.8 * min(1.5, rel) + 0.9 * interest_norm.get(tid, 0.0)
+                scored.append((sc, c))
+            scored.sort(key=lambda x: (-x[0], x[1]['age_days'], -x[1].get('epoch', 0), x[1]['videoId']))
+            picked = _select_recent_tiered([x[1] for x in scored], 40, ch_cap_first=2, ch_cap_second=3,
+                                           min_primary=6)
+            if len(picked) >= 3:
+                touts.append({'id': tid, 'name': _TOPIC_NAMES.get(tid, tid), 'items': picked})
+        return fy, touts
+
+    foryou = []
+    topic_outputs = []
+    attempted_meta = set()
+    for _attempt in range(12):
+        foryou, topic_outputs = select_home_feeds()
+        selected = {}
+        for c in foryou:
+            selected[c['videoId']] = c
+        for t in topic_outputs:
+            for c in t['items']:
+                selected.setdefault(c['videoId'], c)
+        need = [vid for vid, c in selected.items()
+                if not c.get('is_short') and not c.get('meta_cached') and vid not in attempted_meta]
+        if not need:
+            break
+        fetched = fetch_video_meta_many(need, workers=32)
+        found_short = False
+        for vid in need:
+            attempted_meta.add(vid)
+            c = candidates.get(vid)
+            if not c:
+                continue
+            m = fetched.get(vid) or {}
+            duration = clean_field(m.get('duration') or '', 20)
+            if duration and not c.get('duration'):
+                c['duration'] = duration
+            if 'is_short' in m:
+                c['meta_cached'] = True
+                short = bool(m['is_short'])
+                meta_cache[vid] = {'t': now, 'd': duration or c.get('duration', ''), 's': 1 if short else 0}
+                meta_dirty = True
+                if short:
+                    c['is_short'] = True
+                    found_short = True
+        if meta_dirty:
+            # Persist each batch so a manual refresh superseding this build keeps the progress.
+            save_video_meta_cache(state_dir, meta_cache)
+            meta_dirty = False
+        if not found_short:
+            break
+    if meta_dirty:
+        save_video_meta_cache(state_dir, meta_cache)
 
     def feed_line(c):
         return '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' % (
@@ -3389,8 +3777,8 @@ def build_recommendations(state_dir, include_account=False):
     out_path = os.path.join(state_dir, 'recommended.tsv')
     tmp = out_path + '.tmp'
     with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
-        f.write('# built=%d subs=%d history=%d related_seeds=%d channels=%d topics=%d\n' % (
-            now, len(subs), len(hist), len(seeds), len(feed_cids), len(topic_outputs)))
+        f.write('# built=%d subs=%d history=%d related_seeds=%d channels=%d topics=%d format=%d\n' % (
+            now, len(subs), len(hist), len(seeds), len(feed_cids), len(topic_outputs), HOME_FEED_FORMAT))
         for c in foryou:
             f.write(feed_line(c))
     os.replace(tmp, out_path)
@@ -3398,7 +3786,7 @@ def build_recommendations(state_dir, include_account=False):
     topics_path = os.path.join(state_dir, 'home_topics.tsv')
     ttmp = topics_path + '.tmp'
     with open(ttmp, 'w', encoding='utf-8', newline='\n') as f:
-        f.write('# built=%d topics=%d\n' % (now, len(topic_outputs)))
+        f.write('# built=%d topics=%d format=%d\n' % (now, len(topic_outputs), HOME_FEED_FORMAT))
         for t in topic_outputs:
             f.write('#topic\t%s\t%s\n' % (clean_field(t['id'], 32), clean_field(t['name'], 60)))
             for c in t['items']:
@@ -3440,7 +3828,7 @@ def build_recommendations(state_dir, include_account=False):
 def main():
     args = sys.argv[1:]
     if not args:
-        print('usage: import_tool.py server <stateDir> <statusFile> [parentPid] | recommend <stateDir> [--account] | kids <stateDir> <request.json> <out.tsv> | parse <file> <outDir>', file=sys.stderr)
+        print('usage: import_tool.py server <stateDir> <statusFile> [parentPid] | recommend <stateDir> [--account] [--refresh] | kids <stateDir> <request.json> <out.tsv> | parse <file> <outDir>', file=sys.stderr)
         return 2
     mode = args[0]
     if mode == 'server' and len(args) >= 3:
@@ -3449,7 +3837,8 @@ def main():
     if mode == 'recommend' and len(args) >= 2:
         state_dir = args[1]
         try:
-            res = build_recommendations(state_dir, include_account=('--account' in args[2:]))
+            res = build_recommendations(state_dir, include_account=('--account' in args[2:]),
+                                        force_refresh=('--refresh' in args[2:]))
             print(json.dumps(res))
             return 0
         except Exception as e:
