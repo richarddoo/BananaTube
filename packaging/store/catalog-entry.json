@@ -1,0 +1,59 @@
+{
+  "id": "bananatube",
+  "name": "BananaTube",
+  "tile": "BananaTube",
+  "kind": "app",
+  "developer": "richarddoo",
+  "genre": "Media",
+  "players": "1",
+  "releasedate": "20261230T000000",
+  "accent": "#e0a800",
+  "summary": "[Community] YouTube on both screens: video on top, recommendations, search and touch controls below.",
+  "description": "[Community] An unofficial YouTube client made for BananaOS's two screens: videos play on the top screen, while the bottom touchscreen has the controls, search, topic tabs and lists. Home offers For You recommendations and personal topic tabs built by BananaTube's own algorithm from your subscribed channels and watch history, plus Subscriptions, Channels, History, Library playlists and Recently played. Search for videos or paste a YouTube URL or video ID. Watch with SponsorBlock skip segments, Return YouTube Dislike, DeArrow titles, Quality 360p/480p/720p, Fit/Fill, playback speed, audio-only mode, Up next, Comments, Info and offline video or music downloads. Rotate the handheld for Shorts mode. Signing in is optional and uses a one-time code at google.com/device (no Google password on the handheld); it adds your account's Subscriptions, History, Library playlists, Shorts and watch-history reporting, and syncs your subscribed channels and recent watch history for the algorithm Home. Without an account, import Google Takeout subscriptions/history for the same local For You and personal topics and keep a local Liked/Saved library. Kids mode has curated categories and a parent PIN. Your settings, history, library, downloads and optional account stay in /data/home/.config/bananatube on the card, also when the app is removed. Needs Wi-Fi. Not affiliated with or endorsed by YouTube or Google. By richarddoo, MIT; bundled components keep their own licences. It can also update itself, and the Store then shows that version.",
+  "icon": "apps/bananatube/icon.png",
+  "screenshots": [
+    "apps/bananatube/screen-home.png",
+    "apps/bananatube/screen-signedin.png",
+    "apps/bananatube/screen-search.png",
+    "apps/bananatube/screen-player.png"
+  ],
+  "devices": [
+    "rgds-plus"
+  ],
+  "requires": {
+    "bananaos": "0.8.1"
+  },
+  "release": {
+    "github": "richarddoo/BananaTube",
+    "tag_prefix": "v",
+    "asset": "BananaTube-{version}-aarch64.zip"
+  },
+  "package": {
+    "root": ".",
+    "dest": "/storage/.config/rocknixds/bananatube",
+    "check": "BananaTube/bin/bananatube",
+    "executable": [
+      "BananaTube.sh",
+      "BananaTube/launch.sh",
+      "BananaTube/bin/bananatube",
+      "BananaTube/tools/yt-dlp",
+      "BananaTube/tools/qjs",
+      "BananaTube/tools/apply-update.py",
+      "BananaTube/tools/extract_fast.py",
+      "BananaTube/tools/import_tool.py",
+      "BananaTube/tools/kids_feed.py"
+    ],
+    "version_file": "BananaTube/VERSION",
+    "version_match": "([0-9]+[.][0-9]+[.][0-9]+)"
+  },
+  "menu": {
+    "system": "bananatube",
+    "folder": "/storage/.config/rocknixds/apps/bananatube",
+    "entry": "BananaTube.sh",
+    "launch": "BananaTube.sh",
+    "ports": false,
+    "media": {
+      "image": "media/box/BananaTube.png"
+    }
+  }
+}
