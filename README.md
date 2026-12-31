@@ -64,18 +64,32 @@ Updates replace the app files only. Your account, settings, history, downloads a
 
 | Button | Action |
 |---|---|
-| **A** | Select / open / play / pause / type |
-| **B** | Back / stop / cancel |
-| **X** | Search (browsing) · Shift (keyboard) · Undo skip (player) |
-| **Y** | Refresh (Home and lists) · Options (player) · Submit (keyboard) |
-| **START** | Play selected video |
-| **D-pad** | Navigate; **Left/Right** switch Home tabs; seek in the player |
-| **L / R** | **L** opens Library; **L/R** switch Settings tabs; in the player **L** is audio-only and **R** cycles tabs |
-| **L2 / R2** | Seek −30 s / +30 s in the player |
-| **L3** | Settings |
+| **A** | Select / open / play / pause / type / confirm |
+| **B** | Back / close / cancel / stop / exit Shorts |
+| **X** | Search (Home and lists) · Shift (keyboard) · Options sheet (player) · Comments (Shorts) |
+| **Y** | Refresh / reload (Home, Subscriptions, History, signed-in Library, Channel, Channels, Playlist, Search, Details) · Options on Quality (player) · Delete (keyboard) · Import (signed-out You) · Rebuild (Import) · Retry (player error) |
+| **START** | Play selected video · Submit (search / topic keyboard) · Pause / resume (player) · Replay (ended) |
+| **D-pad** | Navigate; **Left/Right** switch Home tabs, Settings tabs and player/content tabs; **Left/Right** seek −10 s / +10 s on the Player tab; **Up/Down** scroll lists, Info and comments |
+| **L / R** | Switch Settings tabs and bottom dock pages (Home / Shorts / Subscriptions / You); cycle player tabs; on Channel: **L** Library, **R** load more; on Details: **R** Download |
+| **L2 / R2** | Player: seek −30 s / +30 s · Channel: Subscribe / options (**Block** or **Unblock channel**) · Details: Like / Save (signed out, local only) · comments: page up / page down · Shorts: previous / next |
+| **L3** | Settings (Shorts: swap screens) |
 | **SELECT** | Quit |
 
-In **Shorts mode**, D-pad directions follow the rotated screen and **L/R** step between Shorts. The full control list, gesture notes and Kids mode controls are in [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+| Screen | Extra controls |
+|---|---|
+| Details | **L2 / R2** Like / Save (signed out only) · **R** Download · **Y** reload · **X** open channel · **B** back |
+| Channel | **L2** Subscribe / Subscribed · **R2** 3-dot options (**Block / Unblock channel**) · **R** load more · **L** Library · **Y** refresh |
+| History | **X** Clear all history · **Y** refresh · 3-dot menu or swipe left to remove one row |
+| Downloads | **Left/Right** or tap tabs **Videos / Music** · **X** delete/cancel selected download · **A / START** play offline |
+| Subscriptions | **X** View Channels · **Y** refresh · signed in: **Down** at the last row or pull up at the bottom for more |
+| Search keyboard | **X** Shift · **Y** delete · **START** submit · **B** back; on results **X** edits, **Y** refreshes |
+| Blocked channels & topics | **Left/Right** switch Channels / Topics · **A / START** Unblock a channel · **A / START** Add topic or Remove on Topics · **B** back |
+| Settings | **L / R** switch tabs · **A / START** toggle or activate · **B / X** back · dialogs: **A / START** confirm, **B** cancel |
+| URL input | **X** Shift · **B** delete · **Y / START** play · **L / R** quality |
+
+**Touch:** Tap cards, buttons, tabs and the dock; drag lists, the Details description, the Home tab strip and the player seek bar. Pull down on Home or Subscriptions to refresh, pull up at the bottom of signed-in Subscriptions to load more, and swipe left on Home / Subscriptions rows (signed out) to mark watched or on History rows to delete. In the player, use the on-screen transport, tiles and Options sheet.
+
+In **Shorts mode**, D-pad directions follow the rotated screen and step between Shorts (**L2 / R2** also step); **A / START** pauses or retries on error, **X** opens comments, **L3** swaps screens and **B** exits. **L / R** leave Shorts via the dock pages when comments are closed; with comments open they close comments and change Short, while **Up / Down** scroll comments, **L2 / R2** page them and **B** closes comments. The full control list, gesture notes and Kids mode controls are in [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
 ## Account and data
 
